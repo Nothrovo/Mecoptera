@@ -340,7 +340,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		return
 	}
 	w.recordStep(ctx, run.ID, "parse_alert", "ok", time.Since(startParse).Milliseconds(), "", "", 0,
-		map[string]any{"totalInput": batch.TotalInput, "uniqueCount": batch.UniqueCount, "sourceIps": batch.SourceIPs}, "", "parsed", "")
+		map[string]any{"totalInput": batch.TotalInput, "reportedTotalHits": batch.ReportedTotalHits, "effectiveTotal": batch.EffectiveTotalEvents(), "uniqueCount": batch.UniqueCount, "sourceIps": batch.SourceIPs}, "", "parsed", "")
 	if isAborted() {
 		w.handleAbortedRun(run)
 		return
@@ -405,7 +405,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 				AttackTypes:       atkTypes,
 				TargetHosts:       hosts,
 				EndpointsTargeted: eps,
-				TotalAlertCount:   batch.TotalInput,
+				TotalAlertCount:   batch.EffectiveTotalEvents(),
 			})
 		}
 	}
@@ -513,7 +513,8 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	})
 	moduleHint := BuildModuleHint(caseCtx, batch)
 
-	prompt1 := RenderTemplate(prompts["stage1_red_sage"], map[string]string{
+	stage1Tpl := nonEmptyStr(prompts["stage1_threat_intent"], prompts["stage1_red_sage"])
+	prompt1 := RenderTemplate(stage1Tpl, map[string]string{
 		"agent_name":       caseCtx.Host,
 		"rule_description": nonEmptyStr(batch.Primary.RuleDescription, caseCtx.DominantVector),
 		"haproxy_endpoint": nonEmptyStr(caseCtx.Endpoint, "-"),
@@ -592,14 +593,16 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		Stage2Builder: func(threatIntent string) string {
 			stage2Tpl := prompts["stage2_report_synthesis"]
 			dossierIntent := threatIntent
-			if strings.Contains(stage2Tpl, "{{red_sage_intent}}") {
+			if strings.Contains(stage2Tpl, "{{stage1_intent}}") || strings.Contains(stage2Tpl, "{{red_sage_intent}}") {
 				dossierIntent = ""
 			}
 			_, dossierStr = BuildCompactEvidenceDossier(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, dossierIntent)
+			intentStr := truncateStr(nonEmptyStr(threatIntent, "Tidak ada profil intent tambahan."), 2200)
 			return RenderTemplate(stage2Tpl, map[string]string{
 				"report_structure_rules": reportRules,
 				"module_hint":            moduleHint,
-				"red_sage_intent":        truncateStr(nonEmptyStr(threatIntent, "Tidak ada profil intent tambahan."), 2200),
+				"stage1_intent":          intentStr,
+				"red_sage_intent":        intentStr,
 				"evidence_dossier":       dossierStr,
 				"locked_severity":        lockedSevUpper,
 				"locked_classification":  caseCtx.Classification,
@@ -611,7 +614,8 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			if dossierStr == "" {
 				_, dossierStr = BuildCompactEvidenceDossier(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, "")
 			}
-			return RenderTemplate(prompts["stage3_qwen_revision"], map[string]string{
+			stage3Tpl := nonEmptyStr(prompts["stage3_revision"], prompts["stage3_qwen_revision"])
+			return RenderTemplate(stage3Tpl, map[string]string{
 				"evidence_dossier":      dossierStr,
 				"draft_markdown":        prepareStage3DraftInput(draftMD, 5000),
 				"locked_severity":       lockedSevUpper,

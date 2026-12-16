@@ -160,7 +160,9 @@ func Run3Stage(ctx context.Context, sched *GPUScheduler, client *OllamaClient, i
 		} else if in.Stage2Builder != nil {
 			prompt2 = in.Stage2Builder(res.ThreatIntent)
 		} else {
-			prompt2 = strings.ReplaceAll(in.Stage2Prompt, "{{red_sage_intent}}", nonEmptyOr(res.ThreatIntent, "Tidak ada profil intent tambahan."))
+			intentVal := nonEmptyOr(res.ThreatIntent, "Tidak ada profil intent tambahan.")
+			prompt2 = strings.ReplaceAll(in.Stage2Prompt, "{{stage1_intent}}", intentVal)
+			prompt2 = strings.ReplaceAll(prompt2, "{{red_sage_intent}}", intentVal)
 		}
 		sbStage2 := nonEmptyOr(in.SandboxStage2Output, in.SandboxDraft)
 		fmt2 := in.Stage2Format

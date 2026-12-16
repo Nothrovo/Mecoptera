@@ -238,7 +238,7 @@ func ClassifyBatch(tenant string, batch BatchParseResult, maxAbuseScore int) Cas
 	}
 
 	caseName := fmt.Sprintf("[%s] %s on %s", strings.ToUpper(severity), baseDesc, host)
-	corrSummary := fmt.Sprintf("Total %d alerts (%d unique), %d source IP(s), vector: %s", batch.TotalInput, batch.UniqueCount, len(batch.SourceIPs), dominantVector)
+	corrSummary := fmt.Sprintf("Total %s alerts (%d unique), %d source IP(s), vector: %s", batch.FormatTotalEvents(), batch.UniqueCount, len(batch.SourceIPs), dominantVector)
 
 	return CaseContext{
 		Tenant:             tenant,

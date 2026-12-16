@@ -72,11 +72,13 @@ type HAProxyClient struct {
 
 // BatchParseResult summarizes parsed, deduplicated alerts and extracted indicators.
 type BatchParseResult struct {
-	Alerts           []ParsedAlert     `json:"alerts"`
-	Primary          ParsedAlert       `json:"primary"`
-	TotalInput       int               `json:"totalInput"`
-	UniqueCount      int               `json:"uniqueCount"`
-	DuplicateDropped int               `json:"duplicateDropped"`
+	Alerts            []ParsedAlert     `json:"alerts"`
+	Primary           ParsedAlert       `json:"primary"`
+	TotalInput        int               `json:"totalInput"`
+	ReportedTotalHits int               `json:"reportedTotalHits,omitempty"`
+	TotalHitsRelation string            `json:"totalHitsRelation,omitempty"`
+	UniqueCount       int               `json:"uniqueCount"`
+	DuplicateDropped  int               `json:"duplicateDropped"`
 	SourceIPs        []string          `json:"sourceIps"`
 	SourceIPCounts   map[string]int    `json:"sourceIpCounts,omitempty"`
 	TargetIPs        []string          `json:"targetIps,omitempty"`
@@ -138,6 +140,23 @@ func ParseHAProxyClient(rawLog string) *HAProxyClient {
 	}
 }
 
+// EffectiveTotalEvents returns the Wazuh/OpenSearch reported total hits when larger than the pulled sample count.
+func (b BatchParseResult) EffectiveTotalEvents() int {
+	if b.ReportedTotalHits > b.TotalInput {
+		return b.ReportedTotalHits
+	}
+	return b.TotalInput
+}
+
+// FormatTotalEvents formats EffectiveTotalEvents as a clean numeric string (with '+' suffix when relation is 'gte').
+func (b BatchParseResult) FormatTotalEvents() string {
+	n := b.EffectiveTotalEvents()
+	if b.ReportedTotalHits > b.TotalInput && strings.EqualFold(strings.TrimSpace(b.TotalHitsRelation), "gte") {
+		return strconv.Itoa(n) + "+"
+	}
+	return strconv.Itoa(n)
+}
+
 // ParseRawAlerts parses single JSON, JSON arrays, OpenSearch hits.hits, or NDJSON/sequential objects.
 func ParseRawAlerts(raw string) (BatchParseResult, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -145,10 +164,11 @@ func ParseRawAlerts(raw string) (BatchParseResult, error) {
 		return BatchParseResult{}, errors.New("raw alert payload is empty")
 	}
 
-	rawObjects, err := extractRawObjects(trimmed)
+	extracted, err := extractRawObjects(trimmed)
 	if err != nil {
 		return BatchParseResult{}, err
 	}
+	rawObjects := extracted.Objects
 	if len(rawObjects) == 0 {
 		return BatchParseResult{}, errors.New("no valid alert objects found in payload")
 	}
@@ -176,10 +196,12 @@ func ParseRawAlerts(raw string) (BatchParseResult, error) {
 	logSourceSet := map[string]struct{}{}
 
 	res := BatchParseResult{
-		TotalInput:       len(rawObjects),
-		SourceIPCounts:   map[string]int{},
-		HTTPStatusCounts: map[int]int{},
-		AffectedAgentIPs: map[string]string{},
+		TotalInput:        len(rawObjects),
+		ReportedTotalHits: extracted.ReportedTotalHits,
+		TotalHitsRelation: extracted.TotalHitsRelation,
+		SourceIPCounts:    map[string]int{},
+		HTTPStatusCounts:  map[int]int{},
+		AffectedAgentIPs:  map[string]string{},
 	}
 
 	appendUnique := func(dst *[]string, seen map[string]struct{}, val string) {
@@ -297,7 +319,25 @@ func ParseRawAlerts(raw string) (BatchParseResult, error) {
 	return res, nil
 }
 
-func extractRawObjects(trimmed string) ([]map[string]any, error) {
+type rawExtractResult struct {
+	Objects           []map[string]any
+	ReportedTotalHits int
+	TotalHitsRelation string
+}
+
+func (r *rawExtractResult) merge(other rawExtractResult) {
+	r.Objects = append(r.Objects, other.Objects...)
+	if other.ReportedTotalHits > 0 {
+		r.ReportedTotalHits += other.ReportedTotalHits
+	}
+	if strings.EqualFold(other.TotalHitsRelation, "gte") {
+		r.TotalHitsRelation = "gte"
+	} else if r.TotalHitsRelation == "" && other.TotalHitsRelation != "" {
+		r.TotalHitsRelation = other.TotalHitsRelation
+	}
+}
+
+func extractRawObjects(trimmed string) (rawExtractResult, error) {
 	// 1. Try single JSON value (object, array, or OpenSearch wrapper)
 	var single any
 	if err := json.Unmarshal([]byte(trimmed), &single); err == nil {
@@ -306,7 +346,7 @@ func extractRawObjects(trimmed string) ([]map[string]any, error) {
 
 	// 2. Sequential / NDJSON stream decoder + line-by-line salvage if corrupt lines exist in middle
 	dec := json.NewDecoder(strings.NewReader(trimmed))
-	var out []map[string]any
+	var out rawExtractResult
 	streamOK := true
 	for dec.More() {
 		var val any
@@ -314,10 +354,10 @@ func extractRawObjects(trimmed string) ([]map[string]any, error) {
 			streamOK = false
 			break
 		}
-		out = append(out, unwrapJSONValue(val)...)
+		out.merge(unwrapJSONValue(val))
 	}
-	if !streamOK || len(out) == 0 {
-		var salvaged []map[string]any
+	if !streamOK || len(out.Objects) == 0 {
+		var salvaged rawExtractResult
 		for _, line := range strings.Split(trimmed, "\n") {
 			lt := strings.TrimSpace(line)
 			if lt == "" || (!strings.HasPrefix(lt, "{") && !strings.HasPrefix(lt, "[")) {
@@ -325,32 +365,59 @@ func extractRawObjects(trimmed string) ([]map[string]any, error) {
 			}
 			var val any
 			if err := json.Unmarshal([]byte(lt), &val); err == nil {
-				salvaged = append(salvaged, unwrapJSONValue(val)...)
+				salvaged.merge(unwrapJSONValue(val))
 			}
 		}
-		if len(salvaged) > len(out) {
+		if len(salvaged.Objects) > len(out.Objects) {
 			out = salvaged
 		}
 	}
-	if len(out) > 0 {
+	if len(out.Objects) > 0 {
 		return out, nil
 	}
-	return nil, fmt.Errorf("invalid alert JSON payload")
+	return rawExtractResult{}, fmt.Errorf("invalid alert JSON payload")
 }
 
-func unwrapJSONValue(val any) []map[string]any {
+func parseOpenSearchHitsTotal(raw any) (int, string) {
+	switch tv := raw.(type) {
+	case float64:
+		return int(tv), "eq"
+	case int:
+		return tv, "eq"
+	case int64:
+		return int(tv), "eq"
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(tv)); err == nil && n > 0 {
+			return n, "eq"
+		}
+	case map[string]any:
+		val := intVal(tv, "value")
+		rel := strings.ToLower(strVal(tv, "relation"))
+		if rel == "" {
+			rel = "eq"
+		}
+		return val, rel
+	}
+	return 0, ""
+}
+
+func unwrapJSONValue(val any) rawExtractResult {
 	switch tv := val.(type) {
 	case []any:
-		var out []map[string]any
+		var out rawExtractResult
 		for _, item := range tv {
-			out = append(out, unwrapJSONValue(item)...)
+			out.merge(unwrapJSONValue(item))
 		}
 		return out
 	case map[string]any:
-		// OpenSearch { hits: { hits: [...] } }
+		// OpenSearch { hits: { total: 42083 | {value: 42083, relation: "eq"|"gte"}, hits: [...] } }
 		if hitsWrap, ok := tv["hits"].(map[string]any); ok {
 			if hitList, ok := hitsWrap["hits"].([]any); ok {
-				var out []map[string]any
+				var out rawExtractResult
+				if tot, rel := parseOpenSearchHitsTotal(hitsWrap["total"]); tot > 0 {
+					out.ReportedTotalHits = tot
+					out.TotalHitsRelation = rel
+				}
 				for _, h := range hitList {
 					hm, ok := h.(map[string]any)
 					if !ok {
@@ -358,15 +425,15 @@ func unwrapJSONValue(val any) []map[string]any {
 					}
 					doc := unwrapOpenSearchHit(hm)
 					if doc != nil {
-						out = append(out, doc)
+						out.Objects = append(out.Objects, doc)
 					}
 				}
 				return out
 			}
 		}
-		return []map[string]any{unwrapOpenSearchHit(tv)}
+		return rawExtractResult{Objects: []map[string]any{unwrapOpenSearchHit(tv)}}
 	default:
-		return nil
+		return rawExtractResult{}
 	}
 }
 

@@ -350,14 +350,14 @@ func BuildFallbackNarrative(ctx CaseContext, batch BatchParseResult, origin Sour
 
 	var summary string
 	if ctx.IsHTTP500 {
-		summary = fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %d event terkait anomali aplikasi (HTTP 500 Internal Server Error) yang memicu Rule `%s` pada host `%s` endpoint `%s`. Aktivitas ini diklasifikasikan sebagai **False Positive** karena berasal dari kegagalan pemrosesan internal layanan aplikasi tanpa indikasi payload eksploitasi maupun pemindaian berbahaya.",
-			lastWIB, orgName, batch.TotalInput, nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, nonEmptyStr(ctx.Endpoint, "/"))
+		summary = fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %s event terkait anomali aplikasi (HTTP 500 Internal Server Error) yang memicu Rule `%s` pada host `%s` endpoint `%s`. Aktivitas ini diklasifikasikan sebagai **False Positive** karena berasal dari kegagalan pemrosesan internal layanan aplikasi tanpa indikasi payload eksploitasi maupun pemindaian berbahaya.",
+			lastWIB, orgName, batch.FormatTotalEvents(), nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, nonEmptyStr(ctx.Endpoint, "/"))
 	} else if ctx.AlertCategory == "cve" {
-		summary = fmt.Sprintf("Pada %s, modul Wazuh Vulnerability Detection pada organisasi %s mencatat sebanyak %d temuan kerentanan (%d CVE unik) pada paket perangkat lunak di host `%s`. Temuan ini berasal dari audit inventaris pasif dan diklasifikasikan sebagai **True Positive** yang memerlukan tindak lanjut pembaruan paket oleh tim tenant.",
-			lastWIB, orgName, batch.TotalInput, len(batch.CVEs), ctx.Host)
+		summary = fmt.Sprintf("Pada %s, modul Wazuh Vulnerability Detection pada organisasi %s mencatat sebanyak %s temuan kerentanan (%d CVE unik) pada paket perangkat lunak di host `%s`. Temuan ini berasal dari audit inventaris pasif dan diklasifikasikan sebagai **True Positive** yang memerlukan tindak lanjut pembaruan paket oleh tim tenant.",
+			lastWIB, orgName, batch.FormatTotalEvents(), len(batch.CVEs), ctx.Host)
 	} else {
-		summary = fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %d event (%d unik) terkait %s yang memicu Rule `%s` pada host `%s` dari %s. Aktivitas ini telah dianalisis berdasarkan telemetri log dan diklasifikasikan sebagai **%s**.",
-			lastWIB, orgName, batch.TotalInput, batch.UniqueCount, ctx.DominantVector, nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, origin.ScopeLabel, ctx.Classification)
+		summary = fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %s event (%d unik) terkait %s yang memicu Rule `%s` pada host `%s` dari %s. Aktivitas ini telah dianalisis berdasarkan telemetri log dan diklasifikasikan sebagai **%s**.",
+			lastWIB, orgName, batch.FormatTotalEvents(), batch.UniqueCount, ctx.DominantVector, nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, origin.ScopeLabel, ctx.Classification)
 	}
 
 	var tech []string

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,9 +59,11 @@ type GenerateResponse struct {
 	DurationMS   int64   `json:"durationMs"`
 }
 
-// OllamaClient interacts with Ollama REST APIs (/api/tags, /api/ps, /api/generate).
+// OllamaClient interacts with Ollama REST APIs (/api/tags, /api/ps, /api/show, /api/generate).
 type OllamaClient struct {
 	httpClient *http.Client
+	ctxMu      sync.RWMutex
+	modelCtx   map[string]int
 }
 
 // NewOllamaClient creates an HTTP client tuned for Ollama inference (2s TCP dial, long inference timeout).
@@ -75,7 +78,75 @@ func NewOllamaClient(timeout time.Duration) *OllamaClient {
 				DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
 			},
 		},
+		modelCtx: map[string]int{},
 	}
+}
+
+// EstimateTokens returns a conservative token estimate for mixed Indonesian/English/Markdown/JSON text.
+func EstimateTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	return (len(text)+2)/3 + 64
+}
+
+// GetModelMaxContext queries Ollama /api/show (cached per baseURL+model) to find the model's maximum context length.
+// Returns 0 if unavailable so callers can apply a safe default ceiling.
+func (c *OllamaClient) GetModelMaxContext(ctx context.Context, baseURL, model string) int {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	m := strings.TrimSpace(model)
+	if base == "" || m == "" {
+		return 0
+	}
+	cacheKey := base + "|" + m
+	c.ctxMu.RLock()
+	if cached, ok := c.modelCtx[cacheKey]; ok {
+		c.ctxMu.RUnlock()
+		return cached
+	}
+	c.ctxMu.RUnlock()
+
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	body, _ := json.Marshal(map[string]string{"name": m})
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/api/show", bytes.NewReader(body))
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0
+	}
+
+	var parsed struct {
+		ModelInfo map[string]any `json:"model_info"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&parsed); err != nil {
+		return 0
+	}
+	maxCtx := 0
+	for k, v := range parsed.ModelInfo {
+		if strings.HasSuffix(strings.ToLower(k), ".context_length") || strings.EqualFold(k, "context_length") {
+			if f, ok := v.(float64); ok && int(f) > maxCtx {
+				maxCtx = int(f)
+			}
+		}
+	}
+	if maxCtx > 0 {
+		c.ctxMu.Lock()
+		if c.modelCtx == nil {
+			c.modelCtx = map[string]int{}
+		}
+		c.modelCtx[cacheKey] = maxCtx
+		c.ctxMu.Unlock()
+	}
+	return maxCtx
 }
 
 // StripThinkTags removes reasoning <think>...</think> and <reasoning>...</reasoning> blocks cleanly.

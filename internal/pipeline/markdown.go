@@ -157,7 +157,7 @@ func BuildDeterministicReport(workspaceHeader string, ctx CaseContext, batch Bat
 	b.WriteString(fmt.Sprintf("- **Host Terdampak:** `%s`\n", ctx.Host))
 	b.WriteString(fmt.Sprintf("- **Endpoint:** `%s`\n", nonEmptyStr(ctx.Endpoint, "-")))
 	b.WriteString(fmt.Sprintf("- **User-Agent:** `%s`\n", nonEmptyStr(batch.Primary.UserAgent, "-")))
-	b.WriteString(fmt.Sprintf("- **Total Event:** %d (%d unik)\n\n", batch.TotalInput, batch.UniqueCount))
+	b.WriteString(fmt.Sprintf("- **Total Event:** %s (%d unik)\n\n", batch.FormatTotalEvents(), batch.UniqueCount))
 
 	b.WriteString("## 5. Analisis Teknis\n")
 	if ctx.IsHTTP500 {

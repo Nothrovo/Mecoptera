@@ -582,7 +582,7 @@ func BuildCompactEvidenceDossier(
 		"agent_ip":                          nonEmptyStr(strings.Join(batch.TargetIPs, ", "), "N/A"),
 		"trigger_time_wib":                  firstTS,
 		"last_triggered_time_wib":           lastTS,
-		"event_count_total":                 batch.TotalInput,
+		"event_count_total":                 batch.EffectiveTotalEvents(),
 		"event_count_unique":                batch.UniqueCount,
 		"rule_ids":                          sliceCap(batch.RuleIDs, 15),
 		"rule_descriptions":                 sliceCap(batch.RuleDescriptions, 10),
@@ -598,11 +598,26 @@ func BuildCompactEvidenceDossier(
 		"is_vulnerability_inventory_module": ctx.AlertCategory == "cve",
 		"is_ssh_authentication_incident":    ctx.IsSSHBruteForce,
 	}
+	if t1, ok1 := parseAlertTimestamp(batch.FirstTimestamp); ok1 {
+		if t2, ok2 := parseAlertTimestamp(batch.LastTimestamp); ok2 && t2.After(t1) {
+			durMin := t2.Sub(t1).Minutes()
+			if durMin >= 0.05 {
+				meta["duration_minutes"] = fmt.Sprintf("%.1f", durMin)
+				meta["events_per_minute"] = fmt.Sprintf("%.1f", float64(batch.EffectiveTotalEvents())/durMin)
+			}
+		}
+	}
 
 	dossier := map[string]any{
 		"incident_metadata":       meta,
 		"ip_intelligence_summary": ipIntelSummary,
 		"priority_alert_samples":  samples,
+	}
+	if len(batch.Payloads) > 0 {
+		dossier["payloads_summary"] = capTruncatedList(batch.Payloads, 12, 140)
+	}
+	if actorMatrix := buildActorActivityMatrix(ctx, batch, 10); len(actorMatrix) > 0 {
+		dossier["actor_activity_matrix"] = actorMatrix
 	}
 	var httpPatterns map[string]any
 	if len(batch.HTTPMethods) > 0 || len(batch.Endpoints) > 0 || len(batch.UserAgents) > 0 {
@@ -623,7 +638,7 @@ func BuildCompactEvidenceDossier(
 	if ctx.IsSSHBruteForce {
 		dossier["ssh_auth_patterns"] = map[string]any{
 			"service":         "sshd (TCP Port " + formatPortList(batch.DstPorts, 15, "22") + ")",
-			"total_events":    batch.TotalInput,
+			"total_events":    batch.EffectiveTotalEvents(),
 			"attempted_users": sliceCap(batch.SrcUsers, 20),
 			"dst_ports":       batch.DstPorts,
 		}
@@ -722,6 +737,12 @@ func BuildCompactEvidenceDossier(
 		if httpPatterns != nil {
 			httpPatterns["endpoints_sample"] = capTruncatedList(rankedEndpointStrings(batch), 6, 140)
 		}
+		if len(batch.Payloads) > 0 {
+			dossier["payloads_summary"] = capTruncatedList(batch.Payloads, 6, 110)
+		}
+		if actorMatrix := buildActorActivityMatrix(ctx, batch, 5); len(actorMatrix) > 0 {
+			dossier["actor_activity_matrix"] = actorMatrix
+		}
 		if _, hasPhase1 := dossier["phase1_mapreduce_intent_analysis"]; hasPhase1 {
 			dossier["phase1_mapreduce_intent_analysis"] = truncateStr(phase1Intent, 1000)
 		}
@@ -730,6 +751,98 @@ func BuildCompactEvidenceDossier(
 	}
 
 	return dossier, serialized
+}
+
+func buildActorActivityMatrix(ctx CaseContext, batch BatchParseResult, maxActors int) []map[string]any {
+	if len(batch.Alerts) == 0 || maxActors <= 0 {
+		return nil
+	}
+	type actorAgg struct {
+		ip           string
+		hits         int
+		statuses     map[int]int
+		alerts       []ParsedAlert
+		hasHighRisk  bool
+		maxRuleLevel int
+	}
+	byIP := map[string]*actorAgg{}
+	var order []*actorAgg
+	for _, a := range batch.Alerts {
+		ip := strings.TrimSpace(a.SrcIP)
+		if ip == "" {
+			continue
+		}
+		agg, ok := byIP[ip]
+		if !ok {
+			agg = &actorAgg{ip: ip, statuses: map[int]int{}}
+			byIP[ip] = agg
+			order = append(order, agg)
+		}
+		agg.hits++
+		agg.alerts = append(agg.alerts, a)
+		if a.HTTPStatus > 0 {
+			agg.statuses[a.HTTPStatus]++
+		}
+		if a.RuleLevel > agg.maxRuleLevel {
+			agg.maxRuleLevel = a.RuleLevel
+		}
+		if isHighRiskHTTPAlert(a) {
+			agg.hasHighRisk = true
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		if order[i].hasHighRisk != order[j].hasHighRisk {
+			return order[i].hasHighRisk
+		}
+		if order[i].hits != order[j].hits {
+			return order[i].hits > order[j].hits
+		}
+		if order[i].maxRuleLevel != order[j].maxRuleLevel {
+			return order[i].maxRuleLevel > order[j].maxRuleLevel
+		}
+		return order[i].ip < order[j].ip
+	})
+	limit := min(len(order), maxActors)
+	out := make([]map[string]any, 0, limit)
+	for i := 0; i < limit; i++ {
+		agg := order[i]
+		entry := map[string]any{
+			"ip":             agg.ip,
+			"hits":           maxIntVal(batch.SourceIPCounts[agg.ip], agg.hits),
+			"max_rule_level": agg.maxRuleLevel,
+			"activity":       classifyPerIPActivityLabel(ctx, agg.alerts),
+		}
+		if len(agg.statuses) > 0 {
+			codes := make([]int, 0, len(agg.statuses))
+			for c := range agg.statuses {
+				codes = append(codes, c)
+			}
+			sort.Ints(codes)
+			parts := make([]string, 0, len(codes))
+			for _, c := range codes {
+				parts = append(parts, fmt.Sprintf("%d:%d", c, agg.statuses[c]))
+			}
+			entry["http_statuses"] = strings.Join(parts, ", ")
+		}
+		if agg.hasHighRisk {
+			entry["high_risk_response"] = true
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func isHighRiskHTTPAlert(a ParsedAlert) bool {
+	if a.HTTPStatus >= 500 {
+		return true
+	}
+	if (a.HTTPStatus == 200 || a.HTTPStatus == 302) && (strings.TrimSpace(a.Payload) != "" || a.RuleLevel >= 6) {
+		return true
+	}
+	return false
 }
 
 type endpointFreq struct {
@@ -838,9 +951,13 @@ func selectPriorityAlertSamples(alerts []ParsedAlert, maxCount int) []ParsedAler
 			sc += 15
 		}
 		if strings.TrimSpace(a.Payload) != "" {
-			sc += 12
+			sc += 18
 		}
-		if a.HTTPStatus >= 400 {
+		if (a.HTTPStatus == 200 || a.HTTPStatus == 302) && (strings.TrimSpace(a.Payload) != "" || a.RuleLevel >= 6) {
+			sc += 28 // Possible exploit bypass / successful access
+		} else if a.HTTPStatus >= 500 {
+			sc += 22 // Backend error / potential SQLi or server crash
+		} else if a.HTTPStatus >= 400 {
 			sc += 6
 		}
 		if strings.TrimSpace(a.SrcUser) != "" {
@@ -884,50 +1001,68 @@ func selectPriorityAlertSamples(alerts []ParsedAlert, maxCount int) []ParsedAler
 }
 
 // BuildStage1BatchDigest builds a compact (<9KB) batch-wide summary and grouped alert patterns for AI Stage 1,
-// matching n8n Preprocess Red Sage Input.js so Stage 1 evaluates the whole incident batch instead of 1 raw alert.
+// evaluating the full parsed batch and prioritizing high-risk anomalies (HTTP 200/500 with payloads, high rule levels)
+// before frequency so late-arriving attacks are never dropped.
 func BuildStage1BatchDigest(orgName string, ctx CaseContext, batch BatchParseResult, origin SourceOriginInfo) string {
 	type patternGroup struct {
-		key        string
-		count      int
-		ruleID     string
-		ruleLevel  int
-		ruleDesc   string
-		agent      string
-		srcIP      string
-		httpMethod string
-		httpStatus int
-		endpoint   string
-		payload    string
-		ua         string
-		sampleLog  string
+		key          string
+		count        int
+		ruleID       string
+		ruleLevel    int
+		ruleDesc     string
+		agent        string
+		srcIP        string
+		httpMethod   string
+		httpStatus   int
+		endpoint     string
+		payload      string
+		ua           string
+		sampleLog    string
+		highRiskHTTP bool
+		hasPayload   bool
 	}
+	const maxTrackedPatterns = 2000
 	var order []string
 	groups := map[string]*patternGroup{}
+	var highRiskAlerts []ParsedAlert
 	for _, a := range batch.Alerts {
+		highRisk := isHighRiskHTTPAlert(a)
+		if highRisk && len(highRiskAlerts) < 5 {
+			highRiskAlerts = append(highRiskAlerts, a)
+		}
 		epNorm := truncateStr(a.Endpoint, 120)
 		key := strings.Join([]string{a.RuleID, nonEmptyStr(a.AgentName, ctx.Host), a.SrcIP, strconv.Itoa(a.HTTPStatus), epNorm}, "|")
 		g, ok := groups[key]
 		if !ok {
-			if len(order) >= 20 {
-				// Aggregate into tail bucket if unusually diverse, wait: keep tracking counts for existing patterns
+			if len(order) >= maxTrackedPatterns && !highRisk && strings.TrimSpace(a.Payload) == "" {
 				continue
 			}
 			g = &patternGroup{
-				key:        key,
-				ruleID:     a.RuleID,
-				ruleLevel:  a.RuleLevel,
-				ruleDesc:   truncateStr(a.RuleDescription, 140),
-				agent:      nonEmptyStr(a.AgentName, ctx.Host),
-				srcIP:      nonEmptyStr(a.SrcIP, "N/A"),
-				httpMethod: a.HTTPMethod,
-				httpStatus: a.HTTPStatus,
-				endpoint:   truncateStr(a.Endpoint, 160),
-				payload:    truncateStr(a.Payload, 160),
-				ua:         SummarizeUserAgent(a.UserAgent),
-				sampleLog:  truncateStr(a.FullLog, 260),
+				key:          key,
+				ruleID:       a.RuleID,
+				ruleLevel:    a.RuleLevel,
+				ruleDesc:     truncateStr(a.RuleDescription, 140),
+				agent:        nonEmptyStr(a.AgentName, ctx.Host),
+				srcIP:        nonEmptyStr(a.SrcIP, "N/A"),
+				httpMethod:   a.HTTPMethod,
+				httpStatus:   a.HTTPStatus,
+				endpoint:     truncateStr(a.Endpoint, 160),
+				payload:      truncateStr(a.Payload, 160),
+				ua:           SummarizeUserAgent(a.UserAgent),
+				sampleLog:    truncateStr(a.FullLog, 260),
+				highRiskHTTP: highRisk,
+				hasPayload:   strings.TrimSpace(a.Payload) != "",
 			}
 			groups[key] = g
 			order = append(order, key)
+		} else {
+			if highRisk {
+				g.highRiskHTTP = true
+			}
+			if strings.TrimSpace(a.Payload) != "" && !g.hasPayload {
+				g.hasPayload = true
+				g.payload = truncateStr(a.Payload, 160)
+			}
 		}
 		g.count++
 	}
@@ -936,17 +1071,23 @@ func BuildStage1BatchDigest(orgName string, ctx CaseContext, batch BatchParseRes
 		ranked = append(ranked, groups[k])
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
-		if ranked[i].count != ranked[j].count {
-			return ranked[i].count > ranked[j].count
+		if ranked[i].highRiskHTTP != ranked[j].highRiskHTTP {
+			return ranked[i].highRiskHTTP
 		}
-		return ranked[i].ruleLevel > ranked[j].ruleLevel
+		if ranked[i].hasPayload != ranked[j].hasPayload {
+			return ranked[i].hasPayload
+		}
+		if ranked[i].ruleLevel != ranked[j].ruleLevel {
+			return ranked[i].ruleLevel > ranked[j].ruleLevel
+		}
+		return ranked[i].count > ranked[j].count
 	})
 
 	var b strings.Builder
 	b.WriteString("=== GLOBAL BATCH OVERVIEW ===\n")
 	b.WriteString(fmt.Sprintf("Organisasi: %s | Agent Terdampak: %s\n", nonEmptyStr(orgName, ctx.Tenant), FormatDisplayAgentHeader(ctx, batch)))
-	b.WriteString(fmt.Sprintf("Total Event: %d (Unik: %d) | Max Rule Level: %d | Severity: %s\n",
-		batch.TotalInput, batch.UniqueCount, maxIntVal(ctx.MaxRuleLevel, batch.MaxRuleLevel), strings.ToUpper(nonEmptyStr(ctx.Severity, "MEDIUM"))))
+	b.WriteString(fmt.Sprintf("Total Event: %s (Unik: %d) | Max Rule Level: %d | Severity: %s\n",
+		batch.FormatTotalEvents(), batch.UniqueCount, maxIntVal(ctx.MaxRuleLevel, batch.MaxRuleLevel), strings.ToUpper(nonEmptyStr(ctx.Severity, "MEDIUM"))))
 	if len(origin.All) > 0 {
 		ipPreview := sliceCap(origin.All, 12)
 		b.WriteString(fmt.Sprintf("IP Sumber (%d): %s\n", len(origin.All), strings.Join(ipPreview, ", ")))
@@ -956,6 +1097,20 @@ func BuildStage1BatchDigest(orgName string, ctx CaseContext, batch BatchParseRes
 	}
 	if topEp := formatTopEndpointsSummary(batch, 5, 160, false); topEp != "" {
 		b.WriteString(fmt.Sprintf("Top Endpoint: %s\n", topEp))
+	}
+	if len(batch.Payloads) > 0 {
+		b.WriteString(fmt.Sprintf("Payload Unik (%d): %s\n", len(batch.Payloads), strings.Join(capTruncatedList(batch.Payloads, 5, 110), "; ")))
+	}
+	if len(highRiskAlerts) > 0 {
+		b.WriteString("\n=== HIGH-RISK RESPONSE ANOMALIES (HTTP 200/302/500) ===\n")
+		for _, ha := range highRiskAlerts {
+			b.WriteString(fmt.Sprintf("- SrcIP=%s | HTTP=%d | Rule=%s (Lvl %d) | Endpoint=%s",
+				nonEmptyStr(ha.SrcIP, "N/A"), ha.HTTPStatus, nonEmptyStr(ha.RuleID, "-"), ha.RuleLevel, truncateStr(nonEmptyStr(ha.Endpoint, "-"), 140)))
+			if strings.TrimSpace(ha.Payload) != "" {
+				b.WriteString(" | Payload=" + truncateStr(ha.Payload, 120))
+			}
+			b.WriteByte('\n')
+		}
 	}
 	b.WriteString("\n=== GROUPED ALERT PATTERNS ===\n")
 	for i, g := range ranked {
@@ -1128,7 +1283,7 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 		{"Rule Description", ruleDescs},
 		{"Rule Group", ruleGroups},
 		{"Level", lvlDisp},
-		{"Jumlah Event", strconv.Itoa(batch.TotalInput)},
+		{"Jumlah Event", batch.FormatTotalEvents()},
 		{"Agent Terdampak", agentDetails},
 		{"Timestamp Terpicu (terakhir)", lastWIB},
 		{"IP Sumber", srcIPs},

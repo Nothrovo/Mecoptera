@@ -50,6 +50,19 @@ import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
 import { EmptyState, PaginationBar, SafeMarkdown, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
 
+const REVISION_SECTIONS: ReadonlyArray<{ id: string; shortLabel: string }> = [
+  { id: 'header', shortLabel: 'Header' },
+  { id: 'sec1', shortLabel: '1. Ringkasan' },
+  { id: 'sec2', shortLabel: '2. Detail Alert' },
+  { id: 'sec3', shortLabel: '3. Kronologi' },
+  { id: 'sec4', shortLabel: '4. IoA & IoC' },
+  { id: 'sec5', shortLabel: '5. Analisis Teknis' },
+  { id: 'sec6', shortLabel: '6. Dampak Bisnis' },
+  { id: 'sec7', shortLabel: '7. Rekomendasi' },
+  { id: 'sec8', shortLabel: '8. Kesimpulan' },
+];
+const NARRATIVE_SECTION_IDS = ['sec1', 'sec5', 'sec6', 'sec7', 'sec8'];
+
 type SortByKey = 'time' | 'case' | 'severity';
 type SortDirKey = 'desc' | 'asc';
 
@@ -98,6 +111,11 @@ export function ApprovalView({
   const [draftCls, setDraftCls] = useState('True Positive');
   const [draftSev, setDraftSev] = useState('Medium');
   const [reason, setReason] = useState('');
+  const [revisionSections, setRevisionSections] = useState<string[]>([]);
+
+  const toggleRevisionSection = (id: string) => {
+    setRevisionSections((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [cancelTargetId, setCancelTargetId] = useState<string | null>(null);
@@ -123,6 +141,10 @@ export function ApprovalView({
       setSelectedId(initialApprovalId);
     }
   }, [initialApprovalId]);
+
+  useEffect(() => {
+    setRevisionSections([]);
+  }, [selectedId]);
 
   useEffect(() => {
     setPage(1);
@@ -299,21 +321,30 @@ export function ApprovalView({
   });
 
   const decideMut = useMutation({
-    mutationFn: (args: { decision: 'approve' | 'reject' | 'revise'; reviseWithAi?: boolean }) =>
+    mutationFn: (args: { decision: 'approve' | 'reject' | 'revise'; reviseWithAi?: boolean; sections?: string[] }) =>
       decideApproval(detail!.id, {
         decision: args.decision,
         reason: reason.trim(),
         reviseWithAi: args.reviseWithAi,
+        sections: args.reviseWithAi ? args.sections : undefined,
         sync: true,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       setReason('');
+      if (vars.reviseWithAi) {
+        setRevisionSections([]);
+      }
       void qc.invalidateQueries({ queryKey: ['approvals'] });
       void qc.invalidateQueries({ queryKey: ['rejections'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
       void qc.invalidateQueries({ queryKey: ['queue'] });
       const st = res.approval.status;
-      onToast('success', st === 'pending' ? 'Revisi AI Tahap 3 selesai — siap ditinjau ulang' : `Approval diproses (${st})`);
+      onToast(
+        'success',
+        st === 'pending'
+          ? `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui) — siap ditinjau ulang`
+          : `Approval diproses (${st})`,
+      );
     },
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Keputusan gagal diproses'),
   });
@@ -754,9 +785,58 @@ export function ApprovalView({
               type="text"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Catatan penolakan atau instruksi untuk Revisi AI Tahap 3..."
+              placeholder="Catatan penolakan atau instruksi untuk Revisi AI (wajib pilih minimal 1 seksi di bawah untuk Revisi AI)..."
               className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs"
             />
+            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-[var(--text-2)]">
+                  Target Seksi Revisi AI{' '}
+                  <span className="font-normal text-[var(--muted)]">
+                    ({revisionSections.length > 0 ? `${revisionSections.length} dipilih — seksi lain tidak diubah` : 'wajib pilih minimal 1 seksi'})
+                  </span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRevisionSections([...NARRATIVE_SECTION_IDS])}
+                    className="text-[var(--blue)] hover:underline font-medium"
+                  >
+                    Pilih Narasi (1, 5–8)
+                  </button>
+                  {revisionSections.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRevisionSections([])}
+                      className="text-[var(--muted)] hover:text-[var(--text)]"
+                    >
+                      Kosongkan
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {REVISION_SECTIONS.map((sec) => {
+                  const checked = revisionSections.includes(sec.id);
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleRevisionSection(sec.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                        checked
+                          ? 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] font-semibold'
+                          : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
+                      }`}
+                    >
+                      {checked ? '✓ ' : ''}
+                      {sec.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
@@ -769,13 +849,19 @@ export function ApprovalView({
               </button>
               <button
                 type="button"
-                disabled={decideMut.isPending}
-                title="Ulangi Tahap 3 AI dengan instruksi di atas dan perbarui laporan ini"
-                onClick={() => decideMut.mutate({ decision: 'revise', reviseWithAi: true })}
-                className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-xs font-semibold"
+                disabled={decideMut.isPending || revisionSections.length === 0 || !reason.trim()}
+                title={
+                  revisionSections.length === 0
+                    ? 'Pilih minimal 1 seksi laporan terlebih dahulu untuk menjalankan Revisi AI'
+                    : !reason.trim()
+                      ? 'Isi instruksi revisi pada kolom catatan terlebih dahulu'
+                      : `Revisi ${revisionSections.length} seksi terpilih menggunakan AI (seksi lain dipertahankan utuh)`
+                }
+                onClick={() => decideMut.mutate({ decision: 'revise', reviseWithAi: true, sections: revisionSections })}
+                className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-xs font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Revisi AI
+                {revisionSections.length > 0 ? `Revisi AI (${revisionSections.length} seksi)` : 'Revisi AI'}
               </button>
               <button
                 type="button"

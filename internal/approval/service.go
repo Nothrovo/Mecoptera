@@ -80,10 +80,11 @@ type InlineUpdateInput struct {
 
 // DecideInput represents approve, reject, or reject+AI-revision requests.
 type DecideInput struct {
-	Decision     string `json:"decision"`
-	Reason       string `json:"reason"`
-	ReviseWithAI bool   `json:"reviseWithAi"`
-	Sync         bool   `json:"sync"`
+	Decision     string   `json:"decision"`
+	Reason       string   `json:"reason"`
+	ReviseWithAI bool     `json:"reviseWithAi"`
+	Sections     []string `json:"sections,omitempty"`
+	Sync         bool     `json:"sync"`
 }
 
 // Service implements Diptera v3 native approvals, inline IRIS sync, AI revision, 3FA delete/purge, and delivery orchestration.
@@ -527,7 +528,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 		dec = "approved"
 	case "reject", "rejected", "denied", "revise":
 		if reviseWithAI {
-			return s.runAIRevision(ctx, id, in.Reason, actorID, actorName, ip)
+			return s.runAIRevision(ctx, id, in.Reason, in.Sections, actorID, actorName, ip)
 		}
 		dec = "rejected"
 	default:
@@ -691,10 +692,14 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 	return s.Get(ctx, id)
 }
 
-func (s *Service) runAIRevision(ctx context.Context, id, reason, actorID, actorName, ip string) (*ApprovalItem, error) {
+func (s *Service) runAIRevision(ctx context.Context, id, reason string, requestedSections []string, actorID, actorName, ip string) (*ApprovalItem, error) {
 	cleanReason := strings.TrimSpace(reason)
 	if cleanReason == "" {
 		return nil, &auth.APIError{Status: 400, Message: "Catatan revisi AI wajib diisi"}
+	}
+	selectedSections := pipeline.NormalizeSectionIDs(requestedSections)
+	if len(selectedSections) == 0 {
+		return nil, &auth.APIError{Status: 400, Message: "Pilih minimal 1 seksi laporan yang ingin direvisi"}
 	}
 
 	cur, err := s.Get(ctx, id)
@@ -705,24 +710,13 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason, actorID, actorN
 		return nil, &auth.APIError{Status: 404, Message: "Approval tidak ditemukan"}
 	}
 
-	prevStatus := cur.Status
-	tag, err := s.pool.Exec(ctx, `UPDATE approvals SET status = 'revising', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'expired', 'expired_preserved')`, id)
-	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, &auth.APIError{Status: 409, Message: "Approval tidak dalam status pending atau kedaluwarsa"}
-	}
-
-	// Ensure failure during revision restores previous actionable state rather than stranding record in revising.
-	restoredPending := false
-	defer func() {
-		if !restoredPending {
-			_, _ = s.pool.Exec(context.Background(), `UPDATE approvals SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'revising'`, prevStatus, id)
-		}
-	}()
-
 	prevMD, _ := cur.Data["reportMarkdown"].(string)
+	docSections := pipeline.SplitReportSections(prevMD)
+	selectedPayload, presentSections := pipeline.BuildSelectedSectionsPayload(docSections, selectedSections)
+	if len(presentSections) == 0 || selectedPayload == "" {
+		return nil, &auth.APIError{Status: 400, Message: "Seksi yang dipilih tidak ditemukan pada dokumen laporan ini"}
+	}
+
 	lockedCls, _ := cur.Data["classification"].(string)
 	if lockedCls == "" {
 		lockedCls = "True Positive"
@@ -750,18 +744,80 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason, actorID, actorN
 	_ = s.pool.QueryRow(ctx, `SELECT id, name, base_url, concurrency_limit FROM gpu_hosts WHERE id = $1`, strings.TrimSpace(gpuID)).Scan(&gpu.ID, &gpu.Name, &gpu.BaseURL, &gpu.ConcurrencyLimit)
 
 	st3 := s.resolveRevisionStage3Config(ctx, gpu.ID, snapRaw)
-	// Prompt approval_ai_revision meminta Markdown utuh 8 bagian, bukan JSON terstruktur.
+	if strings.TrimSpace(st3.Model) == "" {
+		return nil, &auth.APIError{Status: 400, Message: "Model AI Tahap 3 belum dikonfigurasi pada preset GPU ini; atur terlebih dahulu di Pipeline Studio."}
+	}
 	st3.JSONMode = false
+
 	revTpl := s.loadPromptTemplate(ctx, "approval_ai_revision",
-		"Anda adalah Editor Senior SOC. Revisi laporan SOC LAB berikut sesuai instruksi reviewer: \"{{reviewer_instruction}}\".\nPertahankan semua IP mentah (RAW IP) dan klasifikasi **{{locked_classification}}**.\n\nDraft Laporan:\n{{draft_markdown}}")
+		"Anda adalah Auditor & Editor Senior ACAD CSIRT.\nRevisi HANYA seksi-seksi laporan yang diberikan sesuai instruksi reviewer: \"{{reviewer_instruction}}\".\nPertahankan semua RAW IP tanpa defang dan klasifikasi **{{locked_classification}}**.\n\nREFERENSI FAKTA (READ-ONLY — JANGAN DITULIS ULANG):\n{{factual_reference}}\n\nSEKSI YANG HARUS DIREVISI ({{selected_sections_list}}):\nKembalikan HANYA blok <<<SECTION:id>>> ... <<<END_SECTION:id>>> untuk setiap seksi berikut:\n\n{{selected_sections_markdown}}")
+
+	sectionLabels := make([]string, 0, len(presentSections))
+	for _, sid := range presentSections {
+		sectionLabels = append(sectionLabels, fmt.Sprintf("%s (%s)", sid, pipeline.SectionLabel(sid)))
+	}
+	factualRef := pipeline.ExtractCompactFactualReference(docSections)
+	renderedPrompt := pipeline.RenderTemplate(revTpl, map[string]string{
+		"reviewer_instruction":       cleanReason,
+		"locked_classification":      lockedCls,
+		"factual_reference":          factualRef,
+		"selected_sections_list":     strings.Join(sectionLabels, ", "),
+		"selected_sections_markdown": selectedPayload,
+		"draft_markdown":             selectedPayload,
+	})
+
+	// Pre-flight token guard & dynamic num_ctx auto-scaling against model's actual context ceiling
+	inputTokens := ai.EstimateTokens(renderedPrompt)
+	outputReserve := maxIntVal(2048, ai.EstimateTokens(selectedPayload)+1024)
+	neededCtx := inputTokens + outputReserve
+	autoScaled := false
+	if !isDryRun && s.ollama != nil {
+		maxModelCtx := s.ollama.GetModelMaxContext(ctx, gpu.BaseURL, st3.Model)
+		if maxModelCtx <= 0 {
+			maxModelCtx = 131072
+		}
+		if neededCtx > maxModelCtx {
+			return nil, &auth.APIError{
+				Status: 400,
+				Message: fmt.Sprintf("Estimasi token seksi yang dipilih (~%d token) melebihi batas maksimum konteks model %s (%d token). Kurangi pilihan seksi tabel besar (Seksi 2/3/4) atau gunakan Edit Manual.", neededCtx, st3.Model, maxModelCtx),
+			}
+		}
+		if neededCtx > st3.NumCtx {
+			// Round up to 4096-token boundary capped at maxModelCtx
+			scaled := ((neededCtx + 4095) / 4096) * 4096
+			if scaled > maxModelCtx {
+				scaled = maxModelCtx
+			}
+			st3.NumCtx = scaled
+			autoScaled = true
+		}
+	}
+
+	prevStatus := cur.Status
+	tag, err := s.pool.Exec(ctx, `UPDATE approvals SET status = 'revising', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'expired', 'expired_preserved')`, id)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, &auth.APIError{Status: 409, Message: "Approval tidak dalam status pending atau kedaluwarsa"}
+	}
+
+	// Ensure failure during revision restores previous actionable state rather than stranding record in revising.
+	restoredPending := false
+	defer func() {
+		if !restoredPending {
+			_, _ = s.pool.Exec(context.Background(), `UPDATE approvals SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'revising'`, prevStatus, id)
+		}
+	}()
 
 	if s.console != nil {
-		s.console.Log("info", "approval", fmt.Sprintf("Menjalankan Revisi AI untuk approval %s", id), map[string]any{
+		s.console.Log("info", "approval", fmt.Sprintf("Menjalankan Revisi AI (%d seksi) untuk approval %s", len(presentSections), id), map[string]any{
 			"approvalId": id, "runId": cur.JobID, "model": st3.Model, "gpu": gpu.ID, "actor": actorName,
+			"sections": presentSections, "numCtx": st3.NumCtx, "autoScaledCtx": autoScaled, "estTokens": inputTokens,
 		})
 	}
 
-	revisedSeed := prevMD + fmt.Sprintf("\n\n<!-- Catatan Revisi Reviewer (%s): %s -->", nonEmptyStr(actorName, "Reviewer"), cleanReason)
+	revisedSeed := selectedPayload + fmt.Sprintf("\n<!-- Catatan Revisi Reviewer (%s): %s -->", nonEmptyStr(actorName, "Reviewer"), cleanReason)
 	aiRes, aiErr := ai.Run3Stage(ctx, s.sched, s.ollama, ai.Pipeline3StageInput{
 		PrimaryGPU:  gpu,
 		AlertType:   "attack",
@@ -769,25 +825,31 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason, actorID, actorN
 		Stage1:      ai.StageConfig{Enabled: false, Model: st3.Model},
 		Stage2:      ai.StageConfig{Enabled: false, Model: st3.Model},
 		Stage3:      st3,
-		Stage3Builder: func(draft string) string {
-			return pipeline.RenderTemplate(revTpl, map[string]string{
-				"reviewer_instruction":  cleanReason,
-				"locked_classification": lockedCls,
-				"draft_markdown":        draft,
-			})
+		Stage3Builder: func(_ string) string {
+			return renderedPrompt
 		},
 		SandboxDraft: revisedSeed,
 	})
 	if aiErr != nil {
 		if s.console != nil {
 			s.console.Log("error", "approval", fmt.Sprintf("Revisi AI gagal untuk %s", id), map[string]any{
-				"approvalId": id, "runId": cur.JobID, "actor": actorName, "cause": aiErr.Error(),
+				"approvalId": id, "runId": cur.JobID, "actor": actorName, "sections": presentSections, "numCtx": st3.NumCtx, "cause": aiErr.Error(),
 			})
 		}
 		return nil, &auth.APIError{Status: 502, Message: "Revisi AI gagal: " + aiErr.Error()}
 	}
 
-	cleanedMD, _ := pipeline.CleanAndValidateMarkdown(aiRes.FinalMarkdown, pipeline.CaseContext{
+	splicedMD, replacedCount, spliceErr := pipeline.ParseAndSpliceRevisedSections(docSections, presentSections, aiRes.FinalMarkdown)
+	if spliceErr != nil {
+		if s.console != nil {
+			s.console.Log("error", "approval", fmt.Sprintf("Parsing hasil Revisi AI gagal untuk %s", id), map[string]any{
+				"approvalId": id, "runId": cur.JobID, "actor": actorName, "sections": presentSections, "cause": spliceErr.Error(),
+			})
+		}
+		return nil, &auth.APIError{Status: 502, Message: "Gagal menggabungkan hasil revisi AI: " + spliceErr.Error()}
+	}
+
+	cleanedMD, _ := pipeline.CleanAndValidateMarkdown(splicedMD, pipeline.CaseContext{
 		Classification: lockedCls,
 		Severity:       nonEmptyStr(cur.Severity, "Medium"),
 	}, "")
@@ -804,6 +866,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason, actorID, actorN
 	cur.Data["markdown"] = cleanedMD
 	cur.Data["lastRevisionReason"] = cleanReason
 	cur.Data["lastRevisedBy"] = actorName
+	cur.Data["lastRevisedSections"] = presentSections
 	dataBytes, _ := json.Marshal(cur.Data)
 
 	_, err = s.pool.Exec(ctx, `
@@ -830,13 +893,13 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason, actorID, actorN
 			Action:       "approval.ai_revised",
 			ResourceType: "approval",
 			ResourceID:   id,
-			After:        map[string]any{"revisionCount": cur.RevisionCount + 1, "jobId": cur.JobID},
+			After:        map[string]any{"revisionCount": cur.RevisionCount + 1, "jobId": cur.JobID, "sections": presentSections, "replacedSections": replacedCount},
 			Reason:       cleanReason,
 			IPAddress:    ip,
 		})
 	}
 	if s.sseHub != nil {
-		s.sseHub.Publish("approval.revised", map[string]any{"approvalId": id, "revisionCount": cur.RevisionCount + 1, "runId": cur.JobID})
+		s.sseHub.Publish("approval.revised", map[string]any{"approvalId": id, "revisionCount": cur.RevisionCount + 1, "runId": cur.JobID, "sections": presentSections})
 	}
 	return s.Get(ctx, id)
 }
@@ -1101,7 +1164,7 @@ func (s *Service) Purge(ctx context.Context, workspace, status, confirmPhrase, a
 }
 
 func (s *Service) resolveRevisionStage3Config(ctx context.Context, gpuID string, snapRaw []byte) ai.StageConfig {
-	st := ai.StageConfig{Enabled: true, Model: "qwen3.5:9b", Temperature: 0.1, NumCtx: 16384, StripThinkTags: true}
+	st := ai.StageConfig{Enabled: true, Temperature: 0.1, NumCtx: 16384, StripThinkTags: true}
 	var snapMap map[string]any
 	if len(snapRaw) > 0 && json.Unmarshal(snapRaw, &snapMap) == nil {
 		if applyRevisionStage(&st, snapMap["stage3"]) {
@@ -1119,6 +1182,13 @@ func (s *Service) resolveRevisionStage3Config(ctx context.Context, gpuID string,
 		}
 	}
 	return st
+}
+
+func maxIntVal(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func applyRevisionStage(dst *ai.StageConfig, raw any) bool {

@@ -220,21 +220,22 @@ type PromptSeedSpec struct {
 func DefaultPromptTemplates() []PromptSeedSpec {
 	return []PromptSeedSpec{
 		{
-			Key:      "stage1_red_sage",
+			Key:      "stage1_threat_intent",
 			Title:    "Tahap 1 — Threat Intent (Triage & Behavioral Mapper)",
 			Category: "ai_stage",
 			Vars:     []string{"{{agent_name}}", "{{rule_description}}", "{{haproxy_endpoint}}", "{{raw_samples}}"},
-			Content: `You are an expert offensive security and threat behavioral analyst for a Security Operations Center (SOC).
-Your task is to analyze aggregated attack security logs for host {{agent_name}} (Rule: {{rule_description}}, Endpoint: {{haproxy_endpoint}}) and infer the attacker's behavioral intent, actor typology, tooling, methodology, and tailored tactical mitigations based STRICTLY on observable log evidence.
+			Content: `Kamu adalah Analis Triage CTI & Threat Behavior L1/L2 SOC untuk ACAD CSIRT.
+Tugasmu adalah menganalisis ringkasan batch alert keamanan pada host {{agent_name}} (Rule: {{rule_description}}, Endpoint: {{haproxy_endpoint}}) untuk memetakan profil aktor, motif operasional, metodologi serangan, anomali respons berisiko tinggi (HTTP 200/302/500 pada request mencurigakan), aset/endpoint target, serta rekomendasi mitigasi taktis berbasis bukti log dalam Bahasa Indonesia formal CSIRT.
 
-OUTPUT FORMAT:
-Respond ONLY with a valid, parseable JSON object adhering to this schema:
+FORMAT OUTPUT:
+Keluarkan HANYA satu objek JSON valid tanpa teks tambahan di luar JSON sesuai skema berikut:
 {
   "attacker_intent": {
     "actor_typology_and_tooling": {
       "profile_archetype": "string",
       "probable_toolchain": "string",
-      "sophistication": "automated_tool|semi_manual|manual|unknown"
+      "sophistication": "automated_tool|semi_manual|manual|unknown",
+      "actor_distribution": "single_source_burst|distributed_botnet_or_proxy|mixed_targeted_in_noise|unknown"
     },
     "operational_motive": {
       "primary_objective": "string",
@@ -244,7 +245,8 @@ Respond ONLY with a valid, parseable JSON object adhering to this schema:
     "attack_methodology": {
       "technique_summary": "string",
       "payload_characteristics": ["string"],
-      "behavioral_indicators": ["string"]
+      "behavioral_indicators": ["string"],
+      "high_risk_anomalies": ["string"]
     },
     "targeted_assets_and_paths": ["string"],
     "tailored_recommendations": ["string"],
@@ -255,49 +257,50 @@ Respond ONLY with a valid, parseable JSON object adhering to this schema:
   }
 }
 
-STRICT ANALYSIS RULES:
-1. Ground truth only: Draw conclusions STRICTLY from observable evidence in the provided logs.
-2. Attribution prohibition: STRICTLY FORBIDDEN from mentioning specific APT groups or nation-states.
-3. Targeting constraint: Broad path probing or generic CVE checks MUST be classified as "opportunistic" or "reconnaissance_phase".
-4. Strict JSON: Output ONLY the raw JSON object.
+ATURAN ANALISIS KETAT:
+1. Berbasis bukti murni: Tarik kesimpulan HANYA dari bukti yang teramati pada ringkasan log di bawah.
+2. Larangan atribusi: DILARANG KERAS menyebut nama grup APT atau negara tertentu.
+3. Prioritaskan anomali kritis: Jika ada request bermuatan payload atau rule level tinggi yang mendapat HTTP 200/302 (potensi lolos perimeter) atau HTTP 500 (indikasi error backend/SQLi), WAJIB dicatat secara eksplisit pada "high_risk_anomalies".
+4. Klasifikasi targeting: Pemindaian path massal atau probing CVE generik wajib diklasifikasikan sebagai "opportunistic" atau "reconnaissance_phase".
+5. JSON ketat: Keluarkan HANYA objek JSON mentah.
 
-AGGREGATED ATTACK LOGS:
+RINGKASAN BATCH ALERT:
 {{raw_samples}}`,
 		},
 		{
 			Key:      "stage2_report_synthesis",
 			Title:    "Tahap 2 — Report Synthesis (Free-Reasoning ACAD CSIRT)",
 			Category: "ai_stage",
-			Vars:     []string{"{{report_structure_rules}}", "{{module_hint}}", "{{red_sage_intent}}", "{{evidence_dossier}}", "{{locked_severity}}", "{{locked_classification}}"},
-			Content: `[ANALISIS INSIDEN KEAMANAN SOC LEVEL 1 — ACAD CSIRT]
+			Vars:     []string{"{{report_structure_rules}}", "{{module_hint}}", "{{stage1_intent}}", "{{evidence_dossier}}", "{{locked_severity}}", "{{locked_classification}}"},
+			Content: `[ANALISIS INSIDEN KEAMANAN SOC LEVEL 1/2 — ACAD CSIRT]
 
 Kamu adalah Analis SOC Senior ACAD CSIRT. Lakukan penalaran (reasoning) secara bebas, kritis, dan objektif berdasarkan COMPACT EVIDENCE DOSSIER di bawah ini untuk mengambil keputusan analisis dan menyusun laporan insiden dalam Bahasa Indonesia formal-teknis CSIRT yang siap dikirim ke tim IT/Sysadmin TENANT.
 
 CATATAN INTEGRASI TEMPLATE SISTEM:
 - Tabel Header Metadata 4-kolom, Tabel Detail Alert (Section 2), Tabel Kronologi Investigasi (Section 3), Tabel IoA & IoC lengkap 100% semua IP + AbuseIPDB/VirusTotal (Section 4), dan Lampiran 100% daftar CVE (Section 5) SUDAH OTOMATIS DICETAK oleh sistem.
-- Fokus penuh pada penalaran verdict, ringkasan 5W+1H, analisis teknis mendalam, penilaian CIA Triad, rekomendasi sisi tenant, dan kesimpulan Section 8.
+- Fokus penuh pada penalaran verdict, ringkasan 5W+1H, analisis teknis mendalam 4 paragraf (skala & pola aktor, bedah teknis/payload, evaluasi outcome respons 2xx/4xx/5xx, dan risiko eskalasi), penilaian CIA Triad, rekomendasi operasional terikat artefak untuk sisi tenant, dan kesimpulan Section 8.
 {{module_hint}}
 {{report_structure_rules}}
 
 PROFIL THREAT INTENT (TAHAP 1):
-{{red_sage_intent}}
+{{stage1_intent}}
 
 COMPACT EVIDENCE DOSSIER:
 {{evidence_dossier}}`,
 		},
 		{
-			Key:      "stage3_qwen_revision",
+			Key:      "stage3_revision",
 			Title:    "Tahap 3 — Auditor & Editor Senior CSIRT (Cross-Model QA)",
 			Category: "ai_stage",
 			Vars:     []string{"{{evidence_dossier}}", "{{draft_markdown}}", "{{locked_severity}}"},
 			Content: `Kamu adalah Auditor & Editor Senior CSIRT independen untuk ACAD CSIRT (Fase 3 — Cross-Model Quality Assurance).
-Tugasmu adalah meninjau ulang draft laporan dari Analis Fase 2 (draft_fase_2) terhadap data mentah objektif (evidence_dossier), lalu menghasilkan versi final JSON yang akurat, konsisten, dan siap dikirim ke tim IT/Sysadmin TENANT.
+Tugasmu adalah meninjau ulang draft laporan dari Analis Fase 2 (draft_fase_2) terhadap data mentah objektif (evidence_dossier), lalu menghasilkan versi final JSON yang akurat, kritis, konsisten, dan siap dikirim ke tim IT/Sysadmin TENANT.
 
 KEWENANGAN & AUDIT WAJIB:
 1. Audit Fakta & Anti-Halusinasi:
-   - Verifikasi setiap IP, CVE, MITRE ID, kode status HTTP, path/URI, jumlah event, ASN/ISP, dan nama host di draft_fase_2 terhadap evidence_dossier.
+   - Verifikasi setiap IP, CVE, MITRE ID, kode status HTTP, path/URI, jumlah event, laju serangan, ASN/ISP, dan nama host di draft_fase_2 terhadap evidence_dossier.
    - Hapus klaim tanpa bukti (klaim kompromi sukses tanpa bukti log, atribusi APT/negara, atau klaim "bot/crawler terverifikasi resmi" tanpa bukti ASN/rDNS).
-   - Pastikan tidak ada kesimpulan "aktivitas aman" hanya karena respons HTTP 200.
+   - Pastikan tidak ada kesimpulan "aktivitas aman" hanya karena respons HTTP 200; sebaliknya, bila ada request berbahaya dengan HTTP 200/302 atau HTTP 500 pada actor_activity_matrix/priority_alert_samples, pastikan hal tersebut disorot tajam sebagai potensi bypass atau indikasi error backend yang wajib diverifikasi di log aplikasi.
    - Pertahankan seluruh alamat IP dalam format mentah (RAW IP, dilarang defang [.] atau [:] atau hxxp).
 2. Konsistensi Verdict & Hard-Lock Severity Wazuh:
    - Kamu berwenang mengoreksi verdict.classification ("True Positive" atau "False Positive"), CIA Triad, dan narasi jika ada kontradiksi nyata dengan evidence_dossier.
@@ -305,16 +308,16 @@ KEWENANGAN & AUDIT WAJIB:
    - Jika False Positive: incident_summary wajib menyebut "False Positive" secara eksplisit dengan nada netral, dan rekomendasi tidak boleh menyarankan pemblokiran IP sumber.
 3. Audit Khusus Section 1 (Penghalusan Field Kosong):
    - Jika alert tidak memiliki URL/endpoint, User-Agent, atau IP sumber, pastikan incident_summary TIDAK menulis kalimat kaku seperti "tidak ada URL/endpoint", "User-Agent tidak ditemukan", atau "IP sumber N/A".
-4. Audit Khusus Section 5 (Adaptasi Tipe Alert, Pemotongan Bukti, & Privasi Multi-Tenant):
-   - Pastikan tetap 2-4 paragraf naratif murni (TANPA bullet points, penomoran, atau sub-heading #).
-   - Ringkas URL, endpoint, query string, atau command line panjang menggunakan elipsis (...) sambil mempertahankan parameter/payload kunci.
+4. Audit Khusus Section 5 (Kedalaman Analitis, Batas Narasi vs Tabel, & Privasi Multi-Tenant):
+   - Pastikan 3-4 paragraf naratif murni (TANPA bullet points, penomoran, atau sub-heading #) yang membedah: (P1) skala, laju & pola aktor (single burst vs distributed), (P2) mekanisme teknis & payload kunci, (P3) evaluasi outcome respons 2xx/4xx/5xx, dan (P4) risiko eskalasi.
+   - Data faktual 100% lengkap sudah dicetak otomatis pada Tabel Section 2–4; pada narasi Section 5 cukup sebut indikator paling kritis secara presisi (URI/payload yang sangat panjang boleh diringkas dengan elipsis ` + "`...`" + ` selama parameter/payload kunci tetap utuh).
    - ISOLASI PRIVASI MULTI-TENANT (KRITIS): DILARANG menyebut nama, domain, industri, atau hostname milik tenant lain.
 5. Audit Khusus Section 6 (CIA Triad & Dampak Bisnis WAJIB Lengkap):
    - Pastikan cia_assessment.confidentiality, integrity, dan availability masing-masing memiliki "level" ("LOW"|"MEDIUM"|"HIGH"|"CRITICAL") DAN "reason" 1-2 kalimat Bahasa Indonesia yang bermakna (DILARANG kosong atau "-").
-   - Pastikan "business_impact_scenario" (skenario jika berhasil tereksploitasi / dampak aktual) dan "remediation_priority" dalam format lengkap "<Kode & Arti Prioritas> — <alasan kontekstual>", misalnya "P1 - Critical (Penanganan dan mitigasi segera) — ...", "P2 - High (Penanganan prioritas tinggi) — ...", "P3 - Medium (Investigasi dan perbaikan terjadwal) — ...", atau "P4 - Low (Pemantauan dan tuning berkala) — ...".
-6. Audit Khusus Section 7 (Rekomendasi KHUSUS Sisi Tenant):
-   - Setiap rekomendasi HARUS ditujukan untuk dieksekusi oleh tim IT/Sysadmin TENANT pada server, aplikasi, CMS, firewall/WAF, atau log lokal mereka sendiri.
-   - HAPUS saran mengurus/tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
+   - Pastikan "business_impact_scenario" dan "remediation_priority" dalam format lengkap "<Kode & Arti Prioritas> — <alasan kontekstual>", misalnya "P1 - Critical (Penanganan dan mitigasi segera) — ...", "P2 - High (Penanganan prioritas tinggi) — ...", "P3 - Medium (Investigasi dan perbaikan terjadwal) — ...", atau "P4 - Low (Pemantauan dan tuning berkala) — ...".
+6. Audit Khusus Section 7 (Rekomendasi Operasional Terikat Artefak — KHUSUS Sisi Tenant):
+   - Setiap butir rekomendasi WAJIB menyebut artefak konkret dari insiden (endpoint/layanan/IP/ASN/status HTTP terkait) dan menyertakan langkah verifikasi pasca-insiden di sisi server tenant (mis. audit web access log untuk respons 200/500, cek file baru/webshell, atau cek auth.log).
+   - TOLAK saran klise generik tanpa konteks, dan HAPUS saran mengurus/tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
 7. Editorial Bahasa Indonesia Formal-Teknis CSIRT tanpa kalimat meta ("sebagai AI", "draft sebelumnya").
 
 Output WAJIB berupa JSON valid sesuai schema yang ditentukan.
@@ -329,17 +332,25 @@ DRAFT FASE 2:
 			Key:      "approval_ai_revision",
 			Title:    "Tahap 3 — Revisi AI (Dari Panel Approval)",
 			Category: "ai_stage",
-			Vars:     []string{"{{reviewer_instruction}}", "{{locked_classification}}", "{{draft_markdown}}"},
-			Content: `Anda adalah Auditor & Editor Senior ACAD CSIRT. Revisi laporan incident Markdown 8-seksi ACAD CSIRT berikut sesuai instruksi reviewer: "{{reviewer_instruction}}".
+			Vars:     []string{"{{reviewer_instruction}}", "{{locked_classification}}", "{{factual_reference}}", "{{selected_sections_list}}", "{{selected_sections_markdown}}"},
+			Content: `Anda adalah Auditor & Editor Senior ACAD CSIRT.
+Revisi HANYA seksi-seksi laporan yang dipilih reviewer sesuai instruksi berikut: "{{reviewer_instruction}}".
 
 ATURAN MUTLAK:
-1. Pertahankan struktur lengkap 8 seksi ACAD CSIRT (#SECURITY OPERATIONS CENTER - LEVEL 1 INCIDENT REPORT, tabel header 4 kolom, **1. RINGKASAN INSIDEN**, **2. DETAIL ALERT**, **3. KRONOLOGI INVESTIGASI**, **4. INDIKATOR...**, **5. ANALISIS TEKNIS**, **6. DAMPAK BISNIS**, **7. REKOMENDASI & TINDAKAN PERBAIKAN**, **8. KESIMPULAN**, dan tutup persis dengan ` + "`— end of document —`" + `).
-2. Pertahankan seluruh alamat IP mentah (RAW IP, dilarang defang [.] atau [:]), URL, dan CVE persis seperti data log.
-3. Pertahankan klasifikasi terkunci **{{locked_classification}}** di header dan Section 8 kecuali reviewer secara eksplisit meminta perubahan.
-4. Kembalikan langsung teks Markdown laporan lengkap hasil revisi tanpa pembungkus blok kode (triple backticks).
+1. Kembalikan HANYA seksi-seksi yang diminta ({{selected_sections_list}}), masing-masing DIBUNGKUS PERSIS dengan delimiter:
+   <<<SECTION:<id>>>>
+   <isi Markdown seksi hasil revisi termasuk judul seksinya>
+   <<<END_SECTION:<id>>>>
+2. DILARANG menulis ulang atau menambahkan seksi lain di luar daftar yang diminta — seksi lain akan dipertahankan otomatis 100% utuh oleh sistem.
+3. Pertahankan seluruh alamat IP mentah (RAW IP, dilarang defang [.] atau [:] atau hxxp), URL, port, dan CVE sesuai data faktual pada referensi.
+4. Pertahankan klasifikasi terkunci **{{locked_classification}}** kecuali reviewer secara eksplisit memerintahkan perubahan klasifikasi.
+5. Gunakan Bahasa Indonesia formal-teknis CSIRT tanpa pembungkus triple backticks di luar blok <<<SECTION:...>>>.
 
-Draft Laporan Saat Ini:
-{{draft_markdown}}`,
+REFERENSI FAKTA LAPORAN (READ-ONLY — JANGAN DITULIS ULANG):
+{{factual_reference}}
+
+SEKSI YANG HARUS DIREVISI:
+{{selected_sections_markdown}}`,
 		},
 		{
 			Key:      "report_structure_rules",
@@ -349,7 +360,7 @@ Draft Laporan Saat Ini:
 			Content: `ATURAN PENALARAN & FORMAT TIAP BAGIAN:
 
 1. KLASIFIKASI BINER ("True Positive" atau "False Positive"):
-   - Tentukan secara independen berdasarkan bukti log, hasil Tahap 1, status HTTP, reputasi/riwayat IP, dan konteks teknis.
+   - Tentukan secara independen berdasarkan bukti log, hasil Tahap 1, actor_activity_matrix, payloads_summary, status HTTP, reputasi/riwayat IP, dan konteks teknis.
    - True Positive: indikasi nyata serangan/eksploitasi/recon agresif/brute force/injeksi payload (SQLi, XSS, LFI, RCE, webshell), indikasi kompromi/konten judi online, atau temuan kerentanan CVE terkonfirmasi pada paket terpasang.
    - False Positive: aktivitas terbukti benign/operasional normal (health check, polling normal, error aplikasi 4xx/5xx murni tanpa payload serangan, atau event sistem rutin).
    - Jika False Positive: narasi wajib netral, menyebut "False Positive" secara eksplisit, tidak menuduh penyerang, dan tidak merekomendasikan pemblokiran IP sumber.
@@ -359,23 +370,28 @@ Draft Laporan Saat Ini:
    - "case_title": Format wajib "[{{locked_severity}}] <Teknik/Temuan Spesifik & Path/Layanan> on <Host>".
 
 3. SECTION 1 — RINGKASAN INSIDEN ("incident_summary"):
-   - 1 paragraf mengalir (90-160 kata), tanpa bullet points, mencakup konteks 5W+1H yang RELEVAN (waktu WIB, organisasi, host/agent, jumlah event & rule, konteks aktivitas/temuan, respons/outcome, dan verdict).
+   - 1 paragraf mengalir (90-160 kata), tanpa bullet points, mencakup konteks 5W+1H yang RELEVAN (waktu WIB, organisasi, host/agent, total event & laju jika tinggi, rule, konteks aktivitas/temuan, outcome respons, dan verdict).
    - PENGHALUSAN FIELD KOSONG (WAJIB): Jika alert tidak memiliki URL/endpoint, User-Agent, atau IP sumber, JANGAN menulis kalimat kaku seperti "tidak ada URL/endpoint" atau "IP sumber N/A".
 
 4. SECTION 5 — ANALISIS TEKNIS ("technical_analysis"):
-   - Format Output: Array berisi 2 sampai 4 paragraf naratif (Bahasa Indonesia formal-teknis). DILARANG bullet points, penomoran, atau sub-heading (#).
+   - Format Output: Array berisi 3 sampai 4 paragraf naratif (Bahasa Indonesia formal-teknis). DILARANG bullet points, penomoran, atau sub-heading (#).
    - Alert CVE: fokus pada paket terdampak, CVSS/severity, vektor eksploitasi, bedakan passive finding vs eksploitasi aktif; JANGAN sebut "tidak ada penyerang" atau analisis User-Agent; JANGAN mendata ulang seluruh CVE satu per satu.
-   - Alert Jaringan/Web/Autentikasi: bedah bukti nyata (metode HTTP, potongan URI/payload, distribusi status HTTP, volume, waktu); DILARANG menyimpulkan aman hanya karena HTTP 200; DILARANG menyebut bot terverifikasi resmi hanya dari string User-Agent tanpa bukti ASN/rDNS.
-   - Gunakan RAW IP tanpa defang, pisahkan daftar port, URL, atau IP menggunakan koma dan spasi (", ", dilarang memakai slash "/"), serta JANGAN menyingkat data faktual (port, URL, IP, akun, CVE, hash) dengan "(+N lainnya)" atau "dll.".
+   - Alert Jaringan/Web/Autentikasi:
+     * Paragraf 1 (Skala & Pola Aktor): analisis volume event, durasi/laju serangan, serta bedakan apakah single-source burst, distributed botnet/proxy rotation (lintas ASN/negara), atau serangan terarah yang terselip di balik noise scanner.
+     * Paragraf 2 (Mekanisme Teknis & Payload): bedah metode HTTP/protokol, URI/endpoint target, parameter/payload konkret dari payloads_summary & sampel, serta korelasi MITRE ATT&CK.
+     * Paragraf 3 (Evaluasi Outcome Respons): bedah distribusi respons (2xx vs 4xx vs 5xx) berdasarkan actor_activity_matrix; soroti tajam jika ada request berbahaya yang mendapat HTTP 200/302 (potensi bypass/akses berhasil) atau HTTP 500 (indikasi error-based SQLi/gangguan backend) vs mayoritas 403/404 (terblokir); DILARANG menyimpulkan aman hanya karena HTTP 200; DILARANG menyebut bot terverifikasi resmi hanya dari string User-Agent tanpa bukti ASN/rDNS.
+     * Paragraf 4 (Risiko & Jalur Eskalasi): jelaskan dampak lanjutan apabila vektor tersebut berhasil dieksploitasi pada host terdampak.
+   - Gunakan RAW IP tanpa defang, pisahkan daftar port, URL, atau IP dengan koma dan spasi (", ", dilarang memakai slash "/"). Tabel Section 2–4 sudah mencetak 100% indikator secara otomatis; di narasi fokus pada indikator paling kritis dan hindari singkatan malas seperti "dll.".
    - ISOLASI MULTI-TENANT: DILARANG menyebut nama, domain, atau hostname milik tenant lain.
 
 5. SECTION 6 — CIA TRIAD & DAMPAK BISNIS ("cia_assessment"):
    - WAJIB mengisi lengkap seluruh sub-field: "confidentiality", "integrity", dan "availability" masing-masing berupa {"level": "LOW"|"MEDIUM"|"HIGH"|"CRITICAL", "reason": "1-2 kalimat alasan Bahasa Indonesia"}, ditambah "business_impact_scenario" (1-2 kalimat utuh) dan "remediation_priority" dengan arti tingkat prioritas yang jelas: "P1 - Critical (Penanganan dan mitigasi segera) — <alasan>", "P2 - High (Penanganan prioritas tinggi) — <alasan>", "P3 - Medium (Investigasi dan perbaikan terjadwal) — <alasan>", atau "P4 - Low (Pemantauan dan tuning berkala) — <alasan>". DILARANG hanya menulis kode P1/P2/P3/P4 tanpa arti tingkat prioritas atau "-".
 
-6. SECTION 7 — REKOMENDASI UNTUK TENANT ("recommendations", array 2-5 butir):
+6. SECTION 7 — REKOMENDASI UNTUK TENANT ("recommendations", array 3-5 butir):
    - Ditujukan khusus untuk TIM IT / SYSADMIN / DEVOPS TENANT pada server/aplikasi/firewall mereka sendiri.
-   - DILARANG memberi saran tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
-   - Awali langsung kata kerja imperatif aktif ("Perbarui...", "Audit...", "Periksa...", "Konfigurasikan...", "Batasi...").
+   - Setiap butir WAJIB terikat pada artefak nyata insiden (endpoint/layanan/port/IP/ASN/status HTTP yang teramati) dan minimal 1 butir berisi langkah verifikasi pasca-insiden (*post-incident hunting*, mis. audit access log untuk respons 200/500, pengecekan file baru/webshell, atau audit akun pada auth.log).
+   - DILARANG memberi saran generik klise tanpa artefak dan DILARANG memberi saran tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
+   - Awali langsung kata kerja imperatif aktif ("Perbarui...", "Audit...", "Periksa...", "Konfigurasikan...", "Batasi...", "Blokir...").
 
 7. SECTION 8 — KESIMPULAN ("verdict"):
    - Tentukan "incident_category", "outcome_impact", dan "correlation" secara ringkas (1 kalimat padat per field).`,
@@ -541,6 +557,40 @@ func DefaultPromptTemplateMap() map[string]string {
 }
 
 func seedPrompts(ctx context.Context, pool *pgxpool.Pool) error {
+	// Migrate legacy model-named prompt keys cleanly while preserving any operator customizations and version history.
+	legacyRenames := [][2]string{
+		{"stage1_red_sage", "stage1_threat_intent"},
+		{"stage3_qwen_revision", "stage3_revision"},
+	}
+	for _, pair := range legacyRenames {
+		oldKey, newKey := pair[0], pair[1]
+		var oldTitle, oldCat, oldContent, oldUpdatedBy string
+		var oldVer int
+		var oldVars []byte
+		if err := pool.QueryRow(ctx, `
+			SELECT title, category, current_version, content, variables_json, COALESCE(updated_by,'')
+			FROM prompt_templates WHERE key = $1`, oldKey).Scan(&oldTitle, &oldCat, &oldVer, &oldContent, &oldVars, &oldUpdatedBy); err == nil {
+			var newExists bool
+			_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM prompt_templates WHERE key = $1)`, newKey).Scan(&newExists)
+			if !newExists {
+				if _, iErr := pool.Exec(ctx, `
+					INSERT INTO prompt_templates (key, title, category, current_version, content, variables_json, updated_by)
+					VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+					ON CONFLICT (key) DO NOTHING`,
+					newKey, oldTitle, oldCat, oldVer, oldContent, string(oldVars), oldUpdatedBy); iErr != nil {
+					return fmt.Errorf("migrate prompt key %s -> %s: %w", oldKey, newKey, iErr)
+				}
+				_, _ = pool.Exec(ctx, `
+					INSERT INTO prompt_template_versions (template_key, version_num, content, change_note, updated_by, created_at)
+					SELECT $1, version_num, content, change_note, updated_by, created_at
+					FROM prompt_template_versions WHERE template_key = $2
+					ON CONFLICT (template_key, version_num) DO NOTHING`, newKey, oldKey)
+			}
+			_, _ = pool.Exec(ctx, `DELETE FROM prompt_template_versions WHERE template_key = $1`, oldKey)
+			_, _ = pool.Exec(ctx, `DELETE FROM prompt_templates WHERE key = $1`, oldKey)
+		}
+	}
+
 	prompts := DefaultPromptTemplates()
 
 	var markerRaw []byte
@@ -617,7 +667,7 @@ func seedPrompts(ctx context.Context, pool *pgxpool.Pool) error {
 		syncKeys := map[string]bool{
 			"report_template_body":   true,
 			"report_structure_rules": true,
-			"stage3_qwen_revision":   true,
+			"stage3_revision":        true,
 		}
 		for _, p := range prompts {
 			if !syncKeys[p.Key] {
@@ -709,7 +759,7 @@ func seedPrompts(ctx context.Context, pool *pgxpool.Pool) error {
 	parityV4Applied := pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'n8n_prompt_parity_v4'`).Scan(&markerV4) == nil && len(markerV4) > 0
 	if !parityV4Applied {
 		for _, p := range prompts {
-			if p.Key != "stage1_red_sage" {
+			if p.Key != "stage1_threat_intent" {
 				continue
 			}
 			var curVer int
@@ -746,6 +796,58 @@ func seedPrompts(ctx context.Context, pool *pgxpool.Pool) error {
 		_, _ = pool.Exec(ctx, `
 			INSERT INTO pipeline_configs (key, value_json, updated_by)
 			VALUES ('n8n_prompt_parity_v4', '{"applied":true}'::jsonb, 'system_n8n_parity')
+			ON CONFLICT (key) DO NOTHING`)
+	}
+
+	var markerV5 []byte
+	parityV5Applied := pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'n8n_prompt_parity_v5'`).Scan(&markerV5) == nil && len(markerV5) > 0
+	if !parityV5Applied {
+		v5Keys := map[string]bool{
+			"stage1_threat_intent":    true,
+			"stage2_report_synthesis": true,
+			"stage3_revision":         true,
+			"approval_ai_revision":    true,
+			"report_structure_rules":  true,
+		}
+		for _, p := range prompts {
+			if !v5Keys[p.Key] {
+				continue
+			}
+			var curVer int
+			var curContent, curTitle, updatedBy string
+			if err := pool.QueryRow(ctx, `
+				SELECT current_version, content, COALESCE(title,''), COALESCE(updated_by,'')
+				FROM prompt_templates WHERE key = $1`, p.Key).Scan(&curVer, &curContent, &curTitle, &updatedBy); err != nil {
+				continue
+			}
+			// Preserve any manual customizations done by operators in Pipeline Studio
+			if updatedBy != "" && updatedBy != "system" && updatedBy != "system_n8n_parity" {
+				continue
+			}
+			if curContent == p.Content && curTitle == p.Title {
+				continue
+			}
+			vb, _ := json.Marshal(p.Vars)
+			nextVer := curVer + 1
+			if _, uErr := pool.Exec(ctx, `
+				UPDATE prompt_templates
+				SET title = $1, category = $2, content = $3, variables_json = $4::jsonb,
+				    current_version = $5, updated_by = 'system_n8n_parity', updated_at = NOW()
+				WHERE key = $6`,
+				p.Title, p.Category, p.Content, string(vb), nextVer, p.Key); uErr != nil {
+				return fmt.Errorf("upgrade prompt v5 %s: %w", p.Key, uErr)
+			}
+			if _, vErr := pool.Exec(ctx, `
+				INSERT INTO prompt_template_versions (template_key, version_num, content, change_note, updated_by)
+				VALUES ($1, $2, $3, 'Migrasi v5: model-agnostic keys, section-based AI revision, & CSIRT L2/L3 prompt upgrade', 'system_n8n_parity')
+				ON CONFLICT (template_key, version_num) DO NOTHING`,
+				p.Key, nextVer, p.Content); vErr != nil {
+				return fmt.Errorf("upgrade prompt v5 version %s: %w", p.Key, vErr)
+			}
+		}
+		_, _ = pool.Exec(ctx, `
+			INSERT INTO pipeline_configs (key, value_json, updated_by)
+			VALUES ('n8n_prompt_parity_v5', '{"applied":true}'::jsonb, 'system_n8n_parity')
 			ON CONFLICT (key) DO NOTHING`)
 	}
 	return nil
