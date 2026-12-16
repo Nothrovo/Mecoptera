@@ -140,6 +140,29 @@ func main() {
 		}
 		return target
 	})
+	irisClient.SetVerifyTLSResolver(func(c context.Context, ws string) bool {
+		if pool != nil {
+			qCtx, cancel := context.WithTimeout(c, 1500*time.Millisecond)
+			defer cancel()
+			var raw []byte
+			if err := pool.QueryRow(qCtx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil && len(raw) > 0 {
+				var rt struct {
+					IRISVerifyTLS    *bool `json:"irisVerifyTls"`
+					SOCIRISVerifyTLS *bool `json:"socIrisVerifyTls"`
+				}
+				if json.Unmarshal(raw, &rt) == nil {
+					if ws == "soc" {
+						if rt.SOCIRISVerifyTLS != nil {
+							return *rt.SOCIRISVerifyTLS
+						}
+					} else if rt.IRISVerifyTLS != nil {
+						return *rt.IRISVerifyTLS
+					}
+				}
+			}
+		}
+		return cfg.IRISVerifyTLS
+	})
 	irisClient.SetAPIKeyResolver(func(c context.Context) string {
 		if iris.WorkspaceFromContext(c) == "soc" {
 			if k, ok, err := secretStore.Get(c, "soc_iris_api_key"); err == nil && ok {

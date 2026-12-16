@@ -339,3 +339,44 @@ func TestIRISv2LegacyProbeAnd401Handling(t *testing.T) {
 		t.Fatalf("expected ProbeConnection 401 failure, got %+v", probeErr)
 	}
 }
+
+func TestIRISTLSPerWorkspaceAndContextOverride(t *testing.T) {
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/versions":
+			_, _ = w.Write([]byte(`{"iris_current":"3.0.0-beta.1"}`))
+		case "/api/v2/ping":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tlsSrv.Close()
+
+	c := NewClient(tlsSrv.URL, "secret-key", false)
+
+	// 1. Strict default (verifyTls=true) must reject self-signed cert
+	if res := c.ProbeConnection(context.Background(), "asoc"); res.OK || res.Error == "" {
+		t.Fatalf("expected TLS verification failure under strict default, got %+v", res)
+	}
+
+	// 2. Per-workspace resolver: asoc=false succeeds, soc=true fails strictly
+	c.SetVerifyTLSResolver(func(_ context.Context, ws string) bool {
+		return strings.EqualFold(ws, "soc")
+	})
+	asocRes := c.ProbeConnection(context.Background(), "asoc")
+	if !asocRes.OK || asocRes.APIVersion != APIVersionV3 {
+		t.Fatalf("expected ASOC probe with verifyTls=false to succeed, got %+v", asocRes)
+	}
+	socRes := c.ProbeConnection(context.Background(), "soc")
+	if socRes.OK || socRes.Error == "" {
+		t.Fatalf("expected SOC probe with verifyTls=true to fail TLS verification, got %+v", socRes)
+	}
+
+	// 3. Per-request WithVerifyTLS(ctx, false) overrides strict workspace during Test IRIS
+	overrideRes := c.ProbeConnection(WithVerifyTLS(context.Background(), false), "soc")
+	if !overrideRes.OK {
+		t.Fatalf("expected WithVerifyTLS(false) override to succeed, got %+v", overrideRes)
+	}
+}

@@ -19,6 +19,20 @@ import (
 
 type dryRunCtxKey struct{}
 type workspaceCtxKey struct{}
+type verifyTLSOverrideKey struct{}
+
+// WithVerifyTLS overrides TLS certificate verification for a single DFIR-IRIS request context (e.g., Test IRIS).
+func WithVerifyTLS(ctx context.Context, verify bool) context.Context {
+	return context.WithValue(ctx, verifyTLSOverrideKey{}, verify)
+}
+
+func verifyTLSFromContext(ctx context.Context) (bool, bool) {
+	if ctx == nil {
+		return false, false
+	}
+	v, ok := ctx.Value(verifyTLSOverrideKey{}).(bool)
+	return v, ok
+}
 
 // WithDryRun marks a context to execute DFIR-IRIS operations in dry-run simulation mode.
 func WithDryRun(ctx context.Context, dry bool) context.Context {
@@ -83,16 +97,19 @@ type cachedIRISVersion struct {
 
 // Client calls DFIR-IRIS REST APIs or simulates responses cleanly in SandboxMode.
 type Client struct {
-	baseURL      string
-	apiKey       string
-	sandboxMode  bool
-	sandboxFn    func() bool
-	apiKeyFn     func(context.Context) string
-	baseURLFn    func(context.Context, string) string
-	httpClient   *http.Client
-	simSeq       atomic.Int64
-	versionMu    sync.RWMutex
-	versionCache map[string]cachedIRISVersion
+	baseURL           string
+	apiKey            string
+	sandboxMode       bool
+	sandboxFn         func() bool
+	apiKeyFn          func(context.Context) string
+	baseURLFn         func(context.Context, string) string
+	verifyTLSDefault  bool
+	verifyTLSFn       func(context.Context, string) bool
+	httpClient        *http.Client
+	insecureClient    *http.Client
+	simSeq            atomic.Int64
+	versionMu         sync.RWMutex
+	versionCache      map[string]cachedIRISVersion
 }
 
 // CreateCaseInput matches POST /manage/cases/add payload.
@@ -122,14 +139,21 @@ type CaseDetails struct {
 // NewClient initializes a DFIR-IRIS API client.
 func NewClient(baseURL, apiKey string, sandboxMode bool) *Client {
 	c := &Client{
-		baseURL:      strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		apiKey:       SanitizeAPIKey(apiKey),
-		sandboxMode:  sandboxMode,
-		versionCache: map[string]cachedIRISVersion{},
+		baseURL:          strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		apiKey:           SanitizeAPIKey(apiKey),
+		sandboxMode:      sandboxMode,
+		verifyTLSDefault: true,
+		versionCache:     map[string]cachedIRISVersion{},
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: false},
+			},
+		},
+		insecureClient: &http.Client{
+			Timeout: 15 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			},
 		},
 	}
@@ -137,14 +161,33 @@ func NewClient(baseURL, apiKey string, sandboxMode bool) *Client {
 	return c
 }
 
-// SetVerifyTLS configures TLS certificate verification for DFIR-IRIS HTTPS requests.
+// SetVerifyTLS configures the default TLS certificate verification behavior for DFIR-IRIS HTTPS requests.
 func (c *Client) SetVerifyTLS(verify bool) {
-	if c == nil || c.httpClient == nil {
+	if c == nil {
 		return
 	}
-	c.httpClient.Transport = &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: !verify},
+	c.verifyTLSDefault = verify
+	c.InvalidateVersionCache()
+}
+
+// SetVerifyTLSResolver wires a dynamic TLS verification lookup per workspace ("asoc" | "soc").
+func (c *Client) SetVerifyTLSResolver(fn func(context.Context, string) bool) {
+	if c != nil {
+		c.verifyTLSFn = fn
 	}
+}
+
+func (c *Client) resolveVerifyTLS(ctx context.Context) bool {
+	if v, ok := verifyTLSFromContext(ctx); ok {
+		return v
+	}
+	if c != nil && c.verifyTLSFn != nil {
+		return c.verifyTLSFn(ctx, WorkspaceFromContext(ctx))
+	}
+	if c != nil {
+		return c.verifyTLSDefault
+	}
+	return true
 }
 
 // SanitizeAPIKey strips accidental whitespace, quotes, and duplicate "Bearer " prefixes from an API key.
@@ -998,7 +1041,11 @@ func (c *Client) doRawHTTP(ctx context.Context, method, fullURL, key string, bod
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := c.httpClient.Do(req)
+	client := c.httpClient
+	if !c.resolveVerifyTLS(ctx) && c.insecureClient != nil {
+		client = c.insecureClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", nil, err
 	}

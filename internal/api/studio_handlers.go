@@ -573,6 +573,7 @@ func handleTestIRISConnection(deps Dependencies) http.HandlerFunc {
 		var body struct {
 			Workspace string `json:"workspace"`
 			BaseURL   string `json:"baseUrl"`
+			VerifyTLS *bool  `json:"verifyTls"`
 		}
 		if r.Body != nil && r.ContentLength != 0 {
 			if err := decodeJSON(w, r, &body, defaultMaxBodyBytes); err != nil {
@@ -581,11 +582,15 @@ func handleTestIRISConnection(deps Dependencies) http.HandlerFunc {
 			}
 		}
 		ws := db.NormalizeWorkspace(body.Workspace)
+		probeCtx := r.Context()
+		if body.VerifyTLS != nil {
+			probeCtx = iris.WithVerifyTLS(probeCtx, *body.VerifyTLS)
+		}
 		var res iris.ProbeResult
 		if strings.TrimSpace(body.BaseURL) != "" {
-			res = deps.IRIS.ProbeConnection(r.Context(), ws, body.BaseURL)
+			res = deps.IRIS.ProbeConnection(probeCtx, ws, body.BaseURL)
 		} else {
-			res = deps.IRIS.ProbeConnection(r.Context(), ws)
+			res = deps.IRIS.ProbeConnection(probeCtx, ws)
 		}
 		writeJSON(w, http.StatusOK, res)
 	}

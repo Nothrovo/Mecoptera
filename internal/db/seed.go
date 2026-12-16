@@ -172,7 +172,9 @@ func seedPipelineConfigs(ctx context.Context, pool *pgxpool.Pool, cfg config.Con
 			"neuropetraBaseUrl":        cfg.NeuropetraURL,
 			"gotenbergUrl":             cfg.GotenbergURL,
 			"irisBaseUrl":              cfg.IRISBaseURL,
+			"irisVerifyTls":            cfg.IRISVerifyTLS,
 			"socIrisBaseUrl":           cfg.SOCIRISBaseURL,
+			"socIrisVerifyTls":         cfg.IRISVerifyTLS,
 		},
 		"stages": []map[string]any{
 			{"key": "intake", "label": "Intake & Dedup", "enabled": true, "order": 1},

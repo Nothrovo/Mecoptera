@@ -224,7 +224,9 @@ export function SettingsView({
     neuropetraBaseUrl: '',
     gotenbergUrl: '',
     irisBaseUrl: '',
+    irisVerifyTls: true,
     socIrisBaseUrl: '',
+    socIrisVerifyTls: true,
   });
   const [storageWs, setStorageWs] = useState<'asoc' | 'soc'>('asoc');
   const [sheetId, setSheetId] = useState('');
@@ -304,7 +306,9 @@ export function SettingsView({
         neuropetraBaseUrl: rt.neuropetraBaseUrl || '',
         gotenbergUrl: rt.gotenbergUrl || '',
         irisBaseUrl: rt.irisBaseUrl || '',
+        irisVerifyTls: typeof rt.irisVerifyTls === 'boolean' ? rt.irisVerifyTls : true,
         socIrisBaseUrl: rt.socIrisBaseUrl || '',
+        socIrisVerifyTls: typeof rt.socIrisVerifyTls === 'boolean' ? rt.socIrisVerifyTls : true,
       });
     }
     const targetWs = studioQ.data?.workspaceProfiles.find((w) => w.workspace === storageWs);
@@ -355,7 +359,8 @@ export function SettingsView({
     setTestingIrisWs(ws);
     try {
       const baseUrl = ws === 'soc' ? rtForm.socIrisBaseUrl.trim() : rtForm.irisBaseUrl.trim();
-      const res = await testIrisConnection({ workspace: ws, baseUrl });
+      const verifyTls = ws === 'soc' ? rtForm.socIrisVerifyTls : rtForm.irisVerifyTls;
+      const res = await testIrisConnection({ workspace: ws, baseUrl, verifyTls });
       setIrisTestResults((prev) => ({ ...prev, [ws]: res }));
       if (res.ok) {
         void qc.invalidateQueries({ queryKey: ['v3-meta'] });
@@ -857,6 +862,20 @@ export function SettingsView({
                         className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
                       />
                     </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)] pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={rtForm.irisVerifyTls}
+                        onChange={(e) => {
+                          setRtForm((p) => ({ ...p, irisVerifyTls: e.target.checked }));
+                          setIrisTestResults((prev) => ({ ...prev, asoc: undefined }));
+                        }}
+                      />
+                      <span>Verifikasi Sertifikat TLS (HTTPS Strict)</span>
+                    </label>
+                    <p className="text-[11px] text-[var(--muted)] pl-5">
+                      Nonaktifkan jika mengakses DFIR-IRIS ASOC via IP internal atau sertifikat self-signed / kedaluwarsa.
+                    </p>
                     {irisTestResults.asoc && (
                       <div
                         className={`text-[11px] font-mono-tabular px-2 py-1 rounded border ${
@@ -893,6 +912,20 @@ export function SettingsView({
                         className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
                       />
                     </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)] pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={rtForm.socIrisVerifyTls}
+                        onChange={(e) => {
+                          setRtForm((p) => ({ ...p, socIrisVerifyTls: e.target.checked }));
+                          setIrisTestResults((prev) => ({ ...prev, soc: undefined }));
+                        }}
+                      />
+                      <span>Verifikasi Sertifikat TLS (HTTPS Strict)</span>
+                    </label>
+                    <p className="text-[11px] text-[var(--muted)] pl-5">
+                      Nonaktifkan jika mengakses DFIR-IRIS SOC via IP internal atau sertifikat self-signed / kedaluwarsa.
+                    </p>
                     {irisTestResults.soc && (
                       <div
                         className={`text-[11px] font-mono-tabular px-2 py-1 rounded border ${

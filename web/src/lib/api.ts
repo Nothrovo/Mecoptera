@@ -664,7 +664,9 @@ export interface StudioOverviewResponse {
       neuropetraBaseUrl?: string;
       gotenbergUrl?: string;
       irisBaseUrl?: string;
+      irisVerifyTls?: boolean;
       socIrisBaseUrl?: string;
+      socIrisVerifyTls?: boolean;
     };
     stages?: Array<{ key: string; label: string; enabled: boolean; order?: number }>;
     delivery_channels?: Array<{ key: string; label: string; enabled: boolean; order: number }>;
@@ -1099,7 +1101,7 @@ export const updateStudioPipelineConfig = (key: string, value: unknown) =>
     method: 'PUT',
     body: JSON.stringify({ value }),
   });
-export const testIrisConnection = (payload: { workspace: 'asoc' | 'soc'; baseUrl?: string }) =>
+export const testIrisConnection = (payload: { workspace: 'asoc' | 'soc'; baseUrl?: string; verifyTls?: boolean }) =>
   request<IrisProbeResult>('/api/integrations/iris/test', {
     method: 'POST',
     body: JSON.stringify(payload),
