@@ -188,6 +188,10 @@ dialog.mecoptera-dialog {
   color: var(--text);
 }
 
+dialog.mecoptera-dialog:not([open]) {
+  display: none !important;
+}
+
 dialog.mecoptera-dialog--center[open] {
   display: flex;
   flex-direction: column;

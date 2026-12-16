@@ -265,7 +265,7 @@ export function SlideDrawer({
       onClose={onClose}
       ariaLabel={title}
       variant="drawer"
-      panelClassName={`h-full w-full ${widthCls} bg-[var(--surface-solid)] backdrop-blur-2xl border-l border-[var(--line)] shadow-2xl flex flex-col`}
+      panelClassName={`h-full w-full ${widthCls} bg-[var(--surface-solid)] backdrop-blur-2xl border-l border-[var(--line)] shadow-2xl`}
     >
       <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-start justify-between gap-3">
         <div>
