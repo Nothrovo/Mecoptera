@@ -973,7 +973,15 @@ export const updateApprovalInline = (
   });
 export const decideApproval = (
   id: string,
-  payload: { decision: 'approve' | 'reject' | 'revise'; reason?: string; reviseWithAi?: boolean; sections?: string[]; sync?: boolean },
+  payload: {
+    decision: 'approve' | 'reject' | 'revise';
+    reason?: string;
+    reviseWithAi?: boolean;
+    sections?: string[];
+    gpuHostId?: string;
+    model?: string;
+    sync?: boolean;
+  },
 ) =>
   request<{ ok: boolean; approval: ApprovalItem }>(`/api/approvals/${encodeURIComponent(id)}/decide`, {
     method: 'POST',

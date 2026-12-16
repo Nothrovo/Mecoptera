@@ -76,6 +76,7 @@ type Pipeline3StageInput struct {
 	SandboxStage3Output string
 	OnStageStart        func(stepKey string)
 	OnStage             func(StageOutcome)
+	Stage3OnProgress    func(StreamProgress)
 }
 
 // Pipeline3StageResult aggregates all 3 stage outcomes and final markdown text.
@@ -124,7 +125,7 @@ func Run3Stage(ctx context.Context, sched *GPUScheduler, client *OllamaClient, i
 		if strings.TrimSpace(in.OverrideStage1Prompt) != "" {
 			prompt1 = in.OverrideStage1Prompt
 		}
-		st1, err := callStageWithOptionalFailover(ctx, client, in.PrimaryGPU, in.FallbackGPU, "ai_stage_1", in.Stage1, in.Stage1System, prompt1, nil, in.SandboxMode, in.ForceLiveAI, `{"attacker_intent":{"actor_typology_and_tooling":{"profile_archetype":"Automated Web Vulnerability Scanner","probable_toolchain":"Unknown","sophistication":"automated_tool"},"operational_motive":{"primary_objective":"Probing layanan target","intended_impact":"Enumerasi kerentanan","targeting_strategy":"opportunistic"},"attack_methodology":{"technique_summary":"Automated scanning","payload_characteristics":["Probe request"],"behavioral_indicators":["Automated probe"]},"targeted_assets_and_paths":["/"],"tailored_recommendations":["Perketat WAF dan rate-limit pada gateway tenant."],"confidence_assessment":{"level":"medium","basis":"Observed in log telemetry"}}}`)
+		st1, err := callStageWithOptionalFailover(ctx, client, in.PrimaryGPU, in.FallbackGPU, "ai_stage_1", in.Stage1, in.Stage1System, prompt1, nil, in.SandboxMode, in.ForceLiveAI, `{"attacker_intent":{"actor_typology_and_tooling":{"profile_archetype":"Automated Web Vulnerability Scanner","probable_toolchain":"Unknown","sophistication":"automated_tool"},"operational_motive":{"primary_objective":"Probing layanan target","intended_impact":"Enumerasi kerentanan","targeting_strategy":"opportunistic"},"attack_methodology":{"technique_summary":"Automated scanning","payload_characteristics":["Probe request"],"behavioral_indicators":["Automated probe"]},"targeted_assets_and_paths":["/"],"tailored_recommendations":["Perketat WAF dan rate-limit pada gateway tenant."],"confidence_assessment":{"level":"medium","basis":"Observed in log telemetry"}}}`, nil)
 		res.Stages = append(res.Stages, st1)
 		if in.OnStage != nil {
 			in.OnStage(st1)
@@ -169,7 +170,7 @@ func Run3Stage(ctx context.Context, sched *GPUScheduler, client *OllamaClient, i
 		if in.OnStageStart != nil {
 			in.OnStageStart("ai_stage_2")
 		}
-		st2, err := callStageWithOptionalFailover(ctx, client, in.PrimaryGPU, in.FallbackGPU, "ai_stage_2", in.Stage2, in.Stage2System, prompt2, fmt2, in.SandboxMode, in.ForceLiveAI, sbStage2)
+		st2, err := callStageWithOptionalFailover(ctx, client, in.PrimaryGPU, in.FallbackGPU, "ai_stage_2", in.Stage2, in.Stage2System, prompt2, fmt2, in.SandboxMode, in.ForceLiveAI, sbStage2, nil)
 		res.Stages = append(res.Stages, st2)
 		if in.OnStage != nil {
 			in.OnStage(st2)
@@ -214,7 +215,7 @@ func Run3Stage(ctx context.Context, sched *GPUScheduler, client *OllamaClient, i
 	if in.OnStageStart != nil {
 		in.OnStageStart("ai_stage_3")
 	}
-	st3, err := callStageWithOptionalFailover(ctx, client, in.PrimaryGPU, in.FallbackGPU, "ai_stage_3", in.Stage3, in.Stage3System, prompt3, fmt3, in.SandboxMode, in.ForceLiveAI, sbStage3)
+	st3, err := callStageWithOptionalFailover(ctx, client, in.PrimaryGPU, in.FallbackGPU, "ai_stage_3", in.Stage3, in.Stage3System, prompt3, fmt3, in.SandboxMode, in.ForceLiveAI, sbStage3, in.Stage3OnProgress)
 	res.Stages = append(res.Stages, st3)
 	if in.OnStage != nil {
 		in.OnStage(st3)
@@ -240,6 +241,7 @@ func callStageWithOptionalFailover(
 	sandboxMode bool,
 	forceLiveAI bool,
 	sandboxOutput string,
+	onProgress func(StreamProgress),
 ) (StageOutcome, error) {
 	if sandboxMode && !forceLiveAI {
 		return StageOutcome{
@@ -319,6 +321,7 @@ func callStageWithOptionalFailover(
 		KeepAlive:      keepAlive,
 		JSONMode:       cfg.JSONMode || format != nil,
 		StripThinkTags: cfg.StripThinkTags,
+		OnProgress:     onProgress,
 	}
 
 	resp, err := client.Generate(ctx, primary.BaseURL, req)

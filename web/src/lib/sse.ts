@@ -24,6 +24,19 @@ export interface SSEApprovalNotification {
   decidedBy?: string;
 }
 
+export interface SSERevisionProgress {
+  approvalId: string;
+  runId?: string;
+  percent: number;
+  stage: string;
+  message: string;
+  gpu?: string;
+  model?: string;
+  tokens?: number;
+  tokensPerSec?: number;
+  sections?: string[];
+}
+
 function parseEventPayload<T>(ev: MessageEvent<string>): T | null {
   try {
     const parsed = JSON.parse(ev.data) as { payload?: T } | T;
@@ -127,6 +140,12 @@ export function useDipteraSSE(
       }
     });
     es.addEventListener('approval.revised', refreshApprovals);
+    es.addEventListener('approval.revision_progress', (ev: MessageEvent<string>) => {
+      const payload = parseEventPayload<SSERevisionProgress>(ev);
+      if (payload?.approvalId) {
+        window.dispatchEvent(new CustomEvent<SSERevisionProgress>('mecoptera:revision-progress', { detail: payload }));
+      }
+    });
     es.addEventListener('approval.expired', refreshApprovals);
     es.addEventListener('rejection.created', refreshRejections);
     es.addEventListener('rejection.updated', refreshRejections);

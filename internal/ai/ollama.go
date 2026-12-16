@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -31,6 +32,16 @@ type ModelDiscoveryResult struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// StreamProgress reports live generation metrics while Ollama streams tokens.
+type StreamProgress struct {
+	TokenCount     int
+	ThinkingTokens int
+	ResponseChars  int
+	ThinkingChars  int
+	TokensPerSec   float64
+	IsThinking     bool
+}
+
 // GenerateRequest configures one Ollama /api/generate call.
 type GenerateRequest struct {
 	Model          string  `json:"model"`
@@ -48,6 +59,7 @@ type GenerateRequest struct {
 	KeepAlive      string  `json:"keepAlive,omitempty"`
 	JSONMode       bool    `json:"jsonMode"`
 	StripThinkTags bool    `json:"stripThinkTags"`
+	OnProgress     func(StreamProgress) `json:"-"`
 }
 
 // GenerateResponse contains raw model output and throughput metrics.
@@ -375,10 +387,11 @@ func (c *OllamaClient) Generate(ctx context.Context, baseURL string, req Generat
 		options["repeat_penalty"] = req.RepeatPenalty
 	}
 
+	streaming := req.OnProgress != nil
 	payload := map[string]any{
 		"model":   req.Model,
 		"prompt":  req.Prompt,
-		"stream":  false,
+		"stream":  streaming,
 		"options": options,
 	}
 	if strings.TrimSpace(req.System) != "" {
@@ -410,12 +423,18 @@ func (c *OllamaClient) Generate(ctx context.Context, baseURL string, req Generat
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		return GenerateResponse{}, fmt.Errorf("ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawErr)))
+	}
+
+	if streaming {
+		return c.readStreamingResponse(resp.Body, start, req)
+	}
+
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
 	if err != nil {
 		return GenerateResponse{}, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return GenerateResponse{}, fmt.Errorf("ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	var parsed struct {
@@ -448,6 +467,103 @@ func (c *OllamaClient) Generate(ctx context.Context, baseURL string, req Generat
 		Response:     outText,
 		Thinking:     thinkingText,
 		EvalCount:    parsed.EvalCount,
+		TokensPerSec: tokPerSec,
+		DurationMS:   time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (c *OllamaClient) readStreamingResponse(body io.Reader, start time.Time, req GenerateRequest) (GenerateResponse, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	var respBuf strings.Builder
+	var thinkBuf strings.Builder
+	var tokenCount, thinkTokens int
+	var evalCount, evalDuration int64
+	isThinking := false
+	lastEmit := time.Time{}
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var chunk struct {
+			Response     string `json:"response"`
+			Thinking     string `json:"thinking"`
+			Message      *struct {
+				Thinking string `json:"thinking"`
+			} `json:"message"`
+			Done         bool   `json:"done"`
+			Error        string `json:"error"`
+			EvalCount    int64  `json:"eval_count"`
+			EvalDuration int64  `json:"eval_duration"`
+		}
+		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
+			continue
+		}
+		if strings.TrimSpace(chunk.Error) != "" {
+			return GenerateResponse{}, fmt.Errorf("ollama stream error: %s", strings.TrimSpace(chunk.Error))
+		}
+		tPiece := chunk.Thinking
+		if tPiece == "" && chunk.Message != nil {
+			tPiece = chunk.Message.Thinking
+		}
+		if tPiece != "" {
+			thinkBuf.WriteString(tPiece)
+			thinkTokens++
+			if respBuf.Len() == 0 {
+				isThinking = true
+			}
+		}
+		if chunk.Response != "" {
+			respBuf.WriteString(chunk.Response)
+			tokenCount++
+			isThinking = false
+		}
+		if chunk.Done {
+			evalCount = chunk.EvalCount
+			evalDuration = chunk.EvalDuration
+		}
+
+		if chunk.Done || lastEmit.IsZero() || time.Since(lastEmit) >= 250*time.Millisecond {
+			elapsedSec := time.Since(start).Seconds()
+			tps := 0.0
+			if chunk.Done && evalCount > 0 && evalDuration > 0 {
+				tps = float64(evalCount) / (float64(evalDuration) / 1e9)
+			} else if elapsedSec > 0.05 {
+				tps = float64(tokenCount+thinkTokens) / elapsedSec
+			}
+			req.OnProgress(StreamProgress{
+				TokenCount:     tokenCount,
+				ThinkingTokens: thinkTokens,
+				ResponseChars:  respBuf.Len(),
+				ThinkingChars:  thinkBuf.Len(),
+				TokensPerSec:   tps,
+				IsThinking:     isThinking && !chunk.Done,
+			})
+			lastEmit = time.Now()
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return GenerateResponse{}, fmt.Errorf("ollama stream read: %w", err)
+	}
+
+	outText := strings.TrimSpace(respBuf.String())
+	if req.StripThinkTags {
+		outText = StripThinkTags(outText)
+	}
+	thinkingText := strings.TrimSpace(thinkBuf.String())
+	tokPerSec := 0.0
+	if evalCount > 0 && evalDuration > 0 {
+		tokPerSec = float64(evalCount) / (float64(evalDuration) / 1e9)
+	} else if sec := time.Since(start).Seconds(); sec > 0 && tokenCount > 0 {
+		tokPerSec = float64(tokenCount) / sec
+	}
+	return GenerateResponse{
+		Response:     outText,
+		Thinking:     thinkingText,
+		EvalCount:    evalCount,
 		TokensPerSec: tokPerSec,
 		DurationMS:   time.Since(start).Milliseconds(),
 	}, nil

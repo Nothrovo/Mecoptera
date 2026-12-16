@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -84,6 +85,8 @@ type DecideInput struct {
 	Reason       string   `json:"reason"`
 	ReviseWithAI bool     `json:"reviseWithAi"`
 	Sections     []string `json:"sections,omitempty"`
+	GPUHostID    string   `json:"gpuHostId,omitempty"`
+	Model        string   `json:"model,omitempty"`
 	Sync         bool     `json:"sync"`
 }
 
@@ -528,7 +531,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 		dec = "approved"
 	case "reject", "rejected", "denied", "revise":
 		if reviseWithAI {
-			return s.runAIRevision(ctx, id, in.Reason, in.Sections, actorID, actorName, ip)
+			return s.runAIRevision(ctx, id, in.Reason, in.Sections, in.GPUHostID, in.Model, actorID, actorName, ip)
 		}
 		dec = "rejected"
 	default:
@@ -692,7 +695,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 	return s.Get(ctx, id)
 }
 
-func (s *Service) runAIRevision(ctx context.Context, id, reason string, requestedSections []string, actorID, actorName, ip string) (*ApprovalItem, error) {
+func (s *Service) runAIRevision(ctx context.Context, id, reason string, requestedSections []string, overrideGPU, overrideModel, actorID, actorName, ip string) (*ApprovalItem, error) {
 	cleanReason := strings.TrimSpace(reason)
 	if cleanReason == "" {
 		return nil, &auth.APIError{Status: 400, Message: "Catatan revisi AI wajib diisi"}
@@ -723,7 +726,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}
 
 	gpu := ai.GPUHost{ID: "a30", Name: "GPU A30", BaseURL: s.cfg.A30OllamaURL, ConcurrencyLimit: 1}
-	gpuID, _ := cur.Data["gpuHostId"].(string)
+	runGPUID, _ := cur.Data["gpuHostId"].(string)
 	isDryRun := s.isRunDry(ctx, cur)
 	var snapRaw []byte
 	if cur.JobID != "" {
@@ -731,23 +734,66 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 		var runDry bool
 		if qErr := s.pool.QueryRow(ctx, `SELECT COALESCE(gpu_host_id,'a30'), is_dry_run, stage_models_snapshot FROM pipeline_runs WHERE id = $1`, cur.JobID).Scan(&dbGPU, &runDry, &snapRaw); qErr == nil {
 			if strings.TrimSpace(dbGPU) != "" {
-				gpuID = dbGPU
+				runGPUID = dbGPU
 			}
 			if runDry {
 				isDryRun = true
 			}
 		}
 	}
-	if strings.TrimSpace(gpuID) == "" {
-		gpuID = "a30"
+	if strings.TrimSpace(runGPUID) == "" {
+		runGPUID = "a30"
 	}
-	_ = s.pool.QueryRow(ctx, `SELECT id, name, base_url, concurrency_limit FROM gpu_hosts WHERE id = $1`, strings.TrimSpace(gpuID)).Scan(&gpu.ID, &gpu.Name, &gpu.BaseURL, &gpu.ConcurrencyLimit)
+	targetGPUID := strings.TrimSpace(overrideGPU)
+	gpuChanged := false
+	if targetGPUID != "" {
+		gpuChanged = !strings.EqualFold(targetGPUID, strings.TrimSpace(runGPUID))
+	} else {
+		targetGPUID = runGPUID
+	}
 
-	st3 := s.resolveRevisionStage3Config(ctx, gpu.ID, snapRaw)
+	if qErr := s.pool.QueryRow(ctx, `SELECT id, name, base_url, concurrency_limit FROM gpu_hosts WHERE LOWER(id) = LOWER($1)`, targetGPUID).Scan(&gpu.ID, &gpu.Name, &gpu.BaseURL, &gpu.ConcurrencyLimit); qErr != nil {
+		if strings.TrimSpace(overrideGPU) != "" {
+			return nil, &auth.APIError{Status: 400, Message: fmt.Sprintf("GPU AI %q tidak ditemukan", strings.TrimSpace(overrideGPU))}
+		}
+	}
+
+	effectiveSnap := snapRaw
+	if gpuChanged {
+		effectiveSnap = nil
+	}
+	st3 := s.resolveRevisionStage3Config(ctx, gpu.ID, effectiveSnap)
+	if cleanOverrideModel := strings.TrimSpace(overrideModel); cleanOverrideModel != "" {
+		st3.Model = cleanOverrideModel
+	}
 	if strings.TrimSpace(st3.Model) == "" {
-		return nil, &auth.APIError{Status: 400, Message: "Model AI Tahap 3 belum dikonfigurasi pada preset GPU ini; atur terlebih dahulu di Pipeline Studio."}
+		return nil, &auth.APIError{Status: 400, Message: "Model AI belum dikonfigurasi pada preset GPU ini; pilih model AI secara manual atau atur preset di Pipeline Studio."}
 	}
 	st3.JSONMode = false
+
+	emitProgress := func(percent int, stage, message string, tokens int, tokPerSec float64) {
+		if s.sseHub == nil {
+			return
+		}
+		if percent < 0 {
+			percent = 0
+		}
+		if percent > 100 {
+			percent = 100
+		}
+		s.sseHub.Publish("approval.revision_progress", map[string]any{
+			"approvalId":   id,
+			"runId":        cur.JobID,
+			"percent":      percent,
+			"stage":        stage,
+			"message":      message,
+			"gpu":          gpu.ID,
+			"model":        st3.Model,
+			"tokens":       tokens,
+			"tokensPerSec": tokPerSec,
+			"sections":     presentSections,
+		})
+	}
 
 	revTpl := s.loadPromptTemplate(ctx, "approval_ai_revision",
 		"Anda adalah Auditor & Editor Senior ACAD CSIRT.\nRevisi HANYA seksi-seksi laporan yang diberikan sesuai instruksi reviewer: \"{{reviewer_instruction}}\".\nPertahankan semua RAW IP tanpa defang dan klasifikasi **{{locked_classification}}**.\n\nREFERENSI FAKTA (READ-ONLY — JANGAN DITULIS ULANG):\n{{factual_reference}}\n\nSEKSI YANG HARUS DIREVISI ({{selected_sections_list}}):\nKembalikan HANYA blok <<<SECTION:id>>> ... <<<END_SECTION:id>>> untuk setiap seksi berikut:\n\n{{selected_sections_markdown}}")
@@ -778,7 +824,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 		}
 		if neededCtx > maxModelCtx {
 			return nil, &auth.APIError{
-				Status: 400,
+				Status:  400,
 				Message: fmt.Sprintf("Estimasi token seksi yang dipilih (~%d token) melebihi batas maksimum konteks model %s (%d token). Kurangi pilihan seksi tabel besar (Seksi 2/3/4) atau gunakan Edit Manual.", neededCtx, st3.Model, maxModelCtx),
 			}
 		}
@@ -806,9 +852,12 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	restoredPending := false
 	defer func() {
 		if !restoredPending {
+			emitProgress(0, "failed", "Revisi AI gagal", 0, 0)
 			_, _ = s.pool.Exec(context.Background(), `UPDATE approvals SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'revising'`, prevStatus, id)
 		}
 	}()
+
+	emitProgress(5, "preparing", fmt.Sprintf("Menyiapkan %d seksi (%s) & kapasitas konteks...", len(presentSections), st3.Model), 0, 0)
 
 	if s.console != nil {
 		s.console.Log("info", "approval", fmt.Sprintf("Menjalankan Revisi AI (%d seksi) untuk approval %s", len(presentSections), id), map[string]any{
@@ -816,6 +865,13 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 			"sections": presentSections, "numCtx": st3.NumCtx, "autoScaledCtx": autoScaled, "estTokens": inputTokens,
 		})
 	}
+
+	emitProgress(12, "loading_model", fmt.Sprintf("Menunggu slot %s & memuat model %s...", gpu.Name, st3.Model), 0, 0)
+
+	var progressMu sync.Mutex
+	lastPct := 15
+	var lastSSEAt time.Time
+	expectedRespChars := float64(maxIntVal(len(selectedPayload), 450))
 
 	revisedSeed := selectedPayload + fmt.Sprintf("\n<!-- Catatan Revisi Reviewer (%s): %s -->", nonEmptyStr(actorName, "Reviewer"), cleanReason)
 	aiRes, aiErr := ai.Run3Stage(ctx, s.sched, s.ollama, ai.Pipeline3StageInput{
@@ -828,22 +884,66 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 		Stage3Builder: func(_ string) string {
 			return renderedPrompt
 		},
+		Stage3OnProgress: func(p ai.StreamProgress) {
+			progressMu.Lock()
+			defer progressMu.Unlock()
+
+			pct := lastPct
+			stage := "generating"
+			msg := ""
+			toks := p.TokenCount
+			if p.IsThinking {
+				stage = "thinking"
+				calc := 18 + int(17*(1-math.Exp(-float64(p.ThinkingChars)/1800)))
+				if calc > pct {
+					pct = calc
+				}
+				if pct > 35 {
+					pct = 35
+				}
+				toks = p.ThinkingTokens
+				msg = fmt.Sprintf("Model sedang menalar... (%d token)", p.ThinkingTokens)
+			} else {
+				ratio := float64(p.ResponseChars) / expectedRespChars
+				calc := 35 + int(51*(1-math.Exp(-1.35*ratio)))
+				if calc > pct {
+					pct = calc
+				}
+				if pct > 86 {
+					pct = 86
+				}
+				if p.TokensPerSec > 0 {
+					msg = fmt.Sprintf("Menyusun revisi AI... (%d token · %.1f tok/s)", p.TokenCount, p.TokensPerSec)
+				} else {
+					msg = fmt.Sprintf("Menyusun revisi AI... (%d token)", p.TokenCount)
+				}
+			}
+
+			pctDelta := pct - lastPct
+			if lastSSEAt.IsZero() || time.Since(lastSSEAt) >= 300*time.Millisecond || pctDelta >= 3 {
+				lastPct = pct
+				lastSSEAt = time.Now()
+				emitProgress(pct, stage, msg, toks, p.TokensPerSec)
+			}
+		},
 		SandboxDraft: revisedSeed,
 	})
 	if aiErr != nil {
 		if s.console != nil {
 			s.console.Log("error", "approval", fmt.Sprintf("Revisi AI gagal untuk %s", id), map[string]any{
-				"approvalId": id, "runId": cur.JobID, "actor": actorName, "sections": presentSections, "numCtx": st3.NumCtx, "cause": aiErr.Error(),
+				"approvalId": id, "runId": cur.JobID, "actor": actorName, "gpu": gpu.ID, "model": st3.Model, "sections": presentSections, "numCtx": st3.NumCtx, "cause": aiErr.Error(),
 			})
 		}
 		return nil, &auth.APIError{Status: 502, Message: "Revisi AI gagal: " + aiErr.Error()}
 	}
 
+	emitProgress(90, "splicing", "Menggabungkan seksi hasil revisi & memvalidasi Markdown...", 0, 0)
+
 	splicedMD, replacedCount, spliceErr := pipeline.ParseAndSpliceRevisedSections(docSections, presentSections, aiRes.FinalMarkdown)
 	if spliceErr != nil {
 		if s.console != nil {
 			s.console.Log("error", "approval", fmt.Sprintf("Parsing hasil Revisi AI gagal untuk %s", id), map[string]any{
-				"approvalId": id, "runId": cur.JobID, "actor": actorName, "sections": presentSections, "cause": spliceErr.Error(),
+				"approvalId": id, "runId": cur.JobID, "actor": actorName, "gpu": gpu.ID, "model": st3.Model, "sections": presentSections, "cause": spliceErr.Error(),
 			})
 		}
 		return nil, &auth.APIError{Status: 502, Message: "Gagal menggabungkan hasil revisi AI: " + spliceErr.Error()}
@@ -855,6 +955,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}, "")
 
 	if cur.IRISCaseID != "" && s.iris != nil {
+		emitProgress(95, "syncing_iris", fmt.Sprintf("Menyinkronkan hasil revisi ke DFIR-IRIS #%s...", cur.IRISCaseID), 0, 0)
 		revIrisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, isDryRun), cur.Workspace)
 		if uErr := s.iris.UpdateCaseSummary(revIrisCtx, cur.IRISCaseID, cleanedMD); uErr != nil {
 			return nil, &auth.APIError{Status: 502, Message: "Update summary DFIR-IRIS setelah revisi gagal: " + uErr.Error()}
@@ -867,6 +968,8 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	cur.Data["lastRevisionReason"] = cleanReason
 	cur.Data["lastRevisedBy"] = actorName
 	cur.Data["lastRevisedSections"] = presentSections
+	cur.Data["lastRevisedGpu"] = gpu.ID
+	cur.Data["lastRevisedModel"] = st3.Model
 	dataBytes, _ := json.Marshal(cur.Data)
 
 	_, err = s.pool.Exec(ctx, `
@@ -893,13 +996,14 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 			Action:       "approval.ai_revised",
 			ResourceType: "approval",
 			ResourceID:   id,
-			After:        map[string]any{"revisionCount": cur.RevisionCount + 1, "jobId": cur.JobID, "sections": presentSections, "replacedSections": replacedCount},
+			After:        map[string]any{"revisionCount": cur.RevisionCount + 1, "jobId": cur.JobID, "gpu": gpu.ID, "model": st3.Model, "sections": presentSections, "replacedSections": replacedCount},
 			Reason:       cleanReason,
 			IPAddress:    ip,
 		})
 	}
+	emitProgress(100, "done", fmt.Sprintf("Revisi AI selesai (%d seksi diperbarui)!", replacedCount), 0, 0)
 	if s.sseHub != nil {
-		s.sseHub.Publish("approval.revised", map[string]any{"approvalId": id, "revisionCount": cur.RevisionCount + 1, "runId": cur.JobID, "sections": presentSections})
+		s.sseHub.Publish("approval.revised", map[string]any{"approvalId": id, "revisionCount": cur.RevisionCount + 1, "runId": cur.JobID, "gpu": gpu.ID, "model": st3.Model, "sections": presentSections})
 	}
 	return s.Get(ctx, id)
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -300,5 +301,55 @@ func TestRun3StageAlwaysSendsSchemaAndAlphaDefaultsAndRejectsEmptyModel(t *testi
 		if opts["top_p"] != 0.9 || opts["top_k"] != float64(20) || opts["min_p"] != 0.05 || opts["repeat_penalty"] != 1.05 {
 			t.Fatalf("stage payload %d expected Alpha sampling defaults, got %+v", i, opts)
 		}
+	}
+}
+
+func TestOllamaGenerateStreamingProgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(raw, &req)
+		if req["stream"] != true {
+			t.Fatalf("expected stream=true when OnProgress is set, got %v", req["stream"])
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`{"thinking":"Menganalisis ","done":false}`,
+			`{"thinking":"seksi 1.","done":false}`,
+			`{"response":"<<<SECTION:sec1>>>\n","done":false}`,
+			`{"response":"**1. RINGKASAN INSIDEN**\nTeks revisi.","done":false}`,
+			`{"response":"\n<<<END_SECTION:sec1>>>","done":true,"eval_count":42,"eval_duration":2000000000}`,
+		}
+		for _, line := range chunks {
+			_, _ = w.Write([]byte(line + "\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	var progressEvents []StreamProgress
+	client := NewOllamaClient(3 * time.Second)
+	res, err := client.Generate(context.Background(), srv.URL, GenerateRequest{
+		Model:  "test-model",
+		Prompt: "revise",
+		OnProgress: func(p StreamProgress) {
+			progressEvents = append(progressEvents, p)
+		},
+	})
+	if err != nil {
+		t.Fatalf("streaming Generate failed: %v", err)
+	}
+	if len(progressEvents) == 0 {
+		t.Fatalf("expected at least one StreamProgress callback")
+	}
+	last := progressEvents[len(progressEvents)-1]
+	if last.TokenCount != 3 || last.ThinkingTokens != 2 {
+		t.Fatalf("unexpected final stream counts: %+v", last)
+	}
+	if res.EvalCount != 42 || !strings.Contains(res.Response, "<<<SECTION:sec1>>>") || res.Thinking == "" {
+		t.Fatalf("unexpected final GenerateResponse: %+v", res)
 	}
 }
