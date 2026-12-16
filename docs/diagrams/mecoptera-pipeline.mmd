@@ -1,0 +1,59 @@
+%% Mecoptera end-to-end SOC pipeline workflow
+%% Render: npx --yes @mermaid-js/mermaid-cli@12.2.0 -i mecoptera-pipeline.mmd -o mecoptera-pipeline.png -b white -s 3
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"15px","primaryTextColor":"#172033","lineColor":"#315b86","background":"#ffffff","clusterBkg":"#f7f9fc","clusterBorder":"#9aabc2"},"flowchart":{"curve":"linear","nodeSpacing":24,"rankSpacing":34,"htmlLabels":true}}}%%
+flowchart TD
+  subgraph intake["1 · Intake, Antrian & Worker"]
+    direction LR
+    ui(["Analis Web UI / Wazuh Hit<br/>Workspace ASOC / SOC"]) --> mode{"Mode"}
+    mode -->|Reporting| q["Enqueue pipeline_runs<br/>(SKIP LOCKED)"]
+    mode -->|Repeating| rep["Preset Repeating<br/>MD / GDoc / IRIS"] --> q
+    q --> worker["Go Worker Dispatcher<br/>Lease 5m + Failsafe"]
+  end
+
+  subgraph prep["2 · Persiapan, Intelijen & IRIS (Step 1–4)"]
+    direction LR
+    s1["1. Parse & Dedup<br/>parse_alert"] --> s2["2. Enrich Intel<br/>AbuseIPDB / VT / CVE<br/>+ Neuropetra :8899"]
+    s2 --> s3["3. Classify & Rank<br/>TP/FP + Locked<br/>Wazuh Severity"]
+    s3 --> s4["4. Create DFIR-IRIS<br/>v2/v3 Auto-Detect<br/>(Skip jika Existing)"] --> idx["Index case_indicators<br/>(Cari Actor)"]
+  end
+
+  subgraph ai["3 · AI 3-Tahap & Komposisi Laporan (Step 5–9)"]
+    direction LR
+    s5["5. AI Stage 1<br/>Batch Digest &lt; 9KB<br/>(GPU A30 / GTX)"] --> s6["6. AI Stage 2<br/>ReportJSONSchema<br/>+ 8 Sample"]
+    s6 --> s7["7. AI Stage 3<br/>Auditor Draft &lt;= 5000<br/>+ JSON Repair"]
+    s7 --> s8["8. Compose MD<br/>8 Seksi CSIRT Utuh<br/>(+ Fallback Banner)"]
+    s8 --> s9["9. Update IRIS<br/>Sinkron Summary<br/>& Status"]
+  end
+
+  subgraph gate["4 · Gerbang Approval & Revisi"]
+    direction LR
+    check{"Approval Aktif?<br/>(ASOC / Studio)"}
+    check -->|Ya| apr["Approval Center<br/>Deadline + Edit Inline"]
+    check -->|Tidak / SOC| delivEntry(["Ke Delivery<br/>Orchestrator"])
+    apr -->|Approve| delivEntry
+    apr -->|Deny / Revisi| rev["Rejection Banner<br/>Revisi AI / Retry Node<br/>(Kembali ke Step 5–7)"]
+    apr -->|Cancel 3FA| cancel(["Dibatalkan<br/>& Audit Log"])
+  end
+
+  subgraph delivery["5 · Delivery Orchestrator Idempoten"]
+    direction LR
+    d1["Close IRIS<br/>& Timeline"] --> d2["Google Drive<br/>GDoc & Raw JSON"]
+    d2 --> d3["Google Sheets<br/>Log MTTD/MTTR"]
+    d3 --> d4["Gotenberg PDF<br/>+ SMTP (TP Only)"]
+    d4 --> d5["Telegram Akhir<br/>Sukses / Parsial<br/>+ Sync Retry"]
+  end
+
+  intake --> prep --> ai --> gate --> delivery
+
+  classDef start fill:#e9f2ff,stroke:#2864a8,color:#172033,stroke-width:2px;
+  classDef decision fill:#fff4d6,stroke:#a96b00,color:#172033,stroke-width:2px;
+  classDef step fill:#f0f6ff,stroke:#1f4e78,color:#172033,stroke-width:1.7px;
+  classDef ai fill:#f0eaff,stroke:#6e4db3,color:#172033,stroke-width:1.8px;
+  classDef delivery fill:#e8f7ef,stroke:#237a4b,color:#172033,stroke-width:1.8px;
+  classDef warn fill:#fff0ea,stroke:#b64d28,color:#172033,stroke-width:1.8px;
+  class ui,delivEntry start;
+  class mode,check decision;
+  class q,rep,worker,s1,s2,s3,s4,idx,s8,s9 step;
+  class s5,s6,s7 ai;
+  class apr,d1,d2,d3,d4,d5 delivery;
+  class rev,cancel warn;

@@ -1,0 +1,108 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.secret
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+credentials*.json
+*credential*.json
+*secret*.json
+.envrc
+*.cer
+*.der
+*.jks
+*.keystore
+*.kdbx
+id_rsa*
+id_ed25519*
+*token*.json
+*auth*.json
+service-account*.json
+docker-compose.override.yml
+docker-compose.local.yml
+docker-compose.prod.yml
+
+# Local Runtime Data, Database & Backups
+data/
+server-config.json
+triage-state.json
+triage-24h.json
+case-history.json
+counters.json
+approvals.json
+rejections.json
+pgdata/
+postgres-data/
+backups/
+*.sql
+!migrations/*.sql
+*.dump
+*.sqlite
+*.sqlite3
+*.db
+
+# Go & Frontend v3 Build Artifacts
+bin/
+/diptera
+/mecoptera
+*.test
+*.tsbuildinfo
+*.sql.gz
+web/node_modules/
+web/dist/
+.env.staging
+
+# Dependencies & Logs
+node_modules/
+npm-debug.log*
+*.log
+
+# Backups, Editor & OS Artifacts
+*.bak
+*.orig
+*.swp
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+coverage/
+
+# Local n8n Workflows & Internal Docs
+workflows/
+Alpha Reporter v2 (1).json
+Alpha Reporter*.json
+Charlie Reporter*.json
+*.workflow.json
+update.md
+finding.md
+Dokumentasi Diptera.md
+
+# Knowledge Graph Outputs (graphify)
+graphify-out/
+
+# AI Agent Skills, Lockfiles & Scratch Artifacts
+.agents/
+.agent/
+skills-lock.json
+skill-lock.json
+.claude/
+.codex/
+.cursor/
+.opencode/
+.gemini/
+.taste-skill/
+.hallmark/
+.impeccable/
+unslop/
+unslop-story/
+shots/
+
+# Raw mascot source assets (untracked)
+Tera-Chan/
+Femme-Soule/

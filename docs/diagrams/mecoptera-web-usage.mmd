@@ -1,0 +1,51 @@
+%% Mecoptera analyst web UI operational workflow
+%% Render: npx --yes @mermaid-js/mermaid-cli@12.2.0 -i mecoptera-web-usage.mmd -o mecoptera-web-usage.png -b white -s 3
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"15px","primaryTextColor":"#172033","lineColor":"#315b86","background":"#ffffff","clusterBkg":"#f8fafc","clusterBorder":"#c5cfdd"},"flowchart":{"curve":"basis","nodeSpacing":28,"rankSpacing":36,"htmlLabels":true}}}%%
+flowchart TD
+  subgraph auth["1 · Autentikasi, Workspace & Pra-Cek"]
+    direction LR
+    login(["Buka http://&lt;mecoptera-host&gt;:8788<br/>Login HttpOnly Cookie (scrypt)"]) --> ws["Pilih Workspace (ASOC / SOC)<br/>& Mode (Reporting / Repeating)"]
+    ws --> studio["Admin: Cek Pipeline Studio,<br/>AI Preset & Konsol Health Matrix"]
+  end
+
+  subgraph intake["2 · Antrian, Wazuh Hit & Run Inspector"]
+    direction LR
+    src{"Sumber Alert"}
+    src -->|Manual / Paste| qform["Antrian: Auto-Numbering<br/>Tiket & IRIS Case ID (Reserve)"]
+    src -->|Tarik Indexer| wh["Wazuh Hit: Pilih Hit<br/>& Promote ke Antrian"]
+    qform --> run["Worker Jalankan Pipeline 9-Step<br/>Update Real-time via SSE"]
+    wh --> run
+    run --> insp{"Hasil Pipeline<br/>di Run Inspector?"}
+    insp -->|Sukses / Waiting Approval| okStep["Cek Banner Warning jika<br/>deterministic_fallback aktif"]
+    insp -->|Gagal / Perlu Perbaikan| retryNode["Flowchart Interaktif:<br/>Edit & Retry / Retry dari Node Ini"]
+    retryNode -.-> run
+  end
+
+  subgraph approval["3 · Approval Center & Delivery"]
+    direction LR
+    apv["Tab Approval: Preview MD/PDF,<br/>Top-5 IP Chip, Buka IRIS Case"] --> dec{"Keputusan Reviewer"}
+    dec -->|Approve| deliv["Delivery Orchestrator:<br/>IRIS Close · Drive · Sheets · SMTP · Telegram"]
+    dec -->|Deny + Alasan| rej["Global Rejection Banner:<br/>Revisi AI / Edit Inline"] -.-> apv
+    dec -->|Cancel 3FA| cancelled(["Case Dibatalkan & Audit Log"])
+    deliv --> failDeliv{"Channel Delivery<br/>Gagal Parsial?"}
+    failDeliv -->|Ya| retryCh["Tombol Retry Channel<br/>& Sync Telegram Sukses"]
+    failDeliv -->|Semua Sukses| done(["Selesai (completed)"])
+  end
+
+  subgraph audit["4 · Riwayat, Cari Actor & Statistik"]
+    direction LR
+    hist["Riwayat: Unduh PDF Restricted / DOCX<br/>& Lihat Log Step"]
+    actor["Cari Actor: Multi-IP Lookup<br/>+ Filter Tidak Ada di Diptera"]
+    stat["Statistik: KPI, MTTD/MTTR,<br/>& Streak Card Tera-Chan"]
+  end
+
+  auth --> intake --> approval --> audit
+
+  classDef start fill:#e9f2ff,stroke:#2864a8,color:#172033,stroke-width:2px;
+  classDef action fill:#e8f7ef,stroke:#237a4b,color:#172033,stroke-width:1.7px;
+  classDef decision fill:#fff4d6,stroke:#a96b00,color:#172033,stroke-width:2px;
+  classDef warn fill:#fff0ea,stroke:#b64d28,color:#172033,stroke-width:1.8px;
+  class login,done start;
+  class src,insp,dec,failDeliv decision;
+  class ws,studio,qform,wh,run,okStep,apv,deliv,hist,actor,stat action;
+  class retryNode,rej,cancelled,retryCh warn;

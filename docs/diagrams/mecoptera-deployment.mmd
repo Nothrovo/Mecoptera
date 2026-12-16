@@ -1,0 +1,48 @@
+%% Mecoptera deployment and integration topology — SOC Lab parallel stack
+%% Render: npx --yes @mermaid-js/mermaid-cli@12.2.0 -i mecoptera-deployment.mmd -o mecoptera-deployment.png -b white -s 3
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"16px","primaryTextColor":"#172033","lineColor":"#4b607d","clusterBkg":"#f7f9fc","clusterBorder":"#9aabc2"},"flowchart":{"curve":"linear","nodeSpacing":28,"rankSpacing":36,"htmlLabels":true}}}%%
+flowchart TD
+  subgraph app["1 · Mecoptera Parallel Stack (docker-compose.yml / docker-compose.parallel.yml)"]
+    direction LR
+    user(["Browser Analis<br/>React 19 + Vite 6 SPA"]) -->|HTTP/SSE :8788| mecoptera["mecoptera-app / diptera-v3-standalone<br/>Go 1.26 API + Worker + SSE<br/>http://&lt;mecoptera-host&gt;:8788"]
+    mecoptera -->|pgxpool :5432| pg[("PostgreSQL 16<br/>mecoptera / diptera_v3<br/>Volume pgdata")]
+    mecoptera -->|HTML/PDF :3000| gotenberg["Gotenberg 8<br/>http://gotenberg:3000"]
+  end
+
+  subgraph ai["2 · AI Inference & Threat Intelligence Tier"]
+    direction LR
+    a30["Ollama GPU Primary<br/>http://&lt;ollama-primary&gt;:11434"]
+    gtx["Ollama GPU Secondary<br/>http://&lt;ollama-secondary&gt;:11434"]
+    sidecar["Neuropetra Sidecar<br/>http://&lt;ip-intel-host&gt;:8899<br/>(UI terpisah :3000)"]
+    wazuh["Wazuh Indexer & External Intel<br/>AbuseIPDB · VirusTotal · NVD CVE"]
+  end
+
+  subgraph delivery["3 · DFIR-IRIS & Delivery Channels (Server-Side)"]
+    direction LR
+    irisAsoc["DFIR-IRIS ASOC<br/>https://&lt;dfir-iris-asoc-host&gt;<br/>(Auto-detect v2 / v3)"]
+    irisSoc["DFIR-IRIS SOC<br/>https://&lt;dfir-iris-soc-host&gt;<br/>(Auto-detect v2 / v3)"]
+    google["Google Drive & Sheets<br/>OAuth2 GDoc / Raw JSON / MTTD"]
+    comms["SMTP smtp.example.com:465<br/>& Telegram Bot API"]
+  end
+
+  subgraph boundary["4 · Trust & Security Boundary"]
+    direction LR
+    sec1["Orkestrasi 100% Server-Side Go<br/>Tanpa ketergantungan n8n"]
+    sec2["AES-256-GCM Vault<br/>Encrypted Secrets<br/>(Master Key Env)"]
+    sec3["HttpOnly Cookie + scrypt RBAC<br/>& 3FA Cancel · Zero DB Secrets di Browser"]
+  end
+
+  mecoptera -->|GPU Scheduler & Failover| ai
+  mecoptera -->|REST API & Idempotent Delivery| delivery
+  ai ~~~ boundary
+
+  classDef person fill:#e9f2ff,stroke:#2864a8,color:#172033,stroke-width:2px;
+  classDef service fill:#e8f7ef,stroke:#237a4b,color:#172033,stroke-width:2px;
+  classDef database fill:#f0eaff,stroke:#6e4db3,color:#172033,stroke-width:2px;
+  classDef endpoint fill:#fff4d6,stroke:#a96b00,color:#172033,stroke-width:1.8px;
+  classDef boundary fill:#fff0ea,stroke:#b64d28,color:#172033,stroke-width:1.5px,stroke-dasharray:5 3;
+  class user person;
+  class mecoptera,gotenberg service;
+  class pg database;
+  class a30,gtx,sidecar,wazuh,irisAsoc,irisSoc,google,comms endpoint;
+  class sec1,sec2,sec3 boundary;

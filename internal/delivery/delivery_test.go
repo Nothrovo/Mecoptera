@@ -1,0 +1,653 @@
+package delivery
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/HETSHI-PLAY/diptera/internal/config"
+)
+
+func TestMarkdownToHTMLAndHardCutPDFPreservesRawIP(t *testing.T) {
+	md := "# Laporan Insiden\n\n<script>alert(1)</script>\n\n| IP | Aksi |\n| --- | --- |\n| 185.220.101.44 | Blokir |\n\n- **Status:** True Positive"
+	htmlOut := BuildPDFDocumentHTML(md, "", "Test Case")
+
+	if !strings.Contains(htmlOut, "185.220.101.44") {
+		t.Fatalf("expected raw IP preserved, got %s", htmlOut)
+	}
+	if strings.Contains(htmlOut, "[.]") {
+		t.Fatalf("unexpected defanged IP in HTML output")
+	}
+	if strings.Contains(htmlOut, "<script>alert(1)</script>") {
+		t.Fatalf("unescaped script tag in HTML output")
+	}
+	if !strings.Contains(htmlOut, "@page { size: A4;") || !strings.Contains(htmlOut, "page-break-inside: avoid") {
+		t.Fatalf("missing hard-cut PDF CSS rules")
+	}
+}
+
+func TestGotenbergClientConvertHTML(t *testing.T) {
+	var seenFilename string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/forms/chromium/convert/html" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			t.Fatal(err)
+		}
+		files := r.MultipartForm.File["files"]
+		if len(files) > 0 {
+			seenFilename = files[0].Filename
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write([]byte("%PDF-1.7\n%mock\n"))
+	}))
+	defer srv.Close()
+
+	c := NewGotenbergClient(srv.URL)
+	pdf, sim, err := c.ConvertHTML(context.Background(), "<html><body>ok</body></html>", false)
+	if err != nil {
+		t.Fatalf("ConvertHTML failed: %v", err)
+	}
+	if sim || seenFilename != "index.html" || !strings.HasPrefix(string(pdf), "%PDF-") {
+		t.Fatalf("unexpected ConvertHTML result: sim=%v file=%q len=%d", sim, seenFilename, len(pdf))
+	}
+}
+
+func TestBuildACADReportBundleParity(t *testing.T) {
+	md := `# SECURITY OPERATIONS CENTER — LEVEL 1 INCIDENT REPORT
+**INFOGUARD ACAD CSIRT | RESTRICTED**
+---
+
+| Tiket | ASOC-0042 | IRIS ID | #412 |
+| Tenant | tenant-a | Klasifikasi | **True Positive** |
+
+**1. RINGKASAN INSIDEN**
+
+Terjadi upaya brute force.
+
+1. INDICATOR OF ATTACK
+| Field | Detail |
+| --- | --- |
+| Source IP | 185.220.101.44 |
+
+| Tipe IoA | Nilai | Keterangan |
+| --- | --- | --- |
+| URL / Endpoint | ` + "`/login`" + ` | Endpoint target |
+
+| Tipe IoC | Nilai | Negara (ASN) | AbuseIPDB | Keterangan |
+| :--- | :--- | :--- | :--- | :--- |
+| IPv4 | 185.220.101.44 | DE (AS205100) | 100% | Malicious Score |
+
+| * | Catatan: Validasi reputasi dan geolokasi IP diverifikasi melalui AbuseIPDB dan VirusTotal. |
+| :---- | :---- |
+
+**8. KESIMPULAN**
+| Parameter | Status |
+| --- | --- |
+| Klasifikasi Final | True Positive |
+
+— end of document —`
+
+	asoc := BuildACADReportBundle(md, "asoc", "", "Incident Test")
+	for _, want := range []string{
+		`#7a1f2d`,
+		`table class="meta-table"`,
+		`table class="detail-table"`,
+		`table class="ioa-table"`,
+		`table class="ioc-table"`,
+		`table class="conclusion-table"`,
+		`table.ioa-table th:nth-child(1), table.ioa-table td:nth-child(1) { width: 17%; }`,
+		`table.chronology-table th:nth-child(5), table.chronology-table td:nth-child(5) { width: 47%; }`,
+		`<div class="note">Catatan: Validasi reputasi`,
+		`<h3>1. INDICATOR OF ATTACK</h3>`,
+		`<div class="sub-content">`,
+		`<div class="end-of-doc">`,
+		`185.220.101.44`,
+	} {
+		if !strings.Contains(asoc.IndexHTML, want) {
+			t.Fatalf("expected %q in IndexHTML", want)
+		}
+	}
+	if strings.Count(asoc.IndexHTML, "end of document") != 1 {
+		t.Fatalf("expected duplicate end of document marker stripped cleanly")
+	}
+	if !strings.Contains(asoc.HeaderHTML, "INFOGUARD ACAD CSIRT | RESTRICTED") || !strings.Contains(asoc.HeaderHTML, "data:image/png;base64,") {
+		t.Fatalf("expected ASOC banner & embedded logo PNG in HeaderHTML")
+	}
+	if !strings.Contains(asoc.FooterHTML, `class="pageNumber"`) || !strings.Contains(asoc.FooterHTML, `class="totalPages"`) || !strings.Contains(asoc.FooterHTML, `Dokumen Rahasia Restricted`) {
+		t.Fatalf("expected Gotenberg pageNumber/totalPages and Restricted label in FooterHTML")
+	}
+	if !strings.Contains(asoc.GDocHTML, `Times New Roman`) || !strings.Contains(asoc.GDocHTML, `background-color: #efefef`) {
+		t.Fatalf("expected Times New Roman inline styles in GDocHTML")
+	}
+
+	soc := BuildACADReportBundle(md, "soc", "", "SOC Case")
+	if !strings.Contains(soc.HeaderHTML, "ACAD CSIRT &mdash; CONFIDENTIAL / INTERNAL USE ONLY") {
+		t.Fatalf("expected SOC classification banner in HeaderHTML")
+	}
+}
+
+func TestGotenbergClientConvertHTMLBundle(t *testing.T) {
+	seenFiles := map[string]bool{}
+	var seenMarginTop, seenMarginLeft, seenMedia string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			t.Fatal(err)
+		}
+		for _, fh := range r.MultipartForm.File["files"] {
+			seenFiles[fh.Filename] = true
+		}
+		seenMarginTop = r.FormValue("marginTop")
+		seenMarginLeft = r.FormValue("marginLeft")
+		seenMedia = r.FormValue("emulatedMediaType")
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write([]byte("%PDF-1.7\n%bundle\n"))
+	}))
+	defer srv.Close()
+
+	c := NewGotenbergClient(srv.URL)
+	bundle := BuildACADReportBundle("**1. RINGKASAN INSIDEN**\n\nTest", "asoc", "", "Bundle Test")
+	pdf, sim, err := c.ConvertHTMLBundle(context.Background(), bundle, false)
+	if err != nil || sim || !strings.HasPrefix(string(pdf), "%PDF-") {
+		t.Fatalf("ConvertHTMLBundle failed: err=%v sim=%v len=%d", err, sim, len(pdf))
+	}
+	for _, f := range []string{"index.html", "header.html", "footer.html"} {
+		if !seenFiles[f] {
+			t.Fatalf("missing multipart file %q in Gotenberg request", f)
+		}
+	}
+	if seenMarginTop != "33mm" || seenMarginLeft != "20mm" || seenMedia != "print" {
+		t.Fatalf("unexpected Gotenberg margins/media: top=%q left=%q media=%q", seenMarginTop, seenMarginLeft, seenMedia)
+	}
+}
+
+func TestSendReportEmailSandboxBuildsMIMENoDial(t *testing.T) {
+	mime := BuildMIMEMessage(
+		[]string{"soc@example.com"},
+		[]string{"client@example.com"},
+		"[HIGH] Alert Test",
+		"<p>Laporan siap</p>",
+		"case-1.pdf",
+		[]byte("%PDF-1.4\nmock"),
+	)
+	raw := string(mime)
+	if !strings.Contains(raw, "multipart/mixed") || !strings.Contains(raw, "application/pdf; name=\"case-1.pdf\"") {
+		t.Fatalf("invalid MIME payload:\n%s", raw)
+	}
+
+	ref, sim, err := SendReportEmail(context.Background(), SMTPConfig{}, []string{"c@tenant.id"}, "Test", "<p>Hi</p>", "r.pdf", []byte("%PDF-1.4"), true)
+	if err != nil || !sim || !strings.Contains(ref, "sandbox:email:") {
+		t.Fatalf("unexpected sandbox email result: ref=%q sim=%v err=%v", ref, sim, err)
+	}
+}
+
+func TestGoogleOAuthRefreshDriveAndSheets(t *testing.T) {
+	var refreshCalls, driveSearchCalls, drivePatchCalls, sheetsAppendCalls, sheetsSortCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			refreshCalls.Add(1)
+			_, _ = w.Write([]byte(`{"access_token":"fresh-tok-123","expires_in":3600,"token_type":"Bearer"}`))
+		case "/drive/v3/files":
+			driveSearchCalls.Add(1)
+			_, _ = w.Write([]byte(`{"files":[{"id":"file-99","name":"TNA-0001 - Case"}]}`))
+		case "/upload/drive/v3/files/file-99":
+			drivePatchCalls.Add(1)
+			_, _ = w.Write([]byte(`{"id":"file-99","webViewLink":"https://drive.google.com/file/d/file-99/view"}`))
+		case "/v4/spreadsheets/sheet123/values/MTTD!A:I:append":
+			sheetsAppendCalls.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			var p struct {
+				Values [][]string `json:"values"`
+			}
+			_ = json.Unmarshal(body, &p)
+			if len(p.Values) != 1 || len(p.Values[0]) != 9 {
+				t.Fatalf("expected 9-col row, got %+v", p.Values)
+			}
+			_, _ = w.Write([]byte(`{"updates":{"updatedRows":1}}`))
+		case "/v4/spreadsheets/sheet123":
+			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":42,"title":"MTTD"}}]}`))
+		case "/v4/spreadsheets/sheet123:batchUpdate":
+			sheetsSortCalls.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewGoogleOAuthManager(nil)
+	mgr.SetEndpoints(srv.URL+"/auth", srv.URL+"/token", srv.URL+"/userinfo")
+	_ = mgr.SaveClientConfig(context.Background(), GoogleOAuthClientConfig{
+		ClientID: "cid", ClientSecret: "csec", RedirectURI: "http://localhost/cb",
+	}, "admin")
+	_ = mgr.SaveTokens(context.Background(), GoogleOAuthTokens{
+		AccessToken:  "expired-tok",
+		RefreshToken: "refresh-abc",
+		Expiry:       time.Now().Add(-5 * time.Minute),
+	}, "admin")
+
+	tok, err := mgr.GetAccessToken(context.Background())
+	if err != nil || tok != "fresh-tok-123" || refreshCalls.Load() != 1 {
+		t.Fatalf("OAuth auto-refresh failed: tok=%q err=%v calls=%d", tok, err, refreshCalls.Load())
+	}
+
+	drv := NewGoogleDriveClient(srv.URL)
+	fid, url, sim, err := drv.UpsertGoogleDoc(context.Background(), tok, "folder-1", "TNA-0001 - Case", "<h1>Hi</h1>", false)
+	if err != nil || sim || fid != "file-99" || !strings.Contains(url, "file-99") || drivePatchCalls.Load() != 1 {
+		t.Fatalf("Drive upsert failed: fid=%q url=%q err=%v search=%d patch=%d", fid, url, err, driveSearchCalls.Load(), drivePatchCalls.Load())
+	}
+
+	sh := NewGoogleSheetsClient(srv.URL)
+	row := FormatMTTDRow(MTTDRow{
+		WazuhID:        "wz-1",
+		Tenant:         "tenant-a",
+		WazuhTimestamp: time.Now().Add(-2 * time.Minute),
+		DetectedTime:   time.Now().Add(-1 * time.Minute),
+		IRISCaseID:     "901",
+		IRISClosedTime: time.Now(),
+	})
+	ref, sim, err := sh.AppendAndSort(context.Background(), tok, "sheet123", "MTTD", row, false)
+	if err != nil || sim || !strings.Contains(ref, "sheet123") || sheetsAppendCalls.Load() != 1 || sheetsSortCalls.Load() != 1 {
+		t.Fatalf("Sheets append+sort failed: ref=%q err=%v app=%d sort=%d", ref, err, sheetsAppendCalls.Load(), sheetsSortCalls.Load())
+	}
+}
+
+func TestTelegramAndIdempotencyKey(t *testing.T) {
+	k1 := IdempotencyKey("run_1", "email_smtp", "1001")
+	k2 := IdempotencyKey("run_1", "email_smtp", "1001")
+	k3 := IdempotencyKey("run_1", "gdoc_drive", "1001")
+	if k1 != k2 || k1 == k3 || len(k1) != 32 {
+		t.Fatalf("unexpected IdempotencyKey behavior: k1=%s k2=%s k3=%s", k1, k2, k3)
+	}
+
+	tg := NewTelegramClient("")
+	ref, sim, err := tg.SendMessage(context.Background(), "", "", "Alert Non-TP test", true)
+	if err != nil || !sim || !strings.Contains(ref, "sandbox:telegram:") {
+		t.Fatalf("unexpected sandbox Telegram result: ref=%q sim=%v err=%v", ref, sim, err)
+	}
+}
+
+func TestBuildReportDOCXPreservesRawIPAndTables(t *testing.T) {
+	md := "# Laporan Insiden ASOC\n\n| IP Sumber | Klasifikasi |\n| --- | --- |\n| 185.220.101.44 | **True Positive** |\n\n- Tindak lanjut `iptables` selesai."
+	docxBytes, err := BuildReportDOCX(md, "Fallback Title")
+	if err != nil {
+		t.Fatalf("BuildReportDOCX failed: %v", err)
+	}
+	if len(docxBytes) < 100 || string(docxBytes[:2]) != "PK" {
+		t.Fatalf("expected valid zip/docx header")
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
+	if err != nil {
+		t.Fatalf("open docx zip failed: %v", err)
+	}
+	var docXML string
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			docXML = string(b)
+		}
+	}
+	if docXML == "" {
+		t.Fatalf("missing word/document.xml inside docx")
+	}
+	if !strings.Contains(docXML, "185.220.101.44") || !strings.Contains(docXML, "<w:tbl>") || !strings.Contains(docXML, "Laporan Insiden ASOC") {
+		t.Fatalf("expected table, heading, and raw IP in word/document.xml, got: %s", docXML)
+	}
+}
+
+func TestRenderEmailAndTelegramTemplatesN8nParity(t *testing.T) {
+	md := "#SECURITY OPERATIONS CENTER - LEVEL 1 INCIDENT REPORT  \n**ACAD CSIRT - CONFIDENTIAL / INTERNAL USE ONLY**\n---\n\n| Nomor Tiket | ASOC-01 | Severity | High |\n| :---- | :---- | :---- | :---- |\n| **Tanggal & Waktu** | 11 Des 2026 09:00 WIB | **Status** | Closed |\n| **Organisasi Target** | Tenant-A | **Sumber Deteksi** | Wazuh SIEM |\n| **Nama Agent** | web-01 (10.1.1.5) | **Klasifikasi** | True Positive |\n\n**1. RINGKASAN INSIDEN**\n\nSerangan SQLi terdeteksi dari 185.220.101.45.\n\n**2. DETAIL ALERT**\n\n| Field | Detail |\n| --- | --- |\n| Rule ID | 31104 |\n\n**4. INDIKATOR SERANGAN DAN KOMPROMI**\n**1. INDIKATOR SERANGAN (IOA)**\n\n| Tipe IoA | Nilai | Keterangan |\n| --- | --- | --- |\n| Path | `/login` | Target |\n\n**2. INDIKATOR KOMPROMI (IOC)**\n\n| Tipe IoC | Nilai | Negara (ASN) | AbuseIPDB | Keterangan |\n| --- | --- | --- | --- | --- |\n| IPv4 | 185.220.101.45 | DE (AS205) | **98%** | Malicious |\n\n— end of document —"
+
+	host, dateRange := ExtractHeaderMetaFromMarkdown(md)
+	if host != "web-01 (10.1.1.5)" || dateRange != "11 Des 2026 09:00 WIB" {
+		t.Fatalf("unexpected extracted header meta: host=%q date=%q", host, dateRange)
+	}
+	sec1 := ExtractExecutiveSummary(md)
+	if !strings.Contains(sec1, "185.220.101.45") || strings.Contains(sec1, "DETAIL ALERT") {
+		t.Fatalf("unexpected section 1 summary: %q", sec1)
+	}
+
+	emailTpl := `<p>Dear {{client_name}}</p><p>{{email_summary}}</p><span style="background-color: {{severity_bg}}; color: {{severity_text}}">{{severity}}</span><div>{{date_identified}} {{ticket_number}} {{case_id}}</div>`
+	outEmail := RenderEmailTemplate(emailTpl, EmailTemplateData{
+		CaseName:       "[HIGH] SQLi on web-01",
+		Severity:       "High",
+		Classification: "True Positive",
+		Ticket:         "ASOC-01",
+		Tenant:         "Tenant-A",
+		Workspace:      "asoc",
+		Host:           host,
+		DateRange:      dateRange,
+		IRISCaseID:     "3789",
+		Summary:        sec1,
+	})
+	for _, want := range []string{"Dear Tenant-A", "185.220.101.45", "#fff7ed", "#c2410c", "ASOC-01", "3789", "11 Des 2026 09:00 WIB"} {
+		if !strings.Contains(outEmail, want) {
+			t.Fatalf("missing %q in rendered email: %s", want, outEmail)
+		}
+	}
+
+	tgOut := RenderTelegramTemplate(`[Diptera {{workspace}}] {{case_name}} | {{ticket_number}} | #{{iris_case_id}}`, EmailTemplateData{
+		Workspace:  "asoc",
+		CaseName:   "[HIGH] SQLi on web-01",
+		Ticket:     "ASOC-01",
+		IRISCaseID: "3789",
+	})
+	if tgOut != "[Diptera ASOC] [HIGH] SQLi on web-01 | ASOC-01 | #3789" {
+		t.Fatalf("unexpected telegram rendering: %q", tgOut)
+	}
+
+	bundle := BuildACADReportBundle(md, "asoc", "", "Preview")
+	for _, wantHTML := range []string{
+		"<h2>4. INDIKATOR SERANGAN DAN KOMPROMI</h2>",
+		"<h3>1. INDIKATOR SERANGAN (IOA)</h3>",
+		"<h3>2. INDIKATOR KOMPROMI (IOC)</h3>",
+	} {
+		if !strings.Contains(bundle.IndexHTML, wantHTML) {
+			t.Fatalf("expected %s in ACAD HTML: %s", wantHTML, bundle.IndexHTML)
+		}
+	}
+}
+
+func TestExtractGoogleIDAndDriveURLParsing(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"1AbCdEfGhIjKlMnOpQrStUvWxYz", "1AbCdEfGhIjKlMnOpQrStUvWxYz"},
+		{"  https://drive.google.com/drive/folders/1FolderXYZ_123?usp=sharing  ", "1FolderXYZ_123"},
+		{"https://drive.google.com/drive/u/0/folders/1NestedFolder99", "1NestedFolder99"},
+		{"https://docs.google.com/document/d/1DocID_ABC-9/edit?tab=t.0", "1DocID_ABC-9"},
+		{"https://docs.google.com/spreadsheets/d/1SheetID_777/edit?gid=0#gid=0", "1SheetID_777"},
+		{"https://drive.google.com/file/d/1FileID_555/view?usp=drive_link", "1FileID_555"},
+		{"https://drive.google.com/open?id=1OpenID_333&usp=sharing", "1OpenID_333"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := ExtractGoogleID(tc.in); got != tc.want {
+			t.Fatalf("ExtractGoogleID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestUpsertBinaryFileFormats(t *testing.T) {
+	var createCount, patchCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files":
+			if strings.Contains(r.URL.RawQuery, "existing.pdf") {
+				_, _ = w.Write([]byte(`{"files":[{"id":"bin-exist","name":"existing.pdf"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"files":[]}`))
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files":
+			createCount.Add(1)
+			_, _ = w.Write([]byte(`{"id":"bin-new","webViewLink":"https://drive.google.com/file/d/bin-new/view"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/upload/drive/v3/files/bin-exist":
+			patchCount.Add(1)
+			_, _ = w.Write([]byte(`{"id":"bin-exist","webViewLink":"https://drive.google.com/file/d/bin-exist/view"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	drv := NewGoogleDriveClient(srv.URL)
+	// Sandbox returns deterministic URL
+	fidSim, urlSim, sim, err := drv.UpsertBinaryFile(context.Background(), "tok", "https://drive.google.com/drive/folders/1F", "new.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", []byte("PK\x03\x04"), true)
+	if err != nil || !sim || !strings.HasPrefix(fidSim, "sandbox-file-") || !strings.Contains(urlSim, "sandbox") {
+		t.Fatalf("sandbox UpsertBinaryFile failed: fid=%q url=%q sim=%v err=%v", fidSim, urlSim, sim, err)
+	}
+
+	// Create new PDF
+	fidNew, urlNew, simNew, err := drv.UpsertBinaryFile(context.Background(), "tok", "https://drive.google.com/drive/folders/1F", "new.pdf", "application/pdf", []byte("%PDF-1.4"), false)
+	if err != nil || simNew || fidNew != "bin-new" || !strings.Contains(urlNew, "bin-new") || createCount.Load() != 1 {
+		t.Fatalf("create UpsertBinaryFile failed: fid=%q url=%q err=%v calls=%d", fidNew, urlNew, err, createCount.Load())
+	}
+
+	// Patch existing PDF
+	fidEx, _, _, err := drv.UpsertBinaryFile(context.Background(), "tok", "1F", "existing.pdf", "application/pdf", []byte("%PDF-1.4"), false)
+	if err != nil || fidEx != "bin-exist" || patchCount.Load() != 1 {
+		t.Fatalf("patch UpsertBinaryFile failed: fid=%q err=%v calls=%d", fidEx, err, patchCount.Load())
+	}
+}
+
+func TestSheetColumnIndexToLetterAndDynamicFormat(t *testing.T) {
+	if got := ColumnIndexToLetter(1); got != "A" {
+		t.Fatalf("col 1 = %q, want A", got)
+	}
+	if got := ColumnIndexToLetter(9); got != "I" {
+		t.Fatalf("col 9 = %q, want I", got)
+	}
+	if got := ColumnIndexToLetter(27); got != "AA" {
+		t.Fatalf("col 27 = %q, want AA", got)
+	}
+
+	cols := DefaultMTTDColumns()
+	if len(cols) != 9 || cols[1].Source != "wazuh_id" || cols[8].Source != "mttr" {
+		t.Fatalf("unexpected DefaultMTTDColumns: %+v", cols)
+	}
+
+	ts := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	row := MTTDRow{
+		WazuhID:        "wz-999",
+		Tenant:         "tenant-b",
+		Workspace:      "asoc",
+		TicketNumber:   "ASOC-2026-99999",
+		CaseName:       "[HIGH] SQLi",
+		Severity:       "high",
+		Classification: "tp",
+		PrimaryIP:      "203.0.113.5",
+		SourceIPs:      "203.0.113.5, 198.51.100.2",
+		IRISCaseID:     "3001",
+		WazuhTimestamp: ts,
+		DetectedTime:   ts.Add(2 * time.Minute),
+		IRISClosedTime: ts.Add(15 * time.Minute),
+	}
+
+	defaultVals := FormatMTTDRow(row)
+	if len(defaultVals) != 9 || defaultVals[1] != "wz-999" || defaultVals[2] != "tenant-b" || defaultVals[5] != "3001" {
+		t.Fatalf("unexpected FormatMTTDRow: %+v", defaultVals)
+	}
+
+	customCols := []SheetColumnConfig{
+		{ID: "c1", Header: "Tiket", Source: "ticket_number"},
+		{ID: "c2", Header: "IP", Source: "primary_ip"},
+		{ID: "c3", Header: "Summary", Source: "custom", Template: "[{{workspace}}] {{tenant}} - {{case_name}} (#{{iris_case_id}})"},
+	}
+	dynVals := FormatDynamicSheetRow(row, customCols)
+	if len(dynVals) != 3 || dynVals[0] != "ASOC-2026-99999" || dynVals[1] != "203.0.113.5" || dynVals[2] != "[ASOC] tenant-b - [HIGH] SQLi (#3001)" {
+		t.Fatalf("unexpected FormatDynamicSheetRow: %+v", dynVals)
+	}
+
+	// Disabled sort
+	neg := -1
+	if idx := ResolveSortColumnIndex(SheetConfig{SortColumnIndex: &neg}, customCols); idx != -1 {
+		t.Fatalf("expected disabled sort -1, got %d", idx)
+	}
+	// Default sort picks iris_case_id col (index 5) when nil
+	if idx := ResolveSortColumnIndex(SheetConfig{}, cols); idx != 5 {
+		t.Fatalf("expected default sort index 5 (iris_case_id), got %d", idx)
+	}
+}
+
+func TestSheetsAppendRowWithOptionsAndSyncHeaders(t *testing.T) {
+	var appendPath, syncPath, syncBody, sortBody string
+	var sortCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, ":append"):
+			appendPath = r.URL.Path
+			_, _ = w.Write([]byte(`{"updates":{"updatedRows":1}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetURL99":
+			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":77,"title":"Tracker"}}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v4/spreadsheets/sheetURL99:batchUpdate":
+			sortCalls.Add(1)
+			sortBody = string(body)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/values/"):
+			syncPath = r.URL.Path
+			syncBody = string(body)
+			_, _ = w.Write([]byte(`{"updatedCells":4}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	sh := NewGoogleSheetsClient(srv.URL)
+	cols := []SheetColumnConfig{
+		{ID: "t", Header: "Ticket", Source: "ticket_number"},
+		{ID: "i", Header: "IP", Source: "primary_ip"},
+		{ID: "c", Header: "IRIS", Source: "iris_case_id"},
+		{ID: "z", Header: "Waktu", Source: "wazuh_timestamp"},
+	}
+
+	sortZero := 0
+	cfg := SheetConfig{
+		SpreadsheetID:   "https://docs.google.com/spreadsheets/d/sheetURL99/edit#gid=0",
+		SheetName:       "Tracker",
+		Columns:         cols,
+		SortColumnIndex: &sortZero,
+		SortOrder:       "ASCENDING",
+	}
+	row := FormatDynamicSheetRow(MTTDRow{
+		TicketNumber:   "ASOC-1",
+		PrimaryIP:      "1.2.3.4",
+		IRISCaseID:     "10",
+		WazuhTimestamp: time.Now(),
+	}, cols)
+
+	ref, sim, err := sh.AppendRowWithOptions(context.Background(), "tok", cfg.SpreadsheetID, cfg.SheetName, row, 0, "ASCENDING", false)
+	if err != nil || sim || !strings.Contains(ref, "sheetURL99") {
+		t.Fatalf("AppendRowWithOptions failed: ref=%q sim=%v err=%v", ref, sim, err)
+	}
+	if appendPath != "/v4/spreadsheets/sheetURL99/values/Tracker!A:D:append" {
+		t.Fatalf("unexpected append path: %q", appendPath)
+	}
+	if sortCalls.Load() != 1 || !strings.Contains(sortBody, `"dimensionIndex":0`) || !strings.Contains(sortBody, `"sortOrder":"ASCENDING"`) {
+		t.Fatalf("unexpected sort request: calls=%d body=%s", sortCalls.Load(), sortBody)
+	}
+
+	// Disabled sort (-1) should NOT hit batchUpdate
+	if _, _, err := sh.AppendRowWithOptions(context.Background(), "tok", cfg.SpreadsheetID, cfg.SheetName, row, -1, "ASCENDING", false); err != nil {
+		t.Fatalf("AppendRowWithOptions no-sort failed: %v", err)
+	}
+	if sortCalls.Load() != 1 {
+		t.Fatalf("expected sort NOT to run when sortColumnIndex=-1, calls=%d", sortCalls.Load())
+	}
+
+	// SyncHeaders writes A1:D1
+	headers := []string{"Ticket", "IP", "IRIS", "Waktu"}
+	syncRef, err := sh.SyncHeaders(context.Background(), "tok", cfg.SpreadsheetID, cfg.SheetName, headers, false)
+	if err != nil || !strings.Contains(syncRef, "sheetURL99") {
+		t.Fatalf("SyncHeaders failed: ref=%q err=%v", syncRef, err)
+	}
+	if syncPath != "/v4/spreadsheets/sheetURL99/values/Tracker!A1:D1" || !strings.Contains(syncBody, `"Ticket","IP","IRIS","Waktu"`) {
+		t.Fatalf("unexpected SyncHeaders call: path=%q body=%s", syncPath, syncBody)
+	}
+}
+
+func TestTelegramSyncedToEmailOutcomeAndRetryFollowUp(t *testing.T) {
+	var sentMessages []string
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sentMessages = append(sentMessages, body.Text)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+
+	t.Setenv("TELEGRAM_BOT_TOKEN", "bot-test")
+	t.Setenv("TELEGRAM_CHAT_ID", "-100123")
+
+	orch := NewOrchestrator(nil, config.Config{SandboxMode: false}, nil, nil, nil, nil, nil, NewTelegramClient(tgSrv.URL), nil, nil)
+	channels := orch.orderedChannels(context.Background())
+	if len(channels) == 0 || channels[len(channels)-1].Key != "telegram_notif" {
+		t.Fatalf("expected telegram_notif to always be the final delivery channel, got %+v", channels)
+	}
+
+	snap := runSnapshot{
+		ID:             "run_tg_test_1",
+		Workspace:      "asoc",
+		Tenant:         "prasetiyamulya",
+		TicketNumber:   "POC-2026-0100001",
+		IRISCaseID:     "2995",
+		CaseName:       "[MEDIUM] Web Probe",
+		Severity:       "Medium",
+		Classification: "True Positive",
+		ReportMarkdown: "**1. RINGKASAN INSIDEN**\n\nTerdeteksi aktivitas web probe.",
+	}
+
+	// 1. email_smtp failed -> Telegram must receive FAILURE/PARTIAL notice, never success message
+	failedStates := []ChannelState{
+		{Channel: "iris_closed", Status: "sent"},
+		{Channel: "pdf_gotenberg", Status: "sent"},
+		{Channel: "email_smtp", Status: "failed", LastError: "smtp auth: 535 Authentication failed"},
+		{Channel: "gdoc_drive", Status: "sent"},
+	}
+	orch.dispatchTelegramWithStates(context.Background(), snap, false, "", failedStates)
+	if len(sentMessages) != 1 {
+		t.Fatalf("expected 1 Telegram message after initial failed delivery, got %d", len(sentMessages))
+	}
+	if !strings.Contains(sentMessages[0], "[DELIVERY GAGAL / PARSIAL]") ||
+		!strings.Contains(sentMessages[0], "Email SMTP: smtp auth: 535 Authentication failed") ||
+		!strings.Contains(sentMessages[0], "DFIR-IRIS Closed") {
+		t.Fatalf("expected failure notice with failed & succeeded channel details, got:\n%s", sentMessages[0])
+	}
+
+	// 2. email_smtp retried & succeeded -> Telegram automatically sends final SUCCESS notification
+	recoveredStates := []ChannelState{
+		{Channel: "iris_closed", Status: "sent"},
+		{Channel: "pdf_gotenberg", Status: "sent"},
+		{Channel: "email_smtp", Status: "sent"},
+		{Channel: "gdoc_drive", Status: "sent"},
+	}
+	orch.dispatchTelegramWithStates(context.Background(), snap, false, "email_smtp", recoveredStates)
+	if len(sentMessages) != 2 {
+		t.Fatalf("expected 2nd Telegram message after retry succeeded, got %d", len(sentMessages))
+	}
+	if strings.Contains(sentMessages[1], "[DELIVERY GAGAL / PARSIAL]") ||
+		!strings.Contains(sentMessages[1], "Pembaruan Retry: Email SMTP kini berhasil dikirim") {
+		t.Fatalf("expected final success retry follow-up in Telegram, got:\n%s", sentMessages[1])
+	}
+}
+
+func TestBuildMIMEMessageSanitizesHeadersAgainstCRLF(t *testing.T) {
+	raw := BuildMIMEMessage(
+		[]string{"SOC <soc@example.com>\r\nBcc: evil@attacker.example"},
+		[]string{"client@example.com\nX-Injected: bad"},
+		"Incident Report\r\nX-Subj: evil",
+		"<p>Body</p>",
+		"report.pdf\r\nX-File: bad",
+		[]byte("%PDF-1.7"),
+	)
+	msg := string(raw)
+	for _, forbidden := range []string{"Bcc: evil@attacker.example", "X-Injected: bad", "X-Subj: evil", "X-File: bad"} {
+		if strings.Contains(msg, "\r\n"+forbidden) || strings.Contains(msg, "\n"+forbidden) {
+			t.Fatalf("MIME header CRLF injection survived (%q) in:\n%s", forbidden, msg)
+		}
+	}
+}

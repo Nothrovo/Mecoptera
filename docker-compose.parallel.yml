@@ -1,0 +1,82 @@
+# Parallel Deployment Template for Mecoptera (:8788)
+# Note: preserves legacy container/volume naming for side-by-side upgrades.
+name: diptera-v3
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: diptera-v3-postgres
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-diptera_v3}"
+      POSTGRES_USER: "${POSTGRES_USER:-diptera}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    volumes:
+      - diptera_v3_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-diptera} -d ${POSTGRES_DB:-diptera_v3}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  diptera-v3-gotenberg:
+    image: gotenberg/gotenberg:8
+    container_name: diptera-v3-gotenberg
+    restart: unless-stopped
+
+  diptera-v3:
+    build:
+      context: .
+      dockerfile: Dockerfile.v3
+    image: mecoptera:latest
+    container_name: diptera-v3-standalone
+    depends_on:
+      postgres:
+        condition: service_healthy
+      diptera-v3-gotenberg:
+        condition: service_started
+    ports:
+      - "${APP_PORT:-8788}:8788"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8788"
+      STATIC_DIR: "/app/web/dist"
+      SANDBOX_MODE: "${SANDBOX_MODE:-false}"
+      MECOPTERA_MASTER_KEY: "${MECOPTERA_MASTER_KEY:-}"
+      DIPTERA_MASTER_KEY: "${DIPTERA_MASTER_KEY:-}"
+      PGHOST: "postgres"
+      PGPORT: "5432"
+      PGDATABASE: "${POSTGRES_DB:-diptera_v3}"
+      PGUSER: "${POSTGRES_USER:-diptera}"
+      PGPASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      AUTH_ENABLED: "${AUTH_ENABLED:-true}"
+      SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-168}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+      IRIS_VERIFY_TLS: "${IRIS_VERIFY_TLS:-true}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD_HASH: "${ADMIN_PASSWORD_HASH:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      ADMIN_DISPLAY_NAME: "${ADMIN_DISPLAY_NAME:-Administrator}"
+      A30_OLLAMA_URL: "${A30_OLLAMA_URL:-http://host.docker.internal:11434}"
+      GTX_OLLAMA_URL: "${GTX_OLLAMA_URL:-}"
+      IP_INTEL_URL: "${IP_INTEL_URL:-}"
+      NEUROPETRA_BASE_URL: "${NEUROPETRA_BASE_URL:-}"
+      GOTENBERG_URL: "${GOTENBERG_URL:-http://diptera-v3-gotenberg:3000}"
+      ASOC_IRIS_BASE_URL: "${ASOC_IRIS_BASE_URL:-}"
+      SOC_IRIS_BASE_URL: "${SOC_IRIS_BASE_URL:-}"
+      IRIS_API_KEY: "${IRIS_API_KEY:-}"
+      SOC_IRIS_API_KEY: "${SOC_IRIS_API_KEY:-}"
+      ABUSEIPDB_API_KEY: "${ABUSEIPDB_API_KEY:-}"
+      VIRUSTOTAL_API_KEY: "${VIRUSTOTAL_API_KEY:-}"
+      WAZUH_INDEXER_URL: "${WAZUH_INDEXER_URL:-}"
+      WAZUH_USERNAME: "${WAZUH_USERNAME:-}"
+      WAZUH_PASSWORD: "${WAZUH_PASSWORD:-}"
+      WAZUH_INDEX_PATTERN: "${WAZUH_INDEX_PATTERN:-wazuh-alerts-*}"
+      WAZUH_VERIFY_TLS: "${WAZUH_VERIFY_TLS:-true}"
+    restart: unless-stopped
+
+volumes:
+  diptera_v3_pgdata:

@@ -1,0 +1,243 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    min-height: 100dvh;
+    position: relative;
+  }
+
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background-image:
+      radial-gradient(680px 440px at 14% 16%, var(--aurora-1), transparent 70%),
+      radial-gradient(600px 400px at 85% 24%, var(--aurora-2), transparent 72%),
+      radial-gradient(540px 400px at 54% 86%, var(--aurora-3), transparent 70%),
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px, 24px 24px;
+  }
+
+  #root {
+    position: relative;
+    z-index: 2;
+  }
+
+  select option {
+    background-color: var(--surface-solid);
+    color: var(--text);
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: "Sora", "IBM Plex Sans", sans-serif;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  code,
+  pre,
+  .font-mono-tabular {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-card {
+  position: relative;
+  background: var(--surface);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-specular), var(--shadow);
+}
+
+.glass-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(220px 90px at 0% 0%, var(--frost-corner), transparent 72%);
+  opacity: 0.72;
+}
+
+.glass-card::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92) 28%, var(--frost-rim-mid) 52%, rgba(255, 255, 255, 0.88) 76%, transparent);
+}
+
+@keyframes burning-pulse {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: translateY(-1.5px) scale(1.04);
+    opacity: 1;
+  }
+}
+
+.animate-burning-shield {
+  animation: burning-pulse 2.4s ease-in-out infinite;
+}
+
+.soc-screen-bg {
+  background-image:
+    linear-gradient(var(--mascot-screen-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--mascot-screen-grid) 1px, transparent 1px),
+    var(--mascot-screen-bg);
+  background-size: 16px 16px, 16px 16px, 100% 100%;
+}
+
+.bubble-arrow-left::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 18px;
+  width: 12px;
+  height: 12px;
+  background: var(--surface-2);
+  border-left: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  transform: rotate(45deg);
+}
+
+@media (max-width: 639px) {
+  .bubble-arrow-left::before {
+    display: none;
+  }
+}
+
+@keyframes blink-cursor {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.typing-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 12px;
+  background: var(--ws-accent);
+  margin-left: 2px;
+  vertical-align: middle;
+  animation: blink-cursor 0.75s infinite;
+}
+
+/* react-day-picker Glacier Sky theming */
+.rdp-glacier {
+  --rdp-accent-color: var(--primary-bg);
+  --rdp-accent-background-color: var(--ws-accent-soft);
+  --rdp-range_middle-background-color: var(--ws-accent-soft);
+  --rdp-range_middle-color: var(--text);
+  --rdp-day-height: 34px;
+  --rdp-day-width: 34px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+/* Native modal <dialog> containment & layout */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(2, 6, 23, 0.52);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.mecoptera-dialog {
+  padding: 0;
+  color: var(--text);
+}
+
+dialog.mecoptera-dialog--center[open] {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+}
+
+dialog.mecoptera-dialog--top[open] {
+  display: flex;
+  flex-direction: column;
+  margin: 5rem auto auto;
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 6rem);
+}
+
+dialog.mecoptera-dialog--drawer[open] {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  border-radius: 0;
+}
+
+/* Accessible keyboard focus rings & Forced Colors support */
+:where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  :where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* Respect reduced motion preferences globally */
+@media (prefers-reduced-motion: reduce) {
+  .animate-burning-shield,
+  .typing-cursor {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
