@@ -191,6 +191,64 @@ func TestSendReportEmailSandboxBuildsMIMENoDial(t *testing.T) {
 	}
 }
 
+func TestBuildMIMEMessageWithCCAndValidation(t *testing.T) {
+	mime := BuildMIMEMessageWithCC(
+		[]string{"soc@example.com"},
+		[]string{"primary@tenant.id"},
+		[]string{"pic1@tenant.id", "pic2@tenant.id"},
+		"[HIGH] Manual Resend\r\nInject",
+		"<p>Laporan</p>",
+		"ticket-1.pdf",
+		[]byte("%PDF-1.4\nmock"),
+	)
+	raw := string(mime)
+	if !strings.Contains(raw, "To: primary@tenant.id\r\n") || !strings.Contains(raw, "Cc: pic1@tenant.id, pic2@tenant.id\r\n") {
+		t.Fatalf("expected To and Cc headers in MIME:\n%s", raw)
+	}
+	if strings.Contains(raw, "Subject: [HIGH] Manual Resend\r\nInject") {
+		t.Fatalf("expected CRLF stripped from Subject header")
+	}
+
+	cleaned, err := NormalizeAndValidateEmails([]string{"A@tenant.id, b@tenant.id\n a@tenant.id; B@tenant.id"})
+	if err != nil || len(cleaned) != 2 {
+		t.Fatalf("expected deduplicated 2 emails, got %v err=%v", cleaned, err)
+	}
+	if _, badErr := NormalizeAndValidateEmails([]string{"not-an-email"}); badErr == nil {
+		t.Fatalf("expected validation error for malformed email address")
+	}
+
+	ref, sim, err := SendReportEmailWithCC(
+		context.Background(),
+		SMTPConfig{},
+		[]string{"pic-b@tenant.id"},
+		[]string{"pic-b@tenant.id", "lead@tenant.id"},
+		"[MEDIUM] Case Test",
+		"<p>Body</p>",
+		"case.pdf",
+		[]byte("%PDF-1.4"),
+		true,
+	)
+	if err != nil || !sim || !strings.Contains(ref, "pic-b@tenant.id|cc:lead@tenant.id") {
+		t.Fatalf("expected deduplicated CC in sandbox ref, got ref=%q sim=%v err=%v", ref, sim, err)
+	}
+}
+
+func TestRenderEmailTemplateWithIntroNote(t *testing.T) {
+	tpl := `<html><body><h1>{{case_name}}</h1><div>{{summary_html}}</div></body></html>`
+	out := RenderEmailTemplate(tpl, EmailTemplateData{
+		CaseName:    "[HIGH] Case X",
+		Severity:    "High",
+		SummaryHTML: "<p>Ringkasan</p>",
+		IntroNote:   "Mohon ditindaklanjuti <script>alert(1)</script>\nTerima kasih.",
+	})
+	if strings.Contains(out, "<script>") {
+		t.Fatalf("expected IntroNote XSS payload escaped, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Catatan Pengantar") || !strings.Contains(out, "&lt;script&gt;alert(1)&lt;/script&gt;<br>Terima kasih.") {
+		t.Fatalf("expected escaped IntroNote block inside rendered HTML, got:\n%s", out)
+	}
+}
+
 func TestGoogleOAuthRefreshDriveAndSheets(t *testing.T) {
 	var refreshCalls, driveSearchCalls, drivePatchCalls, sheetsAppendCalls, sheetsSortCalls atomic.Int32
 

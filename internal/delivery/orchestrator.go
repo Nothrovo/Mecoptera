@@ -2,12 +2,14 @@ package delivery
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -404,35 +406,7 @@ func (o *Orchestrator) executeChannel(
 				status, errMsg = "failed", "gagal render lampiran PDF: "+pdfErr.Error()
 			} else {
 				smtpCfg := o.loadSMTPConfig(ctx, snap.Workspace)
-				tm := findTenantMeta(wsp.Tenants, snap.Tenant)
-				var recipients []string
-				for _, em := range tm.Emails {
-					if trimmed := strings.TrimSpace(em); trimmed != "" {
-						recipients = append(recipients, trimmed)
-					}
-				}
-				if len(recipients) == 0 && smtpCfg.RecipientsByTenant != nil {
-					recipients = smtpCfg.RecipientsByTenant[strings.ToLower(strings.TrimSpace(snap.Tenant))]
-					if len(recipients) == 0 && tm.Key != "" {
-						recipients = smtpCfg.RecipientsByTenant[strings.ToLower(strings.TrimSpace(tm.Key))]
-					}
-				}
-				if len(recipients) == 0 && !sandbox && o.iris != nil {
-					custID := tm.IrisCustomerID
-					if custID == 0 && snap.IRISCaseID != "" {
-						if det, dErr := o.iris.GetCaseDetails(irisCtx, snap.IRISCaseID); dErr == nil {
-							custID = det.CustomerID
-						}
-					}
-					if custID > 0 {
-						if irisContacts, cErr := o.iris.GetCustomerContacts(irisCtx, custID); cErr == nil && len(irisContacts) > 0 {
-							recipients = irisContacts
-						}
-					}
-				}
-				if len(recipients) == 0 && sandbox {
-					recipients = []string{fmt.Sprintf("soc-%s@sandbox.mecoptera.local", nonEmptyDelivery(snap.Tenant, "tenant"))}
-				}
+				recipients, _, _ := o.resolveTenantEmailsWithProfile(ctx, snap.Workspace, snap.Tenant, snap.IRISCaseID, sandbox, wsp, smtpCfg)
 				tpl := o.loadPromptContent(ctx, "email_html")
 				host, dateRange := ExtractHeaderMetaFromMarkdown(snap.ReportMarkdown)
 				sec1 := ExtractExecutiveSummary(snap.ReportMarkdown)
@@ -1367,4 +1341,648 @@ func parseSheetTimestamp(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+var manualFilenameRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// ManualEmailDoc carries the resolved report snapshot used for manual tenant email preview & dispatch.
+type ManualEmailDoc struct {
+	SourceType     string
+	SourceID       string
+	RunID          string
+	Workspace      string
+	IRISCaseID     string
+	TicketNumber   string
+	CaseName       string
+	CaseTenant     string
+	Severity       string
+	Classification string
+	Status         string
+	ApprovalStatus string
+	Markdown       string
+}
+
+// ManualEmailRequest defines parameters for manual email preview or send.
+type ManualEmailRequest struct {
+	Workspace      string   `json:"workspace"`
+	SourceType     string   `json:"sourceType"`
+	SourceID       string   `json:"sourceId"`
+	TargetTenant   string   `json:"targetTenant"`
+	CustomTo       []string `json:"customTo,omitempty"`
+	CC             []string `json:"cc,omitempty"`
+	Subject        string   `json:"subject"`
+	IntroNote      string   `json:"introNote,omitempty"`
+	NotifyTelegram bool     `json:"notifyTelegram"`
+	SentByUserID   string   `json:"-"`
+	SentByName     string   `json:"-"`
+}
+
+// ManualEmailPreview represents the resolved recipients, HTML email body, PDF attachment name, and guardrail warnings.
+type ManualEmailPreview struct {
+	To              []string `json:"to"`
+	CC              []string `json:"cc"`
+	RecipientMode   string   `json:"recipientMode"`
+	DefaultEmails   []string `json:"defaultEmails"`
+	DefaultSource   string   `json:"defaultSource"`
+	SMTPConfigured  bool     `json:"smtpConfigured"`
+	Subject         string   `json:"subject"`
+	HTMLBody        string   `json:"htmlBody"`
+	PDFFilename     string   `json:"pdfFilename"`
+	CaseTenant      string   `json:"caseTenant"`
+	TargetTenant    string   `json:"targetTenant"`
+	CrossTenant     bool     `json:"crossTenant"`
+	IsFalsePositive bool     `json:"isFalsePositive"`
+	NotApproved     bool     `json:"notApproved"`
+	SandboxMode     bool     `json:"sandboxMode"`
+}
+
+// ManualEmailDispatch mirrors a row in manual_email_dispatches.
+type ManualEmailDispatch struct {
+	ID             string    `json:"id"`
+	Workspace      string    `json:"workspace"`
+	SourceType     string    `json:"sourceType"`
+	SourceID       string    `json:"sourceId"`
+	RunID          string    `json:"runId,omitempty"`
+	IRISCaseID     string    `json:"irisCaseId,omitempty"`
+	TicketNumber   string    `json:"ticketNumber,omitempty"`
+	CaseName       string    `json:"caseName,omitempty"`
+	CaseTenant     string    `json:"caseTenant,omitempty"`
+	TargetTenant   string    `json:"targetTenant,omitempty"`
+	RecipientMode  string    `json:"recipientMode"`
+	ToEmails       []string  `json:"toEmails"`
+	CCEmails       []string  `json:"ccEmails"`
+	Subject        string    `json:"subject"`
+	IntroNote      string    `json:"introNote,omitempty"`
+	NotifyTelegram bool      `json:"notifyTelegram"`
+	Status         string    `json:"status"`
+	ExternalRef    string    `json:"externalRef,omitempty"`
+	ErrorMessage   string    `json:"errorMessage,omitempty"`
+	SentByUserID   string    `json:"sentByUserId,omitempty"`
+	SentByName     string    `json:"sentByName,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// ManualEmailListResult represents paginated manual email dispatch history.
+type ManualEmailListResult struct {
+	Items  []ManualEmailDispatch `json:"items"`
+	Total  int                   `json:"total"`
+	Limit  int                   `json:"limit"`
+	Offset int                   `json:"offset"`
+}
+
+// ResolveTenantDefaultEmails resolves a tenant's default recipient email list without exposing SMTP credentials.
+func (o *Orchestrator) ResolveTenantDefaultEmails(ctx context.Context, workspace, tenant, irisCaseID string, sandbox bool) ([]string, string, bool) {
+	if o == nil || o.pool == nil {
+		return []string{}, "none", false
+	}
+	ws := strings.ToLower(strings.TrimSpace(workspace))
+	if ws != "soc" {
+		ws = "asoc"
+	}
+	wsp := o.loadWorkspaceProfile(ctx, ws)
+	smtpCfg := o.loadSMTPConfig(ctx, ws)
+	return o.resolveTenantEmailsWithProfile(ctx, ws, tenant, irisCaseID, sandbox, wsp, smtpCfg)
+}
+
+func (o *Orchestrator) resolveTenantEmailsWithProfile(
+	ctx context.Context,
+	workspace string,
+	tenant string,
+	irisCaseID string,
+	sandbox bool,
+	wsp wsProfile,
+	smtpCfg SMTPConfig,
+) ([]string, string, bool) {
+	smtpConfigured := strings.TrimSpace(smtpCfg.Host) != ""
+	tm := findTenantMeta(wsp.Tenants, tenant)
+	var recipients []string
+	source := "none"
+
+	for _, em := range tm.Emails {
+		if trimmed := strings.TrimSpace(em); trimmed != "" {
+			recipients = append(recipients, trimmed)
+		}
+	}
+	if len(recipients) > 0 {
+		source = "workspace_profile"
+	}
+
+	if len(recipients) == 0 && smtpCfg.RecipientsByTenant != nil {
+		if r := smtpCfg.RecipientsByTenant[strings.ToLower(strings.TrimSpace(tenant))]; len(r) > 0 {
+			recipients = append(recipients, r...)
+		} else if tm.Key != "" {
+			if r := smtpCfg.RecipientsByTenant[strings.ToLower(strings.TrimSpace(tm.Key))]; len(r) > 0 {
+				recipients = append(recipients, r...)
+			}
+		}
+		if len(recipients) > 0 {
+			source = "smtp_config"
+		}
+	}
+
+	if len(recipients) == 0 && !sandbox && o != nil && o.iris != nil {
+		irisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, false), workspace)
+		custID := tm.IrisCustomerID
+		if custID == 0 && strings.TrimSpace(irisCaseID) != "" {
+			if det, dErr := o.iris.GetCaseDetails(irisCtx, irisCaseID); dErr == nil {
+				custID = det.CustomerID
+			}
+		}
+		if custID > 0 {
+			if irisContacts, cErr := o.iris.GetCustomerContacts(irisCtx, custID); cErr == nil && len(irisContacts) > 0 {
+				recipients = append(recipients, irisContacts...)
+				source = "iris_contacts"
+			}
+		}
+	}
+
+	if len(recipients) == 0 && sandbox {
+		recipients = []string{fmt.Sprintf("soc-%s@sandbox.mecoptera.local", nonEmptyDelivery(tenant, "tenant"))}
+		source = "sandbox"
+	}
+
+	if clean, err := NormalizeAndValidateEmails(recipients); err == nil {
+		recipients = clean
+	}
+	if recipients == nil {
+		recipients = []string{}
+	}
+	return recipients, source, smtpConfigured
+}
+
+func buildManualPDFFilename(doc ManualEmailDoc, targetTenant string) string {
+	baseID := nonEmptyDelivery(doc.TicketNumber, doc.RunID)
+	if baseID == "" {
+		baseID = doc.SourceID
+	}
+	tenantPart := nonEmptyDelivery(targetTenant, doc.CaseTenant)
+	if tenantPart == "" {
+		tenantPart = "case"
+	}
+	raw := manualFilenameRe.ReplaceAllString(baseID+"-"+tenantPart, "-")
+	raw = strings.Trim(raw, "-.")
+	if raw == "" {
+		raw = "incident-report"
+	}
+	return raw + ".pdf"
+}
+
+// PreviewManualEmail resolves recipients, guardrail flags, HTML body, and attachment metadata without sending.
+func (o *Orchestrator) PreviewManualEmail(ctx context.Context, req ManualEmailRequest, doc ManualEmailDoc) (ManualEmailPreview, error) {
+	ws := strings.ToLower(strings.TrimSpace(req.Workspace))
+	if ws == "" {
+		ws = strings.ToLower(strings.TrimSpace(doc.Workspace))
+	}
+	if ws != "soc" {
+		ws = "asoc"
+	}
+	sandbox := o.isSandbox()
+	targetTenant := nonEmptyDelivery(strings.TrimSpace(req.TargetTenant), doc.CaseTenant)
+	defaultEmails, defaultSource, smtpConfigured := o.ResolveTenantDefaultEmails(ctx, ws, targetTenant, doc.IRISCaseID, sandbox)
+
+	customTo, err := NormalizeAndValidateEmails(req.CustomTo)
+	if err != nil {
+		return ManualEmailPreview{}, err
+	}
+	ccList, err := NormalizeAndValidateEmails(req.CC)
+	if err != nil {
+		return ManualEmailPreview{}, err
+	}
+
+	recipientMode := "tenant_default"
+	effectiveTo := defaultEmails
+	if len(customTo) > 0 {
+		recipientMode = "custom_override"
+		effectiveTo = customTo
+	}
+	if effectiveTo == nil {
+		effectiveTo = []string{}
+	}
+	effectiveCC := dedupeCCAgainstTo(effectiveTo, ccList)
+	if effectiveCC == nil {
+		effectiveCC = []string{}
+	}
+
+	subject := nonEmptyDelivery(strings.TrimSpace(req.Subject), doc.CaseName)
+	if subject == "" {
+		subject = "Laporan Insiden Keamanan Siber"
+	}
+	tpl := o.loadPromptContent(ctx, "email_html")
+	host, dateRange := ExtractHeaderMetaFromMarkdown(doc.Markdown)
+	sec1 := ExtractExecutiveSummary(doc.Markdown)
+	cls := nonEmptyDelivery(doc.Classification, "True Positive")
+	sev := nonEmptyDelivery(doc.Severity, "Medium")
+	emailHTML := RenderEmailTemplate(tpl, EmailTemplateData{
+		CaseName:       nonEmptyDelivery(doc.CaseName, subject),
+		Severity:       sev,
+		Classification: cls,
+		Ticket:         nonEmptyDelivery(doc.TicketNumber, doc.SourceID),
+		Tenant:         nonEmptyDelivery(targetTenant, doc.CaseTenant),
+		Workspace:      ws,
+		Host:           nonEmptyDelivery(host, "-"),
+		DateRange:      nonEmptyDelivery(dateRange, "-"),
+		IRISCaseID:     nonEmptyDelivery(doc.IRISCaseID, "-"),
+		Summary:        sec1,
+		SummaryHTML:    MarkdownToHTML(sec1),
+		IntroNote:      strings.TrimSpace(req.IntroNote),
+	})
+
+	crossTenant := strings.TrimSpace(doc.CaseTenant) != "" &&
+		strings.TrimSpace(targetTenant) != "" &&
+		!strings.EqualFold(strings.TrimSpace(doc.CaseTenant), strings.TrimSpace(targetTenant))
+	isFP := strings.Contains(strings.ToLower(cls), "false")
+	notApproved := !strings.EqualFold(strings.TrimSpace(doc.ApprovalStatus), "approved") &&
+		!strings.EqualFold(strings.TrimSpace(doc.Status), "completed") &&
+		!strings.EqualFold(strings.TrimSpace(doc.Status), "delivery_partial_failed")
+
+	return ManualEmailPreview{
+		To:              effectiveTo,
+		CC:              effectiveCC,
+		RecipientMode:   recipientMode,
+		DefaultEmails:   defaultEmails,
+		DefaultSource:   defaultSource,
+		SMTPConfigured:  smtpConfigured,
+		Subject:         subject,
+		HTMLBody:        emailHTML,
+		PDFFilename:     buildManualPDFFilename(doc, targetTenant),
+		CaseTenant:      doc.CaseTenant,
+		TargetTenant:    targetTenant,
+		CrossTenant:     crossTenant,
+		IsFalsePositive: isFP,
+		NotApproved:     notApproved,
+		SandboxMode:     sandbox,
+	}, nil
+}
+
+// SendManualEmail renders PDF + HTML and sends the report email to resolved recipients, persisting a dispatch record.
+func (o *Orchestrator) SendManualEmail(ctx context.Context, req ManualEmailRequest, doc ManualEmailDoc) (ManualEmailDispatch, error) {
+	if o == nil || o.pool == nil {
+		return ManualEmailDispatch{}, fmt.Errorf("delivery orchestrator not initialized")
+	}
+	prev, err := o.PreviewManualEmail(ctx, req, doc)
+	if err != nil {
+		return ManualEmailDispatch{}, err
+	}
+	if len(prev.To) == 0 {
+		return ManualEmailDispatch{}, fmt.Errorf("daftar penerima email kosong — masukkan alamat email tujuan atau atur email default tenant")
+	}
+
+	ws := strings.ToLower(strings.TrimSpace(req.Workspace))
+	if ws == "" {
+		ws = strings.ToLower(strings.TrimSpace(doc.Workspace))
+	}
+	if ws != "soc" {
+		ws = "asoc"
+	}
+
+	dispatchID := newManualEmailID()
+	status, extRef, sendErr := o.executeManualEmailDispatch(ctx, ws, prev, doc, req.NotifyTelegram)
+
+	toJSON, _ := json.Marshal(prev.To)
+	ccJSON, _ := json.Marshal(prev.CC)
+	errStr := ""
+	if sendErr != nil {
+		errStr = crypto.RedactString(sendErr.Error())
+	}
+
+	_, dbErr := o.pool.Exec(ctx, `
+		INSERT INTO manual_email_dispatches (
+			id, workspace, source_type, source_id, run_id, iris_case_id, ticket_number, case_name,
+			case_tenant, target_tenant, recipient_mode, to_emails_json, cc_emails_json,
+			subject, intro_note, notify_telegram, status, external_ref, error_message,
+			sent_by_user_id, sent_by_name, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, NULLIF($5,''), NULLIF($6,''), NULLIF($7,''), NULLIF($8,''),
+			NULLIF($9,''), NULLIF($10,''), $11, $12::jsonb, $13::jsonb,
+			$14, NULLIF($15,''), $16, $17, NULLIF($18,''), NULLIF($19,''),
+			NULLIF($20,''), NULLIF($21,''), NOW(), NOW()
+		)`,
+		dispatchID, ws, doc.SourceType, doc.SourceID, doc.RunID, doc.IRISCaseID, doc.TicketNumber, doc.CaseName,
+		doc.CaseTenant, prev.TargetTenant, prev.RecipientMode, string(toJSON), string(ccJSON),
+		prev.Subject, strings.TrimSpace(req.IntroNote), req.NotifyTelegram, status, extRef, errStr,
+		req.SentByUserID, nonEmptyDelivery(req.SentByName, "Analis"),
+	)
+	if dbErr != nil {
+		return ManualEmailDispatch{}, dbErr
+	}
+
+	rec, getErr := o.GetManualEmail(ctx, dispatchID)
+	if getErr != nil || rec == nil {
+		rec = &ManualEmailDispatch{
+			ID:             dispatchID,
+			Workspace:      ws,
+			SourceType:     doc.SourceType,
+			SourceID:       doc.SourceID,
+			RunID:          doc.RunID,
+			IRISCaseID:     doc.IRISCaseID,
+			TicketNumber:   doc.TicketNumber,
+			CaseName:       doc.CaseName,
+			CaseTenant:     doc.CaseTenant,
+			TargetTenant:   prev.TargetTenant,
+			RecipientMode:  prev.RecipientMode,
+			ToEmails:       prev.To,
+			CCEmails:       prev.CC,
+			Subject:        prev.Subject,
+			IntroNote:      strings.TrimSpace(req.IntroNote),
+			NotifyTelegram: req.NotifyTelegram,
+			Status:         status,
+			ExternalRef:    extRef,
+			ErrorMessage:   errStr,
+			SentByUserID:   req.SentByUserID,
+			SentByName:     nonEmptyDelivery(req.SentByName, "Analis"),
+			CreatedAt:      time.Now(),
+			UpdatedAt:      time.Now(),
+		}
+	}
+	if sendErr != nil {
+		return *rec, sendErr
+	}
+	return *rec, nil
+}
+
+// RetryManualEmail re-attempts a failed manual email dispatch and updates its record in place.
+func (o *Orchestrator) RetryManualEmail(ctx context.Context, id string, doc ManualEmailDoc) (ManualEmailDispatch, error) {
+	if o == nil || o.pool == nil {
+		return ManualEmailDispatch{}, fmt.Errorf("delivery orchestrator not initialized")
+	}
+	cur, err := o.GetManualEmail(ctx, id)
+	if err != nil {
+		return ManualEmailDispatch{}, err
+	}
+	if cur == nil {
+		return ManualEmailDispatch{}, fmt.Errorf("riwayat pengiriman email tidak ditemukan")
+	}
+	if cur.Status != "failed" {
+		return *cur, fmt.Errorf("hanya pengiriman berstatus failed yang dapat dikirim ulang")
+	}
+
+	req := ManualEmailRequest{
+		Workspace:      cur.Workspace,
+		SourceType:     cur.SourceType,
+		SourceID:       cur.SourceID,
+		TargetTenant:   cur.TargetTenant,
+		CustomTo:       cur.ToEmails,
+		CC:             cur.CCEmails,
+		Subject:        cur.Subject,
+		IntroNote:      cur.IntroNote,
+		NotifyTelegram: cur.NotifyTelegram,
+		SentByUserID:   cur.SentByUserID,
+		SentByName:     cur.SentByName,
+	}
+	prev, err := o.PreviewManualEmail(ctx, req, doc)
+	if err != nil {
+		return ManualEmailDispatch{}, err
+	}
+	if len(prev.To) == 0 {
+		return ManualEmailDispatch{}, fmt.Errorf("daftar penerima email kosong")
+	}
+
+	status, extRef, sendErr := o.executeManualEmailDispatch(ctx, cur.Workspace, prev, doc, cur.NotifyTelegram)
+	errStr := ""
+	if sendErr != nil {
+		errStr = crypto.RedactString(sendErr.Error())
+	}
+
+	_, _ = o.pool.Exec(ctx, `
+		UPDATE manual_email_dispatches
+		SET status = $1,
+		    external_ref = COALESCE(NULLIF($2,''), external_ref),
+		    error_message = NULLIF($3,''),
+		    updated_at = NOW()
+		WHERE id = $4`, status, extRef, errStr, id)
+
+	updated, _ := o.GetManualEmail(ctx, id)
+	if updated == nil {
+		updated = cur
+		updated.Status = status
+		updated.ExternalRef = extRef
+		updated.ErrorMessage = errStr
+	}
+	if sendErr != nil {
+		return *updated, sendErr
+	}
+	return *updated, nil
+}
+
+func (o *Orchestrator) executeManualEmailDispatch(
+	ctx context.Context,
+	ws string,
+	prev ManualEmailPreview,
+	doc ManualEmailDoc,
+	notifyTelegram bool,
+) (string, string, error) {
+	sandbox := o.isSandbox()
+	css := o.loadPromptContent(ctx, "pdf_css")
+	bundle := BuildACADReportBundle(doc.Markdown, ws, css, nonEmptyDelivery(doc.CaseName, prev.Subject))
+	pdfBytes, _, pdfErr := o.gotenberg.ConvertHTMLBundle(ctx, bundle, sandbox)
+	if pdfErr != nil {
+		errOut := fmt.Errorf("gagal render lampiran PDF: %w", pdfErr)
+		o.logManualEmailSideEffects(ctx, ws, prev, doc, notifyTelegram, "failed", errOut.Error())
+		return "failed", "", errOut
+	}
+
+	smtpCfg := o.loadSMTPConfig(ctx, ws)
+	ref, sim, sendErr := SendReportEmailWithCC(ctx, smtpCfg, prev.To, prev.CC, prev.Subject, prev.HTMLBody, prev.PDFFilename, pdfBytes, sandbox)
+	if sendErr != nil {
+		o.logManualEmailSideEffects(ctx, ws, prev, doc, notifyTelegram, "failed", sendErr.Error())
+		return "failed", "", sendErr
+	}
+	status := "sent"
+	if sim {
+		status = "sandbox_simulated"
+	}
+	o.logManualEmailSideEffects(ctx, ws, prev, doc, notifyTelegram, status, "")
+	return status, ref, nil
+}
+
+func (o *Orchestrator) logManualEmailSideEffects(
+	ctx context.Context,
+	ws string,
+	prev ManualEmailPreview,
+	doc ManualEmailDoc,
+	notifyTelegram bool,
+	status string,
+	errMsg string,
+) {
+	sandbox := o.isSandbox()
+	rcptDesc := strings.Join(prev.To, ", ")
+	if len(prev.CC) > 0 {
+		rcptDesc += " (CC: " + strings.Join(prev.CC, ", ") + ")"
+	}
+	if !sandbox && strings.TrimSpace(doc.IRISCaseID) != "" && o.iris != nil {
+		irisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, false), ws)
+		if status == "failed" {
+			_ = o.iris.LogTimeline(irisCtx, doc.IRISCaseID, "Manual report email failed", errMsg)
+		} else {
+			_ = o.iris.LogTimeline(irisCtx, doc.IRISCaseID, "Manual report email sent", fmt.Sprintf("Sent to %s (Tenant: %s)", rcptDesc, prev.TargetTenant))
+		}
+	}
+	if o.console != nil {
+		if status == "failed" {
+			o.console.Log("error", "email", fmt.Sprintf("Kirim email manual gagal untuk %s: %s", nonEmptyDelivery(doc.TicketNumber, doc.SourceID), errMsg), map[string]any{
+				"sourceId": doc.SourceID,
+				"tenant":   prev.TargetTenant,
+				"to":       prev.To,
+			})
+		} else {
+			o.console.Log("info", "email", fmt.Sprintf("Email laporan manual terkirim ke %s (%s)", rcptDesc, prev.TargetTenant), map[string]any{
+				"sourceId": doc.SourceID,
+				"tenant":   prev.TargetTenant,
+				"to":       prev.To,
+				"mode":     prev.RecipientMode,
+			})
+		}
+	}
+	if notifyTelegram {
+		var msg string
+		if status == "failed" {
+			msg = fmt.Sprintf("⚠️ [EMAIL MANUAL GAGAL]\nTiket: %s | IRIS #%s\nTenant Tujuan: %s\nPenerima: %s\nError: %s",
+				nonEmptyDelivery(doc.TicketNumber, doc.SourceID),
+				nonEmptyDelivery(doc.IRISCaseID, "-"),
+				nonEmptyDelivery(prev.TargetTenant, "-"),
+				rcptDesc,
+				errMsg,
+			)
+		} else {
+			modeLbl := "Default Tenant"
+			if prev.RecipientMode == "custom_override" {
+				modeLbl = "Override Manual"
+			}
+			msg = fmt.Sprintf("📧 [EMAIL MANUAL TERKIRIM]\nTiket: %s | IRIS #%s\nTenant Tujuan: %s\nMode: %s\nPenerima: %s\nSubject: %s",
+				nonEmptyDelivery(doc.TicketNumber, doc.SourceID),
+				nonEmptyDelivery(doc.IRISCaseID, "-"),
+				nonEmptyDelivery(prev.TargetTenant, "-"),
+				modeLbl,
+				rcptDesc,
+				prev.Subject,
+			)
+		}
+		o.NotifyTelegramEvent(ctx, msg, sandbox)
+	}
+}
+
+// ListManualEmails returns paginated manual email dispatch history for the workspace.
+func (o *Orchestrator) ListManualEmails(ctx context.Context, workspace, q string, limit, offset int) (ManualEmailListResult, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 10
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	res := ManualEmailListResult{Items: []ManualEmailDispatch{}, Limit: limit, Offset: offset}
+	if o == nil || o.pool == nil {
+		return res, nil
+	}
+
+	where := []string{"1=1"}
+	args := []any{}
+	idx := 1
+	ws := strings.ToLower(strings.TrimSpace(workspace))
+	if ws != "" && ws != "all" {
+		if ws != "soc" {
+			ws = "asoc"
+		}
+		where = append(where, fmt.Sprintf("workspace = $%d", idx))
+		args = append(args, ws)
+		idx++
+	}
+	if trimmedQ := strings.TrimSpace(q); trimmedQ != "" {
+		where = append(where, fmt.Sprintf(`(
+			LOWER(COALESCE(ticket_number,'')) LIKE LOWER($%d) OR
+			LOWER(COALESCE(iris_case_id,'')) LIKE LOWER($%d) OR
+			LOWER(COALESCE(case_name,'')) LIKE LOWER($%d) OR
+			LOWER(COALESCE(target_tenant,'')) LIKE LOWER($%d) OR
+			LOWER(COALESCE(sent_by_name,'')) LIKE LOWER($%d) OR
+			LOWER(COALESCE(to_emails_json::text,'')) LIKE LOWER($%d) OR
+			LOWER(COALESCE(cc_emails_json::text,'')) LIKE LOWER($%d)
+		)`, idx, idx, idx, idx, idx, idx, idx))
+		args = append(args, "%"+trimmedQ+"%")
+		idx++
+	}
+
+	whereSQL := strings.Join(where, " AND ")
+	if err := o.pool.QueryRow(ctx, `SELECT COUNT(*) FROM manual_email_dispatches WHERE `+whereSQL, args...).Scan(&res.Total); err != nil {
+		return res, err
+	}
+
+	qArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := o.pool.Query(ctx, fmt.Sprintf(`
+		SELECT id, workspace, source_type, source_id, COALESCE(run_id,''), COALESCE(iris_case_id,''),
+		       COALESCE(ticket_number,''), COALESCE(case_name,''), COALESCE(case_tenant,''), COALESCE(target_tenant,''),
+		       recipient_mode, to_emails_json, cc_emails_json, subject, COALESCE(intro_note,''),
+		       notify_telegram, status, COALESCE(external_ref,''), COALESCE(error_message,''),
+		       COALESCE(sent_by_user_id,''), COALESCE(sent_by_name,''), created_at, updated_at
+		FROM manual_email_dispatches
+		WHERE %s
+		ORDER BY created_at DESC
+		LIMIT $%d OFFSET $%d`, whereSQL, idx, idx+1), qArgs...)
+	if err != nil {
+		return res, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		item, scanErr := scanManualEmailRow(rows)
+		if scanErr != nil {
+			return res, scanErr
+		}
+		res.Items = append(res.Items, item)
+	}
+	return res, rows.Err()
+}
+
+// GetManualEmail fetches a single manual email dispatch by ID.
+func (o *Orchestrator) GetManualEmail(ctx context.Context, id string) (*ManualEmailDispatch, error) {
+	if o == nil || o.pool == nil {
+		return nil, nil
+	}
+	row := o.pool.QueryRow(ctx, `
+		SELECT id, workspace, source_type, source_id, COALESCE(run_id,''), COALESCE(iris_case_id,''),
+		       COALESCE(ticket_number,''), COALESCE(case_name,''), COALESCE(case_tenant,''), COALESCE(target_tenant,''),
+		       recipient_mode, to_emails_json, cc_emails_json, subject, COALESCE(intro_note,''),
+		       notify_telegram, status, COALESCE(external_ref,''), COALESCE(error_message,''),
+		       COALESCE(sent_by_user_id,''), COALESCE(sent_by_name,''), created_at, updated_at
+		FROM manual_email_dispatches WHERE id = $1`, strings.TrimSpace(id))
+	item, err := scanManualEmailRow(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
+type manualEmailRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanManualEmailRow(r manualEmailRowScanner) (ManualEmailDispatch, error) {
+	var d ManualEmailDispatch
+	var toRaw, ccRaw []byte
+	if err := r.Scan(
+		&d.ID, &d.Workspace, &d.SourceType, &d.SourceID, &d.RunID, &d.IRISCaseID,
+		&d.TicketNumber, &d.CaseName, &d.CaseTenant, &d.TargetTenant,
+		&d.RecipientMode, &toRaw, &ccRaw, &d.Subject, &d.IntroNote,
+		&d.NotifyTelegram, &d.Status, &d.ExternalRef, &d.ErrorMessage,
+		&d.SentByUserID, &d.SentByName, &d.CreatedAt, &d.UpdatedAt,
+	); err != nil {
+		return d, err
+	}
+	d.ToEmails = []string{}
+	d.CCEmails = []string{}
+	if len(toRaw) > 0 {
+		_ = json.Unmarshal(toRaw, &d.ToEmails)
+	}
+	if len(ccRaw) > 0 {
+		_ = json.Unmarshal(ccRaw, &d.CCEmails)
+	}
+	return d, nil
+}
+
+func newManualEmailID() string {
+	var b [5]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("mel_%s_%s", time.Now().UTC().Format("20060102150405"), hex.EncodeToString(b[:]))
 }

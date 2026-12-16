@@ -1029,6 +1029,121 @@ export const purgeApprovals = (payload: { workspace?: string; status?: string; c
     result: { deletedCount: number; irisDeletedCount: number; irisPreservedCount: number; cancelledRuns: number };
   }>('/api/approvals/purge', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 120_000 });
 
+// ---------- Manual Email Sender ----------
+
+export interface EmailRecipientsResponse {
+  ok: boolean;
+  workspace: string;
+  tenant: string;
+  defaultEmails: string[];
+  source: 'workspace_profile' | 'smtp_config' | 'iris_contacts' | 'sandbox' | 'none' | string;
+  smtpConfigured: boolean;
+}
+
+export interface EmailPreviewResponse {
+  ok: boolean;
+  preview: {
+    to: string[];
+    cc: string[];
+    recipientMode: 'tenant_default' | 'custom_override' | string;
+    defaultEmails: string[];
+    defaultSource: string;
+    smtpConfigured: boolean;
+    subject: string;
+    htmlBody: string;
+    pdfFilename: string;
+    caseTenant: string;
+    targetTenant: string;
+    crossTenant: boolean;
+    isFalsePositive: boolean;
+    notApproved: boolean;
+    sandboxMode: boolean;
+  };
+}
+
+export interface ManualEmailSendPayload {
+  workspace: string;
+  sourceType: 'history' | 'approval' | 'run';
+  sourceId: string;
+  targetTenant: string;
+  customTo?: string[];
+  cc?: string[];
+  subject: string;
+  introNote?: string;
+  notifyTelegram: boolean;
+}
+
+export interface ManualEmailDispatch {
+  id: string;
+  workspace: string;
+  sourceType: 'history' | 'approval' | 'run' | string;
+  sourceId: string;
+  runId?: string;
+  irisCaseId?: string;
+  ticketNumber?: string;
+  caseName?: string;
+  caseTenant?: string;
+  targetTenant?: string;
+  recipientMode: 'tenant_default' | 'custom_override' | string;
+  toEmails: string[];
+  ccEmails: string[];
+  subject: string;
+  introNote?: string;
+  notifyTelegram: boolean;
+  status: 'sent' | 'failed' | 'sandbox_simulated' | string;
+  externalRef?: string;
+  errorMessage?: string;
+  sentByUserId?: string;
+  sentByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManualEmailHistoryResponse {
+  ok: boolean;
+  items: ManualEmailDispatch[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export const getEmailDefaultRecipients = (params: { workspace: string; tenant: string; irisCaseId?: string }) => {
+  const sp = new URLSearchParams({
+    workspace: params.workspace,
+    tenant: params.tenant,
+  });
+  if (params.irisCaseId) sp.set('irisCaseId', params.irisCaseId);
+  return request<EmailRecipientsResponse>(`/api/email/recipients?${sp.toString()}`);
+};
+
+export const previewManualEmail = (payload: Omit<ManualEmailSendPayload, 'notifyTelegram'>) =>
+  request<EmailPreviewResponse>('/api/email/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const sendManualEmail = (payload: ManualEmailSendPayload) =>
+  request<{ ok: boolean; dispatch: ManualEmailDispatch; error?: string; message?: string }>('/api/email/send', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    timeoutMs: 180_000,
+  });
+
+export const listManualEmails = (params: { workspace?: string; q?: string; limit?: number; offset?: number }) => {
+  const sp = new URLSearchParams();
+  if (params.workspace) sp.set('workspace', params.workspace);
+  if (params.q) sp.set('q', params.q);
+  if (params.limit) sp.set('limit', String(params.limit));
+  if (params.offset !== undefined) sp.set('offset', String(params.offset));
+  return request<ManualEmailHistoryResponse>(`/api/email/history?${sp.toString()}`);
+};
+
+export const retryManualEmail = (id: string) =>
+  request<{ ok: boolean; dispatch: ManualEmailDispatch; error?: string; message?: string }>(
+    `/api/email/history/${encodeURIComponent(id)}/retry`,
+    { method: 'POST', body: JSON.stringify({}), timeoutMs: 180_000 },
+  );
+
 // ---------- Actor Search ----------
 
 export const searchActor = (params: { q: string; workspace?: string; tenant?: string }) => {

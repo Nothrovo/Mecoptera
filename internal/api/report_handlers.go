@@ -15,12 +15,17 @@ import (
 )
 
 type reportDocumentPayload struct {
-	Markdown     string
-	Title        string
-	Workspace    string
-	TicketNumber string
-	Tenant       string
-	IRISCaseID   string
+	Markdown       string
+	Title          string
+	Workspace      string
+	TicketNumber   string
+	Tenant         string
+	IRISCaseID     string
+	RunID          string
+	Severity       string
+	Classification string
+	Status         string
+	ApprovalStatus string
 }
 
 var unsafeFilenameRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -123,13 +128,22 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 			md, _ = item.Data["markdown"].(string)
 		}
 		tkt, _ := item.Data["ticketNumber"].(string)
+		cls, _ := item.Data["classification"].(string)
+		if strings.TrimSpace(cls) == "" {
+			cls, _ = item.Data["lockedClassification"].(string)
+		}
 		out = reportDocumentPayload{
-			Markdown:     strings.TrimSpace(md),
-			Title:        nonEmptyReportStr(item.CaseName, "Mecoptera Incident Report"),
-			Workspace:    item.Workspace,
-			TicketNumber: tkt,
-			Tenant:       item.Tenant,
-			IRISCaseID:   item.IRISCaseID,
+			Markdown:       strings.TrimSpace(md),
+			Title:          nonEmptyReportStr(item.CaseName, "Mecoptera Incident Report"),
+			Workspace:      item.Workspace,
+			TicketNumber:   tkt,
+			Tenant:         item.Tenant,
+			IRISCaseID:     item.IRISCaseID,
+			RunID:          item.JobID,
+			Severity:       item.Severity,
+			Classification: cls,
+			Status:         item.Status,
+			ApprovalStatus: item.Status,
 		}
 
 	case "history":
@@ -144,30 +158,46 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 		if strings.TrimSpace(md) == "" {
 			md, _ = item.Data["markdown"].(string)
 		}
+		cls, _ := item.Data["reportClassification"].(string)
+		if strings.TrimSpace(cls) == "" {
+			cls, _ = item.Data["classification"].(string)
+		}
+		if strings.TrimSpace(cls) == "" {
+			cls, _ = item.Data["lockedClassification"].(string)
+		}
 		out = reportDocumentPayload{
-			Markdown:     strings.TrimSpace(md),
-			Title:        nonEmptyReportStr(item.CaseName, "Mecoptera Incident Report"),
-			Workspace:    item.Workspace,
-			TicketNumber: item.TicketNumber,
-			Tenant:       item.Tenant,
-			IRISCaseID:   item.IRISCaseID,
+			Markdown:       strings.TrimSpace(md),
+			Title:          nonEmptyReportStr(item.CaseName, "Mecoptera Incident Report"),
+			Workspace:      item.Workspace,
+			TicketNumber:   item.TicketNumber,
+			Tenant:         item.Tenant,
+			IRISCaseID:     item.IRISCaseID,
+			RunID:          item.ID,
+			Severity:       item.Severity,
+			Classification: cls,
+			Status:         item.Status,
+			ApprovalStatus: item.ApprovalStatus,
 		}
 
 	case "run":
-		var md, caseName, ws, ticket, tenant, irisID string
+		var md, caseName, ws, ticket, tenant, irisID, sev, cls, st string
 		err := deps.Pool.QueryRow(ctx, `
-			SELECT COALESCE(report_markdown,''), COALESCE(case_name,''), COALESCE(workspace,'asoc'), COALESCE(ticket_number,''), COALESCE(tenant,''), COALESCE(iris_case_id,'')
-			FROM pipeline_runs WHERE id = $1`, targetID).Scan(&md, &caseName, &ws, &ticket, &tenant, &irisID)
+			SELECT COALESCE(report_markdown,''), COALESCE(case_name,''), COALESCE(workspace,'asoc'), COALESCE(ticket_number,''), COALESCE(tenant,''), COALESCE(iris_case_id,''), COALESCE(severity,''), COALESCE(classification,''), COALESCE(status,'')
+			FROM pipeline_runs WHERE id = $1`, targetID).Scan(&md, &caseName, &ws, &ticket, &tenant, &irisID, &sev, &cls, &st)
 		if err != nil {
 			return out, &auth.APIError{Status: http.StatusNotFound, Message: "Pipeline run tidak ditemukan"}
 		}
 		out = reportDocumentPayload{
-			Markdown:     strings.TrimSpace(md),
-			Title:        nonEmptyReportStr(caseName, "Mecoptera Incident Report"),
-			Workspace:    ws,
-			TicketNumber: ticket,
-			Tenant:       tenant,
-			IRISCaseID:   irisID,
+			Markdown:       strings.TrimSpace(md),
+			Title:          nonEmptyReportStr(caseName, "Mecoptera Incident Report"),
+			Workspace:      ws,
+			TicketNumber:   ticket,
+			Tenant:         tenant,
+			IRISCaseID:     irisID,
+			RunID:          targetID,
+			Severity:       sev,
+			Classification: cls,
+			Status:         st,
 		}
 
 	default:

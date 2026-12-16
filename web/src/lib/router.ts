@@ -6,12 +6,15 @@ export interface RouteState {
   tab?: string;
   approvalId?: string;
   query?: string;
+  emailSource?: 'history' | 'approval' | 'run';
+  emailId?: string;
 }
 
 const NAV_TO_PATH: Record<NavKey, string> = {
   queue: '/antrian',
   history: '/riwayat',
   approvals: '/approval',
+  email: '/kirim-email',
   stats: '/statistik',
   wazuh: '/wazuh-hit',
   actors: '/cari-actor',
@@ -24,6 +27,7 @@ const NAV_TITLES: Record<NavKey, string> = {
   queue: 'Antrian',
   history: 'Riwayat',
   approvals: 'Approval',
+  email: 'Kirim Email',
   stats: 'Statistik',
   wazuh: 'Wazuh Hit',
   actors: 'Cari Actor',
@@ -40,6 +44,8 @@ const PATH_TO_NAV: Record<string, NavKey> = {
   '/history': 'history',
   '/approval': 'approvals',
   '/approvals': 'approvals',
+  '/kirim-email': 'email',
+  '/email': 'email',
   '/statistik': 'stats',
   '/stats': 'stats',
   '/wazuh-hit': 'wazuh',
@@ -57,7 +63,13 @@ const PATH_TO_NAV: Record<string, NavKey> = {
 
 export function navPath(
   nav: NavKey,
-  opts?: { tab?: string; approvalId?: string; query?: string },
+  opts?: {
+    tab?: string;
+    approvalId?: string;
+    query?: string;
+    emailSource?: 'history' | 'approval' | 'run';
+    emailId?: string;
+  },
 ): string {
   let base = NAV_TO_PATH[nav] || '/antrian';
   if (nav === 'approvals' && opts?.approvalId) {
@@ -69,6 +81,10 @@ export function navPath(
   }
   if (nav === 'actors' && opts?.query) {
     sp.set('q', opts.query);
+  }
+  if (nav === 'email' && opts?.emailSource && opts?.emailId) {
+    sp.set('source', opts.emailSource);
+    sp.set('id', opts.emailId);
   }
   const qs = sp.toString();
   return qs ? `${base}?${qs}` : base;
@@ -91,7 +107,10 @@ export function parseLocation(pathname: string, search: string): RouteState {
   const nav = PATH_TO_NAV[lower] ?? 'queue';
   const tab = sp.get('tab') || undefined;
   const query = sp.get('q') || undefined;
-  return { nav, tab, query };
+  const srcRaw = sp.get('source');
+  const emailSource = srcRaw === 'history' || srcRaw === 'approval' || srcRaw === 'run' ? srcRaw : undefined;
+  const emailId = sp.get('id') || undefined;
+  return { nav, tab, query, emailSource, emailId };
 }
 
 export function useAppRouter() {
@@ -111,6 +130,8 @@ export function useAppRouter() {
       tab: parsed.tab,
       approvalId: parsed.approvalId,
       query: parsed.query,
+      emailSource: parsed.emailSource,
+      emailId: parsed.emailId,
     });
     const current = window.location.pathname + window.location.search;
     if (window.location.pathname === '/' || (PATH_TO_NAV[window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/'] === undefined && !window.location.pathname.toLowerCase().startsWith('/approval/'))) {
@@ -130,7 +151,14 @@ export function useAppRouter() {
   const navigate = useCallback(
     (
       nav: NavKey,
-      opts?: { tab?: string; approvalId?: string; query?: string; replace?: boolean },
+      opts?: {
+        tab?: string;
+        approvalId?: string;
+        query?: string;
+        emailSource?: 'history' | 'approval' | 'run';
+        emailId?: string;
+        replace?: boolean;
+      },
     ) => {
       const target = navPath(nav, opts);
       const current = window.location.pathname + window.location.search;
@@ -146,6 +174,8 @@ export function useAppRouter() {
         tab: opts?.tab,
         approvalId: opts?.approvalId,
         query: opts?.query,
+        emailSource: opts?.emailSource,
+        emailId: opts?.emailId,
       });
     },
     [],

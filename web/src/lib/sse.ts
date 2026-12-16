@@ -167,6 +167,7 @@ export function useDipteraSSE(
     es.addEventListener('rejection.created', refreshRejections);
     es.addEventListener('rejection.updated', refreshRejections);
     es.addEventListener('delivery.updated', refreshDelivery);
+    es.addEventListener('manual_email.updated', () => void qc.invalidateQueries({ queryKey: ['manual-emails'] }));
 
     es.addEventListener('console.log', (ev: MessageEvent<string>) => {
       const entry = parseEventPayload<SSEConsoleLogEvent>(ev as unknown as MessageEvent<string>);

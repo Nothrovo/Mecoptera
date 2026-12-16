@@ -8,6 +8,7 @@ import {
   Eye,
   FileJson,
   FileText,
+  Mail,
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
@@ -50,6 +51,7 @@ export function HistoryView({
   onInspectRun,
   onInspectIP,
   onOpenApproval,
+  onSendEmail,
   onRepeatCase,
   onToast,
 }: {
@@ -59,6 +61,7 @@ export function HistoryView({
   onInspectRun: (runId: string) => void;
   onInspectIP: (ip: string) => void;
   onOpenApproval?: (approvalId: string) => void;
+  onSendEmail?: (target: { source: 'history' | 'approval'; id: string }) => void;
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
@@ -537,6 +540,22 @@ export function HistoryView({
                         Buka Ulang Case
                       </button>
                     )}
+
+                  {drawerMD && onSendEmail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = drawerEntry.id;
+                        setDrawerEntry(null);
+                        onSendEmail({ source: 'history', id: targetId });
+                      }}
+                      title="Kirim laporan case ini via email ke alamat default atau email khusus tenant"
+                      className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-xs font-semibold text-[var(--ws-accent-text)] hover:opacity-90"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      Kirim Email
+                    </button>
+                  )}
 
                   {onRepeatCase && (
                     <button

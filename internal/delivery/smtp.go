@@ -7,10 +7,62 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
 )
+
+// NormalizeAndValidateEmails parses, validates, and case-insensitively deduplicates recipient email lists.
+// Entries may also contain comma-, semicolon-, or newline-separated addresses.
+func NormalizeAndValidateEmails(raw []string) ([]string, error) {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		parts := strings.FieldsFunc(entry, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r'
+		})
+		for _, p := range parts {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
+			}
+			parsed, err := mail.ParseAddress(trimmed)
+			if err != nil {
+				return nil, fmt.Errorf("alamat email tidak valid (%q): %w", trimmed, err)
+			}
+			addr := strings.TrimSpace(parsed.Address)
+			at := strings.LastIndex(addr, "@")
+			if at <= 0 || at >= len(addr)-1 || !strings.Contains(addr[at+1:], ".") {
+				return nil, fmt.Errorf("alamat email tidak valid: %q", trimmed)
+			}
+			key := strings.ToLower(addr)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, addr)
+		}
+	}
+	return out, nil
+}
+
+func dedupeCCAgainstTo(to, cc []string) []string {
+	if len(cc) == 0 {
+		return nil
+	}
+	toSet := make(map[string]struct{}, len(to))
+	for _, addr := range to {
+		toSet[strings.ToLower(strings.TrimSpace(addr))] = struct{}{}
+	}
+	filtered := make([]string, 0, len(cc))
+	for _, addr := range cc {
+		if _, dup := toSet[strings.ToLower(strings.TrimSpace(addr))]; !dup {
+			filtered = append(filtered, addr)
+		}
+	}
+	return filtered
+}
 
 // SMTPConfig holds encrypted-secret-backed outbound mail settings and tenant recipient mappings.
 type SMTPConfig struct {
@@ -26,6 +78,11 @@ type SMTPConfig struct {
 
 // BuildMIMEMessage constructs an RFC 2046 multipart/mixed message with HTML body + base64 PDF attachment.
 func BuildMIMEMessage(from, to []string, subject, htmlBody, pdfFilename string, pdfBytes []byte) []byte {
+	return BuildMIMEMessageWithCC(from, to, nil, subject, htmlBody, pdfFilename, pdfBytes)
+}
+
+// BuildMIMEMessageWithCC constructs an RFC 2046 multipart/mixed message with To, optional Cc, HTML body + base64 PDF attachment.
+func BuildMIMEMessageWithCC(from, to, cc []string, subject, htmlBody, pdfFilename string, pdfBytes []byte) []byte {
 	boundary := "diptera_v3_boundary_4c89b2f1"
 	if pdfFilename == "" {
 		pdfFilename = "incident-report.pdf"
@@ -43,10 +100,19 @@ func BuildMIMEMessage(from, to []string, subject, htmlBody, pdfFilename string, 
 			cleanTo = append(cleanTo, s)
 		}
 	}
+	cleanCC := make([]string, 0, len(cc))
+	for _, recipient := range cc {
+		if s := sanitizeHeader(recipient); s != "" {
+			cleanCC = append(cleanCC, s)
+		}
+	}
 
 	var buf bytes.Buffer
 	buf.WriteString(fmt.Sprintf("From: %s\r\n", strings.Join(cleanFrom, ", ")))
 	buf.WriteString(fmt.Sprintf("To: %s\r\n", strings.Join(cleanTo, ", ")))
+	if len(cleanCC) > 0 {
+		buf.WriteString(fmt.Sprintf("Cc: %s\r\n", strings.Join(cleanCC, ", ")))
+	}
 	buf.WriteString(fmt.Sprintf("Subject: %s\r\n", sanitizeHeader(subject)))
 	buf.WriteString("MIME-Version: 1.0\r\n")
 	buf.WriteString(fmt.Sprintf("Content-Type: multipart/mixed; boundary=%q\r\n\r\n", boundary))
@@ -91,9 +157,35 @@ func SendReportEmail(
 	pdfBytes []byte,
 	sandboxMode bool,
 ) (string, bool, error) {
-	if len(to) == 0 {
+	return SendReportEmailWithCC(ctx, cfg, to, nil, subject, htmlBody, pdfFilename, pdfBytes, sandboxMode)
+}
+
+// SendReportEmailWithCC dispatches the report email with To, optional Cc, and PDF attachment.
+// In sandboxMode it strictly validates recipients & builds MIME payload without opening any socket.
+func SendReportEmailWithCC(
+	ctx context.Context,
+	cfg SMTPConfig,
+	to []string,
+	cc []string,
+	subject string,
+	htmlBody string,
+	pdfFilename string,
+	pdfBytes []byte,
+	sandboxMode bool,
+) (string, bool, error) {
+	cleanTo, err := NormalizeAndValidateEmails(to)
+	if err != nil {
+		return "", sandboxMode, err
+	}
+	if len(cleanTo) == 0 {
 		return "", sandboxMode, fmt.Errorf("daftar penerima email tenant kosong")
 	}
+	cleanCC, err := NormalizeAndValidateEmails(cc)
+	if err != nil {
+		return "", sandboxMode, err
+	}
+	cleanCC = dedupeCCAgainstTo(cleanTo, cleanCC)
+
 	fromAddr := strings.TrimSpace(cfg.FromAddress)
 	if fromAddr == "" {
 		fromAddr = strings.TrimSpace(cfg.Username)
@@ -106,10 +198,14 @@ func SendReportEmail(
 		fromHeader = fmt.Sprintf("%s <%s>", sanitizeHeader(cfg.FromName), fromAddr)
 	}
 
-	msg := BuildMIMEMessage([]string{fromHeader}, to, subject, htmlBody, pdfFilename, pdfBytes)
+	msg := BuildMIMEMessageWithCC([]string{fromHeader}, cleanTo, cleanCC, subject, htmlBody, pdfFilename, pdfBytes)
 
 	if sandboxMode {
-		ref := fmt.Sprintf("sandbox:email:%s:%s", strings.Join(to, ","), pdfFilename)
+		ref := fmt.Sprintf("sandbox:email:%s", strings.Join(cleanTo, ","))
+		if len(cleanCC) > 0 {
+			ref += fmt.Sprintf("|cc:%s", strings.Join(cleanCC, ","))
+		}
+		ref += ":" + pdfFilename
 		return ref, true, nil
 	}
 	if strings.TrimSpace(cfg.Host) == "" {
@@ -123,7 +219,6 @@ func SendReportEmail(
 
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	var conn net.Conn
-	var err error
 	if port == 465 || (cfg.UseTLS && port != 587) {
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: cfg.Host})
 	} else {
@@ -156,7 +251,10 @@ func SendReportEmail(
 	if err := c.Mail(fromAddr); err != nil {
 		return "", false, fmt.Errorf("smtp MAIL FROM: %w", err)
 	}
-	for _, rcpt := range to {
+	allRcpts := make([]string, 0, len(cleanTo)+len(cleanCC))
+	allRcpts = append(allRcpts, cleanTo...)
+	allRcpts = append(allRcpts, cleanCC...)
+	for _, rcpt := range allRcpts {
 		if err := c.Rcpt(strings.TrimSpace(rcpt)); err != nil {
 			return "", false, fmt.Errorf("smtp RCPT TO %s: %w", rcpt, err)
 		}
@@ -173,7 +271,11 @@ func SendReportEmail(
 		return "", false, err
 	}
 	_ = c.Quit()
-	return fmt.Sprintf("smtp:%s:%s", cfg.Host, strings.Join(to, ",")), false, nil
+	ref := fmt.Sprintf("smtp:%s:%s", cfg.Host, strings.Join(cleanTo, ","))
+	if len(cleanCC) > 0 {
+		ref += fmt.Sprintf("|cc:%s", strings.Join(cleanCC, ","))
+	}
+	return ref, false, nil
 }
 
 func sanitizeHeader(s string) string {

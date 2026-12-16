@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Inbox,
+  Mail,
   Search,
   Settings2,
   SlidersHorizontal,
@@ -16,6 +17,7 @@ export type NavKey =
   | 'queue'
   | 'history'
   | 'approvals'
+  | 'email'
   | 'stats'
   | 'wazuh'
   | 'actors'
@@ -34,6 +36,7 @@ const OPS_ITEMS: NavItem[] = [
   { key: 'queue', label: 'Antrian', icon: Inbox },
   { key: 'history', label: 'Riwayat', icon: Clock },
   { key: 'approvals', label: 'Approval', icon: CheckCircle2 },
+  { key: 'email', label: 'Kirim Email', icon: Mail },
   { key: 'stats', label: 'Statistik', icon: BarChart3 },
   { key: 'wazuh', label: 'Wazuh Hit', icon: Activity },
 ];

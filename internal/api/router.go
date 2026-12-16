@@ -141,6 +141,12 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Get("/api/reports/{source}/{id}/pdf", handleReportPDF(deps))
 		pr.Get("/api/reports/{source}/{id}/docx", handleReportDOCX(deps))
 
+		pr.Get("/api/email/recipients", handleEmailRecipients(deps))
+		pr.Post("/api/email/preview", handleEmailPreview(deps))
+		pr.Post("/api/email/send", handleEmailSend(deps))
+		pr.Get("/api/email/history", handleEmailHistory(deps))
+		pr.Post("/api/email/history/{id}/retry", handleEmailHistoryRetry(deps))
+
 		pr.Get("/api/actors/search", handleActorSearch(deps))
 		pr.Post("/api/actors/search-batch", handleActorSearchBatch(deps))
 		pr.Get("/api/studio/overview", handleStudioOverview(deps))

@@ -13,6 +13,7 @@ var (
 	sec1SummaryRe  = regexp.MustCompile(`(?is)(?:^|\n)(?:##\s*1\.\s+RINGKASAN\s+(?:EKSEKUTIF|INSIDEN)|\*\*1\.\s+RINGKASAN\s+INSIDEN\*\*)[^\n]*\n+([\s\S]*?)(?:\n---\s*(?:\n|$)|\n##\s*2\.|\n\*\*2\.|\z)`)
 	mdTableHostRe  = regexp.MustCompile(`(?im)\|\s*\*\*Nama Agent\*\*\s*\|\s*([^|\n]+)\|`)
 	mdDateRangeRe  = regexp.MustCompile(`(?im)\|\s*\*\*(?:Tanggal\s*&\s*Waktu|Waktu Kejadian)\*\*\s*\|\s*([^|\n]+)\|`)
+	htmlBodyOpenRe = regexp.MustCompile(`(?i)<body[^>]*>`)
 )
 
 // MarkdownToHTML deterministically converts Diptera incident Markdown into safe semantic HTML
@@ -157,6 +158,7 @@ type EmailTemplateData struct {
 	IRISCaseID     string
 	Summary        string
 	SummaryHTML    string
+	IntroNote      string
 }
 
 // ExtractExecutiveSummary extracts Section 1 (RINGKASAN EKSEKUTIF) text cleanly from incident Markdown.
@@ -230,6 +232,15 @@ func RenderEmailTemplate(templateHTML string, d EmailTemplateData) string {
 	if clientName == "" {
 		clientName = "Tim IT"
 	}
+	introClean := strings.TrimSpace(d.IntroNote)
+	introHTML := ""
+	if introClean != "" {
+		escapedIntro := strings.ReplaceAll(html.EscapeString(introClean), "\n", "<br>")
+		introHTML = `<div style="margin:0 0 16px 0;padding:12px 14px;border-left:4px solid #7a1f2d;background-color:#f8fafc;color:#1e293b;font-size:13px;line-height:1.55;border-radius:4px;">` +
+			`<div style="font-weight:700;color:#7a1f2d;margin-bottom:4px;font-size:12px;text-transform:uppercase;letter-spacing:0.4px;">Catatan Pengantar</div>` +
+			`<div>` + escapedIntro + `</div></div>`
+	}
+	hasIntroPlaceholder := strings.Contains(tpl, "{{intro_note_html}}")
 	r := strings.NewReplacer(
 		"{{case_name}}", html.EscapeString(d.CaseName),
 		"{{severity}}", html.EscapeString(sev),
@@ -249,8 +260,17 @@ func RenderEmailTemplate(templateHTML string, d EmailTemplateData) string {
 		"{{summary}}", html.EscapeString(summaryPlain),
 		"{{email_summary}}", html.EscapeString(summaryPlain),
 		"{{summary_html}}", summaryHTML,
+		"{{intro_note_html}}", introHTML,
 	)
-	return r.Replace(tpl)
+	rendered := r.Replace(tpl)
+	if introHTML != "" && !hasIntroPlaceholder {
+		if loc := htmlBodyOpenRe.FindStringIndex(rendered); loc != nil {
+			rendered = rendered[:loc[1]] + "\n" + introHTML + "\n" + rendered[loc[1]:]
+		} else {
+			rendered = introHTML + "\n" + rendered
+		}
+	}
+	return rendered
 }
 
 // RenderTelegramTemplate renders telegram_message from DB prompt_templates with safe fallback.

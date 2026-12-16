@@ -14,6 +14,7 @@ import {
   Eye,
   FileText,
   Filter,
+  Mail,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -89,6 +90,7 @@ export function ApprovalView({
   onSelectApprovalId,
   onInspectRun,
   onInspectIP,
+  onSendEmail,
   onRepeatCase,
   onToast,
 }: {
@@ -100,6 +102,7 @@ export function ApprovalView({
   onSelectApprovalId?: (id: string | null) => void;
   onInspectRun?: (runId: string) => void;
   onInspectIP: (ip: string) => void;
+  onSendEmail?: (target: { source: 'history' | 'approval'; id: string }) => void;
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
@@ -723,6 +726,18 @@ export function ApprovalView({
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         Buka Ulang Case
+                      </button>
+                    )}
+
+                    {mdText && onSendEmail && (
+                      <button
+                        type="button"
+                        onClick={() => onSendEmail({ source: 'approval', id: detail.id })}
+                        title="Kirim laporan case ini via email ke alamat default atau email khusus tenant"
+                        className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] hover:opacity-90 text-xs font-semibold"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Kirim Email
                       </button>
                     )}
 

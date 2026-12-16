@@ -26,6 +26,7 @@ import { useDipteraSSE, type SSEApprovalNotification, type SSEConsoleLogEvent } 
 const QueueView = lazy(() => import('./views/QueueView').then((m) => ({ default: m.QueueView })));
 const HistoryView = lazy(() => import('./views/HistoryView').then((m) => ({ default: m.HistoryView })));
 const ApprovalView = lazy(() => import('./views/ApprovalView').then((m) => ({ default: m.ApprovalView })));
+const EmailSenderView = lazy(() => import('./views/EmailSenderView').then((m) => ({ default: m.EmailSenderView })));
 const StatsView = lazy(() => import('./views/StatsView').then((m) => ({ default: m.StatsView })));
 const WazuhHitView = lazy(() => import('./views/WazuhHitView').then((m) => ({ default: m.WazuhHitView })));
 const ActorSearchView = lazy(() => import('./views/ActorSearchView').then((m) => ({ default: m.ActorSearchView })));
@@ -431,6 +432,7 @@ export function App() {
                     onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
                     onOpenApproval={(approvalId) => navigate('approvals', { approvalId })}
+                    onSendEmail={({ source, id }) => navigate('email', { emailSource: source, emailId: id })}
                     onRepeatCase={(meta) => void handleRepeatFromMeta(meta)}
                     onToast={pushToast}
                   />
@@ -447,7 +449,16 @@ export function App() {
                     }
                     onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
+                    onSendEmail={({ source, id }) => navigate('email', { emailSource: source, emailId: id })}
                     onRepeatCase={(meta) => void handleRepeatFromMeta(meta)}
+                    onToast={pushToast}
+                  />
+                )}
+                {activeNav === 'email' && (
+                  <EmailSenderView
+                    workspace={workspace}
+                    initialSource={route.emailSource}
+                    initialId={route.emailId}
                     onToast={pushToast}
                   />
                 )}
