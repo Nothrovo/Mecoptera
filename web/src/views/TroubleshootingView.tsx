@@ -15,6 +15,22 @@ import { EmptyState, SectionCard, StatusPill } from '../components/ui/Primitives
 type ConsoleTab = 'health' | 'steps' | 'console' | 'audit';
 const VALID_CONSOLE_TABS: ConsoleTab[] = ['health', 'steps', 'console', 'audit'];
 
+const HEALTH_STATUS_TOOLTIPS: Record<string, string> = {
+  ok: 'Layanan aktif, dapat dijangkau jaringan, dan autentikasi berhasil.',
+  healthy: 'Seluruh layanan inti dan integrasi aktif berjalan normal.',
+  degraded:
+    'Layanan merespons jaringan, tetapi mengalami kendala parsial (mis. API key ditolak, sertifikat TLS tidak valid, atau OAuth belum terhubung).',
+  unconfigured: 'URL atau kredensial layanan belum diisi di menu Pengaturan (opsional jika fitur tidak digunakan).',
+  unreachable: 'Layanan tidak dapat dijangkau — container mati, host/port tertutup firewall, atau koneksi timeout.',
+  sandbox: 'Mode Sandbox aktif — operasi tulis/kirim ke layanan ini disimulasikan tanpa menyentuh sistem produksi.',
+  critical: 'Satu atau lebih layanan inti (mis. PostgreSQL / layanan wajib) tidak dapat dijangkau atau gagal.',
+};
+
+function getHealthStatusTooltip(status?: string): string {
+  const key = (status || '').toLowerCase();
+  return HEALTH_STATUS_TOOLTIPS[key] || `Status konektivitas layanan: ${status || 'unknown'}.`;
+}
+
 export function TroubleshootingView({
   isAdmin,
   activeTab,
@@ -141,6 +157,13 @@ export function TroubleshootingView({
           }
           action={
             <div className="flex flex-wrap items-center gap-2">
+              {healthQ.data?.overall && (
+                <StatusPill
+                  status={healthQ.data.overall}
+                  label={`OVERALL: ${healthQ.data.overall.toUpperCase()}`}
+                  tooltip={getHealthStatusTooltip(healthQ.data.overall)}
+                />
+              )}
               {isAdmin && (
                 <div className="inline-flex items-center gap-1.5 text-xs">
                   <span className="text-[var(--muted)]">Retensi (hari):</span>
@@ -219,7 +242,7 @@ export function TroubleshootingView({
                       <Activity className="w-3.5 h-3.5 text-[var(--ws-accent-text)]" />
                       {svc.label}
                     </span>
-                    <StatusPill status={svc.status} />
+                    <StatusPill status={svc.status} tooltip={getHealthStatusTooltip(svc.status)} />
                   </div>
                   <div className="flex items-center justify-between text-xs font-mono-tabular text-[var(--muted)]">
                     <span className="truncate">{svc.target || svc.category}</span>

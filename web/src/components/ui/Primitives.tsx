@@ -28,24 +28,42 @@ export function SeverityBadge({ severity }: { severity?: string }) {
   );
 }
 
-export function StatusPill({ status, label }: { status?: string; label?: string }) {
+export function StatusPill({ status, label, tooltip }: { status?: string; label?: string; tooltip?: string }) {
   const s = (status || '').toLowerCase();
   let cls = 'bg-[var(--control)] text-[var(--text-2)] border-[var(--line)]';
-  if (['ok', 'completed', 'approved', 'sent', 'true positive'].includes(s)) {
+  if (['ok', 'completed', 'approved', 'sent', 'true positive', 'healthy'].includes(s)) {
     cls = 'bg-[var(--green-bg)] text-[var(--green)] border-[var(--green-line)]';
   } else if (
     ['pending', 'waiting_approval', 'queued', 'running', 'delivering', 'sandbox_simulated', 'sandbox', 'revising', 'degraded'].includes(s)
   ) {
     cls = 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)]';
-  } else if (['failed', 'rejected', 'denied', 'unreachable', 'expired', 'delivery_partial_failed', 'error', 'deleted'].includes(s)) {
+  } else if (['failed', 'rejected', 'denied', 'unreachable', 'expired', 'delivery_partial_failed', 'error', 'deleted', 'critical'].includes(s)) {
     cls = 'bg-[var(--rose-bg)] text-[var(--rose)] border-[var(--rose-line)]';
   } else if (['skipped', 'expired_preserved', 'unconfigured', 'false positive', 'cancelled'].includes(s)) {
     cls = 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]';
   }
   const displayLabel = label ?? (s === 'cancelled' ? 'Dibatalkan' : status || '-');
-  return (
-    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono-tabular border ${cls}`}>
+  const pill = (
+    <span
+      tabIndex={tooltip ? 0 : undefined}
+      title={tooltip}
+      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono-tabular border ${cls} ${
+        tooltip ? 'cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ws-accent)]' : ''
+      }`}
+    >
       {displayLabel}
+    </span>
+  );
+  if (!tooltip) return pill;
+  return (
+    <span className="relative inline-flex group">
+      {pill}
+      <span
+        role="tooltip"
+        className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-1.5 z-40 w-64 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-solid)] px-2.5 py-2 text-[11px] font-sans font-normal leading-snug text-[var(--text)] shadow-xl text-left"
+      >
+        {tooltip}
+      </span>
     </span>
   );
 }

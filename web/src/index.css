@@ -183,39 +183,40 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
-dialog.mecoptera-dialog {
-  padding: 0;
-  color: var(--text);
-}
-
 dialog.mecoptera-dialog:not([open]) {
   display: none !important;
 }
 
-dialog.mecoptera-dialog--center[open] {
-  display: flex;
-  flex-direction: column;
-  margin: auto;
-  max-width: calc(100vw - 2rem);
-  max-height: calc(100dvh - 2rem);
-}
+@layer components {
+  dialog.mecoptera-dialog {
+    padding: 0;
+    color: var(--text);
+  }
 
-dialog.mecoptera-dialog--top[open] {
-  display: flex;
-  flex-direction: column;
-  margin: 5rem auto auto;
-  max-width: calc(100vw - 2rem);
-  max-height: calc(100dvh - 6rem);
-}
+  dialog.mecoptera-dialog--center[open] {
+    display: flex;
+    flex-direction: column;
+    margin: auto;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+  }
 
-dialog.mecoptera-dialog--drawer[open] {
-  display: flex;
-  flex-direction: column;
-  margin: 0 0 0 auto;
-  height: 100dvh;
-  max-height: 100dvh;
-  max-width: 100vw;
-  border-radius: 0;
+  dialog.mecoptera-dialog--top[open] {
+    display: flex;
+    flex-direction: column;
+    margin: 5rem auto auto;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 6rem);
+  }
+
+  dialog.mecoptera-dialog--drawer[open] {
+    display: flex;
+    flex-direction: column;
+    margin: 0 0 0 auto;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
 }
 
 /* Accessible keyboard focus rings & Forced Colors support */

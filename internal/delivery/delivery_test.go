@@ -651,3 +651,37 @@ func TestBuildMIMEMessageSanitizesHeadersAgainstCRLF(t *testing.T) {
 		}
 	}
 }
+
+func TestGotenbergClientCachesIdenticalBundleAcrossClients(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write([]byte("%PDF-1.4\n%mock-pdf-body\n"))
+	}))
+	defer srv.Close()
+
+	bundle := PDFRenderBundle{
+		IndexHTML:  "<html><body><h1>Report Cache Test</h1></body></html>",
+		HeaderHTML: "<html><body>Header</body></html>",
+		FooterHTML: "<html><body>Footer</body></html>",
+	}
+
+	c1 := NewGotenbergClient(srv.URL)
+	if c1.httpClient.Timeout != 120*time.Second {
+		t.Fatalf("expected 120s timeout on Gotenberg client, got %v", c1.httpClient.Timeout)
+	}
+	pdf1, _, err := c1.ConvertHTMLBundle(context.Background(), bundle, false)
+	if err != nil || !bytes.HasPrefix(pdf1, []byte("%PDF-")) {
+		t.Fatalf("first ConvertHTMLBundle failed: err=%v len=%d", err, len(pdf1))
+	}
+
+	c2 := NewGotenbergClient(srv.URL)
+	pdf2, _, err := c2.ConvertHTMLBundle(context.Background(), bundle, false)
+	if err != nil || !bytes.Equal(pdf1, pdf2) {
+		t.Fatalf("second ConvertHTMLBundle mismatch: err=%v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected Gotenberg HTTP endpoint hit once due to cache, got %d", hits.Load())
+	}
+}
