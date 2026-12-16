@@ -569,14 +569,16 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
     strong { color: inherit !important; }
 
     table {
-        border-collapse: collapse;
+        border-collapse: separate;
+        border-spacing: 0;
         width: 100%;
         margin: 14px 0 20px;
         font-size: 9pt;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+        border-top: 1px solid #dde3ea;
+        border-left: 1px solid #dde3ea;
         page-break-inside: auto;
     }
-    thead { display: table-header-group; }
+    thead { display: table-row-group; }
     tr {
         page-break-inside: avoid;
         break-inside: avoid;
@@ -586,7 +588,8 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
         overflow-wrap: break-word;
     }
     th, td {
-        border: 1px solid #dde3ea;
+        border-right: 1px solid #dde3ea;
+        border-bottom: 1px solid #dde3ea;
         padding: 8px 12px;
         text-align: left;
         vertical-align: top;
@@ -600,7 +603,10 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
     }
     tr:nth-child(even) { background-color: #f8fafc !important; }
 
-    table.meta-table { box-shadow: none; }
+    table.meta-table {
+        border-top: 1px solid #0f172a;
+        border-left: 1px solid #dde3ea;
+    }
     table.meta-table tr { background-color: #ffffff !important; }
     table.meta-table td:nth-child(odd) {
         background-color: #0f172a !important;
@@ -667,11 +673,14 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
         color: #7a1f2d !important;
     }
     td code {
+        background: none !important;
+        padding: 0;
+        border-radius: 0;
         overflow-wrap: anywhere;
         word-break: break-all;
         display: inline;
         font-size: 8pt;
-        padding: 1px 4px;
+        color: #7a1f2d !important;
     }
     pre {
         background-color: #f8fafc !important;

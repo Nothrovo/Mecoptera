@@ -685,3 +685,19 @@ func TestGotenbergClientCachesIdenticalBundleAcrossClients(t *testing.T) {
 		t.Fatalf("expected Gotenberg HTTP endpoint hit once due to cache, got %d", hits.Load())
 	}
 }
+
+func TestBuildACADReportBundleUsesFastPaginationCSS(t *testing.T) {
+	bundle := BuildACADReportBundle("**2. DETAIL ALERT**\n\n| Field | Detail |\n| --- | --- |\n| IP Sumber | `185.220.101.99` |\n", "asoc", "", "Fast CSS Test")
+	if !strings.Contains(bundle.IndexHTML, "border-collapse: separate;") {
+		t.Fatalf("expected border-collapse: separate in acadCSS to prevent Chromium TableNG hang")
+	}
+	if strings.Contains(bundle.IndexHTML, "border-collapse: collapse;") {
+		t.Fatalf("did not expect border-collapse: collapse in IndexHTML acadCSS")
+	}
+	if strings.Contains(bundle.IndexHTML, "display: table-header-group;") {
+		t.Fatalf("did not expect display: table-header-group in IndexHTML acadCSS")
+	}
+	if !strings.Contains(bundle.IndexHTML, "td code {\n        background: none !important;") {
+		t.Fatalf("expected lightweight td code rule in IndexHTML acadCSS")
+	}
+}
