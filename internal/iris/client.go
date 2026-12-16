@@ -905,6 +905,41 @@ func (c *Client) CloseCase(ctx context.Context, caseID string, statusID int) err
 	})
 }
 
+// ReopenCase reopens a previously closed DFIR-IRIS case via v2 or v3 REST API.
+func (c *Client) ReopenCase(ctx context.Context, caseID string) error {
+	cid := NormalizeCaseID(caseID)
+	if c.isDry(ctx) {
+		return nil
+	}
+	if cid == "" {
+		return fmt.Errorf("iris case_id tidak valid: %q", caseID)
+	}
+	return c.runWithAutoVersion(ctx, func() error {
+		if err := c.doJSON(ctx, http.MethodPost, "/manage/cases/reopen/"+cid, map[string]any{}, nil); err != nil {
+			if shouldRetryAsV3(err) {
+				return err
+			}
+			if strings.Contains(err.Error(), "HTTP 404") || strings.Contains(err.Error(), "HTTP 405") {
+				return c.doJSON(ctx, http.MethodPost, "/manage/cases/update/"+cid, map[string]any{
+					"state_id": 3,
+				}, nil)
+			}
+			return err
+		}
+		return nil
+	}, func() error {
+		if err := c.doJSON(ctx, http.MethodPost, "/api/v2/cases/"+cid+"/reopen", map[string]any{}, nil); err != nil {
+			if strings.Contains(err.Error(), "HTTP 404") || strings.Contains(err.Error(), "HTTP 405") {
+				return c.doJSON(ctx, http.MethodPut, "/api/v2/cases/"+cid, map[string]any{
+					"state_id": 3,
+				}, nil)
+			}
+			return err
+		}
+		return nil
+	})
+}
+
 // DeleteCase removes an expired DFIR-IRIS case.
 func (c *Client) DeleteCase(ctx context.Context, caseID string) error {
 	cid := NormalizeCaseID(caseID)

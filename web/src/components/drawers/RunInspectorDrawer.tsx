@@ -139,6 +139,7 @@ export function RunInspectorDrawer({
         onToast('success', msg);
         void qc.invalidateQueries({ queryKey: ['queue'] });
         void qc.invalidateQueries({ queryKey: ['approvals'] });
+        void qc.invalidateQueries({ queryKey: ['history'] });
         return;
       }
       if (newTargetStep.status === 'failed') {
@@ -166,6 +167,7 @@ export function RunInspectorDrawer({
       onToast('success', msg);
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['history'] });
       return;
     }
 

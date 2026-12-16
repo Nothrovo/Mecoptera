@@ -197,6 +197,32 @@ func handleApprovalCancel(deps Dependencies) http.HandlerFunc {
 	}
 }
 
+func handleApprovalReopen(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) || deps.Approvals == nil {
+			return
+		}
+		user := auth.UserFromContext(r.Context())
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		_ = decodeJSON(w, r, &body, defaultMaxBodyBytes)
+		updated, meta, err := deps.Approvals.ReopenCase(r.Context(), chi.URLParam(r, "id"), body.Reason, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		resp := map[string]any{
+			"ok":       true,
+			"approval": updated,
+		}
+		for k, v := range meta {
+			resp[k] = v
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
 func handleApprovalPurge(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireDB(deps, w) || deps.Approvals == nil {

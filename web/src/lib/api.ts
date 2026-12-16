@@ -1010,6 +1010,19 @@ export const cancelApproval = (id: string, confirmPhrase: string) =>
     `/api/approvals/${encodeURIComponent(id)}/cancel`,
     { method: 'POST', body: JSON.stringify({ confirmPhrase }) },
   );
+export const reopenApproval = (id: string, reason = '') =>
+  request<{
+    ok: boolean;
+    approval: ApprovalItem;
+    irisReopened?: boolean;
+    irisWarning?: string;
+    deliveryReset?: boolean;
+    previousStatus?: string;
+    alreadyPending?: boolean;
+  }>(`/api/approvals/${encodeURIComponent(id)}/reopen`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
 export const purgeApprovals = (payload: { workspace?: string; status?: string; confirmPhrase: string }) =>
   request<{
     ok: boolean;

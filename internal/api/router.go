@@ -135,6 +135,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Post("/api/approvals/{id}/classification", handleApprovalClassificationSync(deps))
 		pr.Post("/api/approvals/{id}/decide", handleApprovalDecide(deps))
 		pr.Post("/api/approvals/{id}/cancel", handleApprovalCancel(deps))
+		pr.Post("/api/approvals/{id}/reopen", handleApprovalReopen(deps))
 		pr.Post("/api/approvals/check-deadlines", handleApprovalCheckDeadlines(deps))
 
 		pr.Get("/api/reports/{source}/{id}/pdf", handleReportPDF(deps))

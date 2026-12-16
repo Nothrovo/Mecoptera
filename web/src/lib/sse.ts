@@ -11,7 +11,7 @@ export interface SSEConsoleLogEvent {
 }
 
 export interface SSEApprovalNotification {
-  eventType: 'approval.created' | 'approval.decided';
+  eventType: 'approval.created' | 'approval.decided' | 'approval.reopened';
   approvalId?: string;
   runId?: string;
   irisCaseId?: string;
@@ -22,6 +22,7 @@ export interface SSEApprovalNotification {
   decision?: string;
   reason?: string;
   decidedBy?: string;
+  reopenedBy?: string;
 }
 
 export interface SSERevisionProgress {
@@ -140,6 +141,22 @@ export function useDipteraSSE(
       }
     });
     es.addEventListener('approval.revised', refreshApprovals);
+    es.addEventListener('approval.reopened', (ev: MessageEvent<string>) => {
+      refreshApprovals();
+      const payload = parseEventPayload<Record<string, unknown>>(ev);
+      if (payload) {
+        approvalEventRef.current?.({
+          eventType: 'approval.reopened',
+          approvalId: String(payload.approvalId || ''),
+          runId: String(payload.runId || ''),
+          irisCaseId: String(payload.irisCaseId || ''),
+          caseName: String(payload.caseName || ''),
+          tenant: String(payload.tenant || ''),
+          workspace: String(payload.workspace || ''),
+          reopenedBy: String(payload.reopenedBy || ''),
+        });
+      }
+    });
     es.addEventListener('approval.revision_progress', (ev: MessageEvent<string>) => {
       const payload = parseEventPayload<SSERevisionProgress>(ev);
       if (payload?.approvalId) {

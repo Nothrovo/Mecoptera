@@ -11,6 +11,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileText,
   Filter,
   Maximize2,
@@ -39,6 +40,7 @@ import {
   listPresets,
   listUserDirectory,
   purgeApprovals,
+  reopenApproval,
   reportDocxUrl,
   reportPdfUrl,
   retryDeliveryChannel,
@@ -52,7 +54,15 @@ import type { SSERevisionProgress } from '../lib/sse';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
-import { EmptyState, PaginationBar, SafeMarkdown, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
+import {
+  EmptyState,
+  NativeDialog,
+  PaginationBar,
+  SafeMarkdown,
+  SectionCard,
+  SeverityBadge,
+  StatusPill,
+} from '../components/ui/Primitives';
 
 const REVISION_SECTIONS: ReadonlyArray<{ id: string; shortLabel: string }> = [
   { id: 'header', shortLabel: 'Header' },
@@ -77,6 +87,7 @@ export function ApprovalView({
   currentUserId,
   initialApprovalId,
   onSelectApprovalId,
+  onInspectRun,
   onInspectIP,
   onRepeatCase,
   onToast,
@@ -87,6 +98,7 @@ export function ApprovalView({
   currentUserId?: string;
   initialApprovalId?: string;
   onSelectApprovalId?: (id: string | null) => void;
+  onInspectRun?: (runId: string) => void;
   onInspectIP: (ip: string) => void;
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
@@ -127,6 +139,8 @@ export function ApprovalView({
 
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [cancelTargetId, setCancelTargetId] = useState<string | null>(null);
+  const [reopenModalOpen, setReopenModalOpen] = useState(false);
+  const [reopenReason, setReopenReason] = useState('');
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showAllIPs, setShowAllIPs] = useState(false);
@@ -507,6 +521,40 @@ export function ApprovalView({
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal membatalkan case'),
   });
 
+  const reopenMut = useMutation({
+    mutationFn: ({ id, note }: { id: string; note: string }) => reopenApproval(id, note),
+    onSuccess: (r) => {
+      setReopenModalOpen(false);
+      setReopenReason('');
+      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['history'] });
+      void qc.invalidateQueries({ queryKey: ['queue'] });
+      void qc.invalidateQueries({ queryKey: ['rejections'] });
+      void qc.invalidateQueries({ queryKey: ['run-detail'] });
+      if (statusFilter !== 'all') {
+        setStatusFilter('pending');
+      }
+      if (r.approval?.id) {
+        setSelectedId(r.approval.id);
+        onSelectApprovalId?.(r.approval.id);
+      }
+      if (r.irisWarning) {
+        onToast(
+          'info',
+          `Case dibuka ulang ke Pending, namun reopen DFIR-IRIS gagal: ${r.irisWarning}`,
+        );
+      } else {
+        onToast(
+          'success',
+          r.alreadyPending
+            ? 'Case sudah berstatus Pending dan siap diedit.'
+            : `Case dibuka ulang ke Pending${r.irisReopened ? ' (DFIR-IRIS dibuka ulang)' : ''} — silakan edit, revisi AI, atau retry node.`,
+        );
+      }
+    },
+    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal membuka ulang case'),
+  });
+
   const purgeMut = useMutation({
     mutationFn: (phrase: string) => purgeApprovals({ workspace, status: statusFilter, confirmPhrase: phrase }),
     onSuccess: (r) => {
@@ -651,6 +699,30 @@ export function ApprovalView({
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                         {editing ? 'Batal Edit' : 'Edit Inline'}
+                      </button>
+                    )}
+
+                    {detail.jobId && onInspectRun && (
+                      <button
+                        type="button"
+                        onClick={() => onInspectRun(detail.jobId!)}
+                        title="Buka Flowchart Inspector untuk melihat log step atau Retry dari Node mana saja"
+                        className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Inspeksi / Retry Node
+                      </button>
+                    )}
+
+                    {detail.status !== 'pending' && detail.status !== 'revising' && (
+                      <button
+                        type="button"
+                        onClick={() => setReopenModalOpen(true)}
+                        title="Buka ulang case agar dapat diedit, direvisi AI, retry node, lalu di-approve & kirim ulang"
+                        className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90 text-xs font-semibold"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Buka Ulang Case
                       </button>
                     )}
 
@@ -1596,6 +1668,80 @@ export function ApprovalView({
         ]}
         onConfirm={(phrase) => purgeMut.mutate(phrase)}
       />
+
+      {/* Reopen Case Confirmation Modal */}
+      <NativeDialog
+        open={reopenModalOpen && Boolean(detail)}
+        onClose={() => {
+          if (!reopenMut.isPending) setReopenModalOpen(false);
+        }}
+        preventClose={reopenMut.isPending}
+        closedBy={reopenMut.isPending ? 'none' : 'closerequest'}
+        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--amber-line)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <RotateCcw className="w-5 h-5 text-[var(--amber)] shrink-0 mt-0.5" />
+            <div>
+              <h1 className="text-base font-bold text-[var(--amber)] font-display">Buka Ulang Case Approval</h1>
+              <p className="text-xs text-[var(--text-2)] mt-0.5">
+                {detail ? `${detail.caseName} (IRIS ${formatIrisID(detail.irisCaseId)})` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={reopenMut.isPending}
+            onClick={() => setReopenModalOpen(false)}
+            aria-label="Tutup dialog"
+            className="p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-3 text-xs text-[var(--text-2)]">
+          <ul className="space-y-1.5 list-disc pl-5">
+            <li>
+              Status approval kembali ke <strong className="text-[var(--text)]">Pending</strong> (dapat dilakukan Edit Inline, Revisi AI, dan Inspeksi / Retry Node).
+            </li>
+            <li>Case DFIR-IRIS akan dicoba dibuka ulang apabila sebelumnya berstatus Closed.</li>
+            <li>Status delivery akan di-reset agar laporan hasil perubahan dapat dikirim ulang saat di-Approve kembali.</li>
+          </ul>
+          <div className="space-y-1.5 pt-1">
+            <label className="block text-xs font-medium text-[var(--text)]">Catatan pembukaan ulang (opsional)</label>
+            <input
+              type="text"
+              value={reopenReason}
+              onChange={(e) => setReopenReason(e.target.value)}
+              placeholder="Mis. Perlu perbaikan tabel kronologi / retry parse_alert sebelum kirim ulang..."
+              className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+            />
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={reopenMut.isPending}
+            onClick={() => setReopenModalOpen(false)}
+            className="h-[36px] px-3.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={reopenMut.isPending || !detail}
+            onClick={() => {
+              if (detail) reopenMut.mutate({ id: detail.id, note: reopenReason });
+            }}
+            className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold disabled:opacity-50"
+          >
+            {reopenMut.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+            {reopenMut.isPending ? 'Membuka Ulang...' : 'Konfirmasi Buka Ulang'}
+          </button>
+        </div>
+      </NativeDialog>
     </div>
   );
 }

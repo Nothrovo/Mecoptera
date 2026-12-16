@@ -786,7 +786,19 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		_, _ = w.pool.Exec(ctx, `
 			INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, data)
 			VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
-			ON CONFLICT (id) DO NOTHING`,
+			ON CONFLICT (id) DO UPDATE SET
+				status = 'pending',
+				iris_case_id = COALESCE(NULLIF(EXCLUDED.iris_case_id,''), approvals.iris_case_id),
+				case_name = EXCLUDED.case_name,
+				severity = EXCLUDED.severity,
+				deadline_at = EXCLUDED.deadline_at,
+				decision = NULL,
+				reason = NULL,
+				decided_by_user_id = NULL,
+				decided_by = NULL,
+				decided_at = NULL,
+				data = EXCLUDED.data,
+				updated_at = NOW()`,
 			approvalID, run.Workspace, run.ID, irisCaseID, caseCtx.CaseName,
 			run.Tenant, caseCtx.Severity, nonEmptyStr(run.CreatedByID, "usr_admin"),
 			nonEmptyStr(run.CreatedByName, "Analis"), deadlineAt, string(apData),
@@ -1552,7 +1564,19 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 			_, _ = w.pool.Exec(ctx, `
 				INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, data)
 				VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
-				ON CONFLICT (id) DO NOTHING`,
+				ON CONFLICT (id) DO UPDATE SET
+					status = 'pending',
+					iris_case_id = COALESCE(NULLIF(EXCLUDED.iris_case_id,''), approvals.iris_case_id),
+					case_name = EXCLUDED.case_name,
+					severity = EXCLUDED.severity,
+					deadline_at = EXCLUDED.deadline_at,
+					decision = NULL,
+					reason = NULL,
+					decided_by_user_id = NULL,
+					decided_by = NULL,
+					decided_at = NULL,
+					data = EXCLUDED.data,
+					updated_at = NOW()`,
 				approvalID, ws, runID, irisID, caseName, tenant, sev,
 				nonEmptyStr(createdByID, "usr_admin"), nonEmptyStr(createdByName, "Analis"), dl, string(apData),
 			)
@@ -1673,6 +1697,9 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		    updated_at = NOW()
 		WHERE id = $3`, nonEmptyStr(nextGPU, "a30"), string(snapBytes), runID); err != nil {
 		return RetryStepResult{}, err
+	}
+	if status == "completed" || status == "delivery_partial_failed" {
+		_, _ = w.pool.Exec(ctx, `UPDATE delivery_channel_states SET status = 'pending', last_error = NULL, updated_at = NOW() WHERE run_id = $1`, runID)
 	}
 	w.recordStep(ctx, runID, "retry_scheduled", "ok", 0, nonEmptyStr(nextGPU, "a30"), "", 0, map[string]any{
 		"targetStep":          effectiveResumeStep,

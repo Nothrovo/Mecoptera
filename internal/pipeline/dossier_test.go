@@ -354,3 +354,49 @@ func TestFactualListsUnlimitedAndWebIOAFullRows(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHEphemeralClientPortDoesNotPolluteDstPort(t *testing.T) {
+	payload := `[
+		{"_id":"ssh5710","@timestamp":"2026-12-16T03:56:53Z","agent":{"name":"WEB_PRASMUL","ip":"172.31.133.108"},"rule":{"id":"5710","level":5,"description":"sshd: Attempt to login using a non-existent user","groups":["syslog","sshd","invalid_login"]},"data":{"srcip":"159.65.125.39"},"full_log":"Dec 16 10:56:53 web sshd[1234]: Failed password for invalid user ubuntu from 159.65.125.39 port 34064 ssh2"},
+		{"_id":"ssh5503","@timestamp":"2026-12-16T03:57:00Z","agent":{"name":"WEB_PRASMUL","ip":"172.31.133.108"},"rule":{"id":"5503","level":5,"description":"PAM: User login failed.","groups":["pam","syslog","authentication_failed"]},"data":{"srcip":"172.188.89.41"},"full_log":"Dec 16 10:57:00 web sshd[1235]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=172.188.89.41 user=root"}
+	]`
+	batch, err := ParseRawAlerts(payload)
+	if err != nil {
+		t.Fatalf("ParseRawAlerts failed: %v", err)
+	}
+	if len(batch.Alerts) != 2 {
+		t.Fatalf("expected 2 alerts, got %d", len(batch.Alerts))
+	}
+	var a5710 *ParsedAlert
+	for i := range batch.Alerts {
+		if batch.Alerts[i].RuleID == "5710" {
+			a5710 = &batch.Alerts[i]
+			break
+		}
+	}
+	if a5710 == nil {
+		t.Fatalf("missing Rule 5710 alert")
+	}
+	if a5710.SrcPort != "34064" || a5710.DstPort != "" {
+		t.Fatalf("expected SrcPort=34064 and DstPort=\"\", got SrcPort=%q DstPort=%q", a5710.SrcPort, a5710.DstPort)
+	}
+	if len(batch.DstPorts) != 0 {
+		t.Fatalf("expected empty batch.DstPorts without ephemeral client ports, got %v", batch.DstPorts)
+	}
+
+	ctx := ClassifyBatch("prasetiyamulya", batch, 0)
+	origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
+
+	chrono := BuildChronologyRows(ctx, batch)
+	if !strings.Contains(chrono, "172.31.133.108:22 (sshd)") || strings.Contains(chrono, "34064") {
+		t.Fatalf("expected clean 172.31.133.108:22 (sshd) in chronology without 34064, got:\n%s", chrono)
+	}
+	detail := BuildDetailAlertRows(ctx, batch, origin)
+	if !strings.Contains(detail, "sshd (TCP Port 22)") || strings.Contains(detail, "34064") {
+		t.Fatalf("expected clean sshd (TCP Port 22) in detail without 34064, got:\n%s", detail)
+	}
+	ioa := BuildIOARows(ctx, batch, "True Positive")
+	if !strings.Contains(ioa, "| Layanan Target | TCP 22 (OpenSSH Daemon / sshd) |") || strings.Contains(ioa, "34064") {
+		t.Fatalf("expected clean Layanan Target TCP 22 in IoA without 34064, got:\n%s", ioa)
+	}
+}

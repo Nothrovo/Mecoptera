@@ -513,7 +513,7 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
 	}
 
 	const acadCSS = `
-    @page { size: A4; margin: 33mm 15mm 25mm 15mm; }
+    @page { size: A4; margin: 33mm 14mm 25mm 14mm; }
     * {
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
@@ -633,6 +633,26 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
         page-break-inside: auto;
         break-inside: auto;
     }
+    table.detail-table,
+    table.ioa-table,
+    table.ioc-table,
+    table.chronology-table {
+        font-size: 7.8pt;
+        line-height: 1.38;
+    }
+    table.detail-table th,
+    table.ioa-table th,
+    table.ioc-table th,
+    table.chronology-table th {
+        padding: 6px 7px;
+        font-size: 7.8pt;
+    }
+    table.detail-table td,
+    table.ioa-table td,
+    table.ioc-table td,
+    table.chronology-table td {
+        padding: 5px 7px;
+    }
     table.detail-table th:first-child,
     table.detail-table td:first-child {
         width: 24%;
@@ -641,22 +661,19 @@ func BuildACADReportBundle(md, workspace, customCSS, title string) PDFRenderBund
     table.conclusion-table td:first-child {
         width: 28%;
     }
-    table.ioa-table { font-size: 8.2pt; }
     table.ioa-table th:nth-child(1), table.ioa-table td:nth-child(1) { width: 17%; }
     table.ioa-table th:nth-child(2), table.ioa-table td:nth-child(2) { width: 57%; }
     table.ioa-table th:nth-child(3), table.ioa-table td:nth-child(3) { width: 26%; }
-    table.ioc-table { font-size: 8.2pt; }
     table.ioc-table th:nth-child(1), table.ioc-table td:nth-child(1) { width: 10%; }
     table.ioc-table th:nth-child(2), table.ioc-table td:nth-child(2) { width: 18%; }
     table.ioc-table th:nth-child(3), table.ioc-table td:nth-child(3) { width: 21%; }
     table.ioc-table th:nth-child(4), table.ioc-table td:nth-child(4) { width: 17%; }
     table.ioc-table th:nth-child(5), table.ioc-table td:nth-child(5) { width: 34%; }
-    table.chronology-table { font-size: 8.2pt; }
-    table.chronology-table th:nth-child(1), table.chronology-table td:nth-child(1) { width: 17%; }
-    table.chronology-table th:nth-child(2), table.chronology-table td:nth-child(2) { width: 14%; }
-    table.chronology-table th:nth-child(3), table.chronology-table td:nth-child(3) { width: 13%; }
-    table.chronology-table th:nth-child(4), table.chronology-table td:nth-child(4) { width: 9%; }
-    table.chronology-table th:nth-child(5), table.chronology-table td:nth-child(5) { width: 47%; }
+    table.chronology-table th:nth-child(1), table.chronology-table td:nth-child(1) { width: 18%; }
+    table.chronology-table th:nth-child(2), table.chronology-table td:nth-child(2) { width: 16%; }
+    table.chronology-table th:nth-child(3), table.chronology-table td:nth-child(3) { width: 19%; }
+    table.chronology-table th:nth-child(4), table.chronology-table td:nth-child(4) { width: 11%; }
+    table.chronology-table th:nth-child(5), table.chronology-table td:nth-child(5) { width: 36%; }
     table.rec-table th:first-child,
     table.rec-table td:first-child {
         width: 48px;

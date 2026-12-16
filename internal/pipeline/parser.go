@@ -500,13 +500,13 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 	if srcPort == "" && haproxy != nil {
 		srcPort = haproxy.SrcPort
 	}
-	dstIP := firstNonEmpty(strVal(dataMap, "dstip"), strVal(dataMap, "dst_ip"), strVal(destMap, "ip"), strVal(agentMap, "ip"))
-	dstPort := firstNonEmpty(strVal(dataMap, "dstport"), strVal(dataMap, "dst_port"), strVal(destMap, "port"))
-	if dstPort == "" {
+	if srcPort == "" {
 		if pm := sshPortRe.FindStringSubmatch(currentLogEvidence); len(pm) == 2 {
-			dstPort = pm[1]
+			srcPort = pm[1]
 		}
 	}
+	dstIP := firstNonEmpty(strVal(dataMap, "dstip"), strVal(dataMap, "dst_ip"), strVal(destMap, "ip"), strVal(agentMap, "ip"))
+	dstPort := firstNonEmpty(strVal(dataMap, "dstport"), strVal(dataMap, "dst_port"), strVal(destMap, "port"), strVal(m, "dstport"), strVal(m, "dst_port"))
 	srcUser := firstNonEmpty(strVal(dataMap, "srcuser"), strVal(dataMap, "dstuser"), strVal(dataMap, "user"), strVal(m, "srcuser"))
 	if srcUser == "" {
 		if um := sshUserRe.FindStringSubmatch(currentLogEvidence); len(um) == 2 {

@@ -9,9 +9,11 @@ import {
   FileJson,
   FileText,
   MoreHorizontal,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -20,6 +22,7 @@ import {
   getStudioOverview,
   listHistory,
   listUserDirectory,
+  reopenApproval,
   reportDocxUrl,
   reportPdfUrl,
   type HistoryEntry,
@@ -29,7 +32,16 @@ import { resolveCaseAttackerIPs } from '../lib/markdown';
 import { buildIrisCaseUrl, formatIrisID } from '../lib/numbering';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
-import { EmptyState, PaginationBar, SafeMarkdown, SectionCard, SeverityBadge, SlideDrawer, StatusPill } from '../components/ui/Primitives';
+import {
+  EmptyState,
+  NativeDialog,
+  PaginationBar,
+  SafeMarkdown,
+  SectionCard,
+  SeverityBadge,
+  SlideDrawer,
+  StatusPill,
+} from '../components/ui/Primitives';
 
 export function HistoryView({
   workspace,
@@ -37,6 +49,7 @@ export function HistoryView({
   irisApiVersion,
   onInspectRun,
   onInspectIP,
+  onOpenApproval,
   onRepeatCase,
   onToast,
 }: {
@@ -45,6 +58,7 @@ export function HistoryView({
   irisApiVersion?: 'v2' | 'v3';
   onInspectRun: (runId: string) => void;
   onInspectIP: (ip: string) => void;
+  onOpenApproval?: (approvalId: string) => void;
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
@@ -61,6 +75,8 @@ export function HistoryView({
   const [copyingLogId, setCopyingLogId] = useState<string | null>(null);
   const [drawerMoreOpen, setDrawerMoreOpen] = useState(false);
   const [showAllDrawerIPs, setShowAllDrawerIPs] = useState(false);
+  const [reopenTarget, setReopenTarget] = useState<HistoryEntry | null>(null);
+  const [reopenReason, setReopenReason] = useState('');
   const drawerMoreRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -128,6 +144,32 @@ export function HistoryView({
       onToast('success', 'Entri riwayat dihapus & dicatat di Audit Trail');
     },
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menghapus riwayat'),
+  });
+
+  const reopenMut = useMutation({
+    mutationFn: ({ targetId, note }: { targetId: string; note: string }) => reopenApproval(targetId, note),
+    onSuccess: (r) => {
+      setReopenTarget(null);
+      setReopenReason('');
+      setDrawerEntry(null);
+      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['history'] });
+      void qc.invalidateQueries({ queryKey: ['queue'] });
+      void qc.invalidateQueries({ queryKey: ['rejections'] });
+      void qc.invalidateQueries({ queryKey: ['run-detail'] });
+      if (r.irisWarning) {
+        onToast('info', `Case dibuka ulang ke Pending, namun reopen DFIR-IRIS gagal: ${r.irisWarning}`);
+      } else {
+        onToast(
+          'success',
+          `Case dibuka ulang ke Approval Pending${r.irisReopened ? ' (DFIR-IRIS dibuka ulang)' : ''} — siap diedit / retry node.`,
+        );
+      }
+      if (r.approval?.id && onOpenApproval) {
+        onOpenApproval(r.approval.id);
+      }
+    },
+    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal membuka ulang case'),
   });
 
   const handleCopyRawLog = async (entryId: string) => {
@@ -482,6 +524,20 @@ export function HistoryView({
                     Inspeksi Step
                   </button>
 
+                  {drawerEntry.id.startsWith('run_') &&
+                    drawerEntry.status !== 'waiting_approval' &&
+                    drawerEntry.approvalStatus !== 'pending' && (
+                      <button
+                        type="button"
+                        onClick={() => setReopenTarget(drawerEntry)}
+                        title="Buka ulang case agar dapat diedit, direvisi AI, retry node, lalu di-approve & kirim ulang"
+                        className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90 text-xs font-semibold"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Buka Ulang Case
+                      </button>
+                    )}
+
                   {onRepeatCase && (
                     <button
                       type="button"
@@ -609,6 +665,81 @@ export function HistoryView({
           docxUrl={reportDocxUrl('history', drawerEntry.id)}
         />
       )}
+
+      {/* Reopen Case Confirmation Modal */}
+      <NativeDialog
+        open={Boolean(reopenTarget)}
+        onClose={() => {
+          if (!reopenMut.isPending) setReopenTarget(null);
+        }}
+        preventClose={reopenMut.isPending}
+        closedBy={reopenMut.isPending ? 'none' : 'closerequest'}
+        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--amber-line)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <RotateCcw className="w-5 h-5 text-[var(--amber)] shrink-0 mt-0.5" />
+            <div>
+              <h1 className="text-base font-bold text-[var(--amber)] font-display">Buka Ulang Case dari Riwayat</h1>
+              <p className="text-xs text-[var(--text-2)] mt-0.5">
+                {reopenTarget ? `${reopenTarget.caseName || reopenTarget.ticketNumber} (IRIS ${formatIrisID(reopenTarget.irisCaseId)})` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={reopenMut.isPending}
+            onClick={() => setReopenTarget(null)}
+            aria-label="Tutup dialog"
+            className="p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-3 text-xs text-[var(--text-2)]">
+          <ul className="space-y-1.5 list-disc pl-5">
+            <li>
+              Case akan dipindahkan kembali ke antrean <strong className="text-[var(--text)]">Approval Pending</strong> untuk diedit inline, direvisi AI, atau di-retry dari node pipeline.
+            </li>
+            <li>Case DFIR-IRIS akan dicoba dibuka ulang jika sebelumnya sudah berstatus Closed.</li>
+            <li>Status delivery akan di-reset agar laporan hasil perubahan dapat dikirim ulang saat disetujui kembali.</li>
+          </ul>
+          <div className="space-y-1.5 pt-1">
+            <label className="block text-xs font-medium text-[var(--text)]">Catatan pembukaan ulang (opsional)</label>
+            <input
+              type="text"
+              value={reopenReason}
+              onChange={(e) => setReopenReason(e.target.value)}
+              placeholder="Mis. Revisi tabel kronologi atau retry node AI sebelum kirim ulang..."
+              className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+            />
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={reopenMut.isPending}
+            onClick={() => setReopenTarget(null)}
+            className="h-[36px] px-3.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={reopenMut.isPending || !reopenTarget}
+            onClick={() => {
+              if (!reopenTarget) return;
+              reopenMut.mutate({ targetId: reopenTarget.id, note: reopenReason });
+            }}
+            className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold disabled:opacity-50"
+          >
+            {reopenMut.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+            {reopenMut.isPending ? 'Membuka Ulang...' : 'Konfirmasi & Buka di Approval'}
+          </button>
+        </div>
+      </NativeDialog>
     </div>
   );
 }

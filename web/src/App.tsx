@@ -242,6 +242,16 @@ export function App() {
         return;
       }
 
+      if (ev.eventType === 'approval.reopened') {
+        pushToast('info', `${caseLabel} — dibuka ulang oleh ${ev.reopenedBy || 'Analis'} untuk edit / retry ulang.`, {
+          title: 'Case dibuka ulang',
+          actionLabel: openApproval ? 'Buka Approval' : undefined,
+          onAction: openApproval,
+          durationMs: 6500,
+        });
+        return;
+      }
+
       if (ev.decision === 'approved') {
         pushToast('success', `${caseLabel} — delivery post-approval dilanjutkan.`, {
           title: 'Approval disetujui',
@@ -420,6 +430,7 @@ export function App() {
                     irisApiVersion={workspaceIrisApiVersion}
                     onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
+                    onOpenApproval={(approvalId) => navigate('approvals', { approvalId })}
                     onRepeatCase={(meta) => void handleRepeatFromMeta(meta)}
                     onToast={pushToast}
                   />
@@ -434,6 +445,7 @@ export function App() {
                     onSelectApprovalId={(id) =>
                       navigate('approvals', { approvalId: id ?? undefined, replace: true })
                     }
+                    onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
                     onRepeatCase={(meta) => void handleRepeatFromMeta(meta)}
                     onToast={pushToast}

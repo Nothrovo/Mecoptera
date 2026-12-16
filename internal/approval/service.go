@@ -634,7 +634,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 				runID := cur.JobID
 				go func() {
 					defer s.bgWg.Done()
-					dCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+					dCtx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 					defer cancel()
 					_, _ = s.delivery.DeliverRunChannels(dCtx, runID)
 				}()
@@ -1183,6 +1183,205 @@ func (s *Service) CancelCase(ctx context.Context, id, confirmPhrase, actorID, ac
 		"irisPreserved":   true,
 		"deliverySkipped": true,
 	}, nil
+}
+
+func (s *Service) computeDeadline(ctx context.Context) time.Time {
+	hours := 24
+	if s.pool != nil {
+		var raw []byte
+		if err := s.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'approval_deadline_hours'`).Scan(&raw); err == nil && len(raw) > 0 {
+			var h float64
+			if json.Unmarshal(raw, &h) == nil && h > 0 {
+				hours = int(math.Round(h))
+			} else {
+				var obj struct {
+					Hours float64 `json:"hours"`
+				}
+				if json.Unmarshal(raw, &obj) == nil && obj.Hours > 0 {
+					hours = int(math.Round(obj.Hours))
+				}
+			}
+		}
+	}
+	if hours < 1 {
+		hours = 24
+	}
+	return time.Now().Add(time.Duration(hours) * time.Hour)
+}
+
+// ReopenCase moves an approved/rejected/expired/cancelled approval back into pending review,
+// reopens its DFIR-IRIS case best-effort, and resets delivery channel states so edits/retries can be re-delivered.
+func (s *Service) ReopenCase(ctx context.Context, id, reason, actorID, actorName, ip string) (*ApprovalItem, map[string]any, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil, &auth.APIError{Status: 503, Message: "Database tidak tersedia"}
+	}
+	cleanID := strings.TrimSpace(id)
+	cur, err := s.Get(ctx, cleanID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cur == nil && strings.HasPrefix(cleanID, "run_") {
+		var resolvedID string
+		if qErr := s.pool.QueryRow(ctx, `SELECT id FROM approvals WHERE job_id = $1 LIMIT 1`, cleanID).Scan(&resolvedID); qErr == nil && strings.TrimSpace(resolvedID) != "" {
+			cur, err = s.Get(ctx, resolvedID)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if cur == nil {
+		return nil, nil, &auth.APIError{Status: 404, Message: "Approval tidak ditemukan"}
+	}
+
+	targetID := cur.ID
+	if strings.EqualFold(cur.Status, "revising") {
+		return nil, nil, &auth.APIError{Status: 409, Message: "Revisi AI sedang berjalan; tunggu hingga selesai"}
+	}
+	if strings.EqualFold(cur.Status, "pending") {
+		return cur, map[string]any{
+			"alreadyPending": true,
+			"irisReopened":   false,
+			"deliveryReset":  false,
+			"previousStatus": cur.Status,
+		}, nil
+	}
+
+	prevStatus := cur.Status
+	deadlineAt := s.computeDeadline(ctx)
+	reopenedBy := nonEmptyStr(actorName, "Analyst")
+	cleanReason := strings.TrimSpace(reason)
+
+	irisReopened := false
+	irisWarning := ""
+	if strings.TrimSpace(cur.IRISCaseID) != "" && s.iris != nil {
+		irisCtx, cancel := context.WithTimeout(iris.WithWorkspace(iris.WithDryRun(ctx, s.isRunDry(ctx, cur)), cur.Workspace), 20*time.Second)
+		if rErr := s.iris.ReopenCase(irisCtx, cur.IRISCaseID); rErr != nil {
+			irisWarning = rErr.Error()
+		} else {
+			irisReopened = true
+			suffix := ""
+			if cleanReason != "" {
+				suffix = " (" + cleanReason + ")"
+			}
+			_ = s.iris.LogTimeline(irisCtx, cur.IRISCaseID, "Mecoptera Case Reopened", fmt.Sprintf("Dibuka ulang oleh %s%s", reopenedBy, suffix))
+		}
+		cancel()
+	}
+
+	if cur.Data == nil {
+		cur.Data = map[string]any{}
+	}
+	cur.Data["deadlineAt"] = deadlineAt.Format(time.RFC3339)
+	cur.Data["reopenedAt"] = time.Now().UTC().Format(time.RFC3339)
+	cur.Data["reopenedBy"] = reopenedBy
+	if cleanReason != "" {
+		cur.Data["reopenReason"] = cleanReason
+	}
+	dataBytes, _ := json.Marshal(cur.Data)
+
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE approvals
+		SET status = 'pending',
+		    decision = NULL,
+		    reason = NULL,
+		    decided_by_user_id = NULL,
+		    decided_by = NULL,
+		    decided_at = NULL,
+		    deadline_at = $1,
+		    data = $2::jsonb,
+		    updated_at = NOW()
+		WHERE id = $3`, deadlineAt, string(dataBytes), targetID); err != nil {
+		return nil, nil, err
+	}
+
+	deliveryReset := false
+	if cur.JobID != "" {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = 'waiting_approval',
+			    current_step = 'waiting_approval',
+			    finished_at = NULL,
+			    updated_at = NOW()
+			WHERE id = $1`, cur.JobID)
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE history_entries
+			SET status = 'waiting_approval',
+			    approval_status = 'pending',
+			    updated_at = NOW()
+			WHERE id = $1 OR approval_id = $2`, cur.JobID, targetID)
+		if tag, dErr := s.pool.Exec(ctx, `
+			UPDATE delivery_channel_states
+			SET status = 'pending',
+			    last_error = NULL,
+			    updated_at = NOW()
+			WHERE run_id = $1`, cur.JobID); dErr == nil && tag.RowsAffected() > 0 {
+			deliveryReset = true
+		}
+	}
+
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE rejections
+		SET status = 'completed',
+		    completed_by_user_id = $1,
+		    completed_by = $2,
+		    updated_at = NOW()
+		WHERE (approval_id = $3 OR ($4 <> '' AND job_id = $4))
+		  AND status = 'open'`, nullIfEmptyStr(actorID), reopenedBy, targetID, cur.JobID)
+
+	if s.audit != nil {
+		_ = s.audit.Record(ctx, audit.Entry{
+			ActorID:      actorID,
+			ActorName:    actorName,
+			Action:       "approval.reopened",
+			ResourceType: "approval",
+			ResourceID:   targetID,
+			Before:       map[string]any{"status": prevStatus, "irisCaseId": cur.IRISCaseID, "jobId": cur.JobID},
+			After:        map[string]any{"status": "pending", "irisReopened": irisReopened, "deliveryReset": deliveryReset},
+			Reason:       cleanReason,
+			IPAddress:    ip,
+		})
+	}
+	if s.console != nil {
+		s.console.Log("info", "approval", fmt.Sprintf("Case approval %s dibuka ulang oleh %s (sebelumnya: %s, IRIS #%s)", targetID, reopenedBy, prevStatus, nonEmptyStr(cur.IRISCaseID, "-")), map[string]any{
+			"approvalId":    targetID,
+			"runId":         cur.JobID,
+			"irisCaseId":    cur.IRISCaseID,
+			"actor":         reopenedBy,
+			"irisReopened":  irisReopened,
+			"deliveryReset": deliveryReset,
+		})
+	}
+	if s.sseHub != nil {
+		s.sseHub.Publish("approval.reopened", map[string]any{
+			"approvalId":     targetID,
+			"status":         "pending",
+			"previousStatus": prevStatus,
+			"runId":          cur.JobID,
+			"irisCaseId":     cur.IRISCaseID,
+			"caseName":       cur.CaseName,
+			"tenant":         cur.Tenant,
+			"workspace":      cur.Workspace,
+			"reopenedBy":     reopenedBy,
+			"irisReopened":   irisReopened,
+			"deliveryReset":  deliveryReset,
+		})
+		if cur.JobID != "" {
+			s.sseHub.Publish("queue.updated", map[string]any{"runId": cur.JobID, "status": "waiting_approval"})
+		}
+		s.sseHub.Publish("rejection.updated", map[string]any{"approvalId": targetID, "status": "completed"})
+	}
+
+	updated, err := s.Get(ctx, targetID)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta := map[string]any{
+		"irisReopened":   irisReopened,
+		"irisWarning":    irisWarning,
+		"deliveryReset":  deliveryReset,
+		"previousStatus": prevStatus,
+	}
+	return updated, meta, nil
 }
 
 // Purge stops active runs, deletes open DFIR-IRIS cases, and clears matching approvals/rejections after 3FA.

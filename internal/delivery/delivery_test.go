@@ -107,7 +107,7 @@ Terjadi upaya brute force.
 		`table class="ioc-table"`,
 		`table class="conclusion-table"`,
 		`table.ioa-table th:nth-child(1), table.ioa-table td:nth-child(1) { width: 17%; }`,
-		`table.chronology-table th:nth-child(5), table.chronology-table td:nth-child(5) { width: 47%; }`,
+		`table.chronology-table th:nth-child(5), table.chronology-table td:nth-child(5) { width: 36%; }`,
 		`<div class="note">Catatan: Validasi reputasi`,
 		`<h3>1. INDICATOR OF ATTACK</h3>`,
 		`<div class="sub-content">`,
@@ -166,7 +166,7 @@ func TestGotenbergClientConvertHTMLBundle(t *testing.T) {
 			t.Fatalf("missing multipart file %q in Gotenberg request", f)
 		}
 	}
-	if seenMarginTop != "33mm" || seenMarginLeft != "20mm" || seenMedia != "print" {
+	if seenMarginTop != "33mm" || seenMarginLeft != "14mm" || seenMedia != "print" {
 		t.Fatalf("unexpected Gotenberg margins/media: top=%q left=%q media=%q", seenMarginTop, seenMarginLeft, seenMedia)
 	}
 }

@@ -245,6 +245,9 @@ func TestIRISv3AutoDetectAllOperations(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/cases/42/close":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"case_id":42,"close_date":"2026-12-15"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/cases/42/reopen":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"case_id":42,"state":"Open"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/cases/42/events":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -291,6 +294,9 @@ func TestIRISv3AutoDetectAllOperations(t *testing.T) {
 	if err := c.CloseCase(ctx, cid, 3); err != nil {
 		t.Fatalf("v3 CloseCase failed: %v", err)
 	}
+	if err := c.ReopenCase(ctx, cid); err != nil {
+		t.Fatalf("v3 ReopenCase failed: %v", err)
+	}
 	if err := c.DeleteCase(ctx, cid); err != nil {
 		t.Fatalf("v3 DeleteCase failed: %v", err)
 	}
@@ -310,6 +316,9 @@ func TestIRISv2LegacyProbeAnd401Handling(t *testing.T) {
 		case "/manage/cases/filter":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":"success","data":{"cases":[]}}`))
+		case "/manage/cases/reopen/42":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"success","message":"Case reopen successfully","data":{"case_id":42}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -320,6 +329,9 @@ func TestIRISv2LegacyProbeAnd401Handling(t *testing.T) {
 	probe2 := c2.ProbeConnection(context.Background(), "asoc")
 	if !probe2.OK || probe2.APIVersion != APIVersionV2 {
 		t.Fatalf("expected v2 ProbeConnection ok, got %+v", probe2)
+	}
+	if err := c2.ReopenCase(context.Background(), "42"); err != nil {
+		t.Fatalf("v2 ReopenCase failed: %v", err)
 	}
 
 	authErrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
