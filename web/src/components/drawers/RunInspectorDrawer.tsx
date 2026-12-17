@@ -56,7 +56,7 @@ export function RunInspectorDrawer({
 }) {
   const qc = useQueryClient();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [userPickedNode, setUserPickedNode] = useState(false);
+  const [selectedNodeTitle, setSelectedNodeTitle] = useState('');
   const [detailTab, setDetailTab] = useState<'output' | 'prompt' | 'input'>('output');
   const [pdfOpen, setPdfOpen] = useState(false);
   const [retryWatch, setRetryWatch] = useState<RetryWatchState | null>(null);
@@ -84,10 +84,10 @@ export function RunInspectorDrawer({
     },
   });
 
-  // Reset user selection & retry watcher whenever switching to a different run
+  // Reset node selection & retry watcher whenever switching to a different run
   useEffect(() => {
     setSelectedNodeId(null);
-    setUserPickedNode(false);
+    setSelectedNodeTitle('');
     setDetailTab('output');
     setRetryWatch(null);
     setEditOpen(false);
@@ -99,33 +99,6 @@ export function RunInspectorDrawer({
   }, [selectedNodeId, runId]);
 
   const data = detailQuery.data;
-
-  // Auto-focus active or failed step when opening a run
-  useEffect(() => {
-    if (!data || userPickedNode) return;
-    const failedStep = data.steps.findLast((s) => s.status === 'failed');
-    if (failedStep) {
-      setSelectedNodeId(`step:${failedStep.stepKey}`);
-      return;
-    }
-    const failedCh = data.deliveryChannels.find((c) => c.status === 'failed');
-    if (failedCh) {
-      setSelectedNodeId(`channel:${failedCh.channel}`);
-      return;
-    }
-    if (data.run.status === 'running' && data.run.currentStep) {
-      setSelectedNodeId(`step:${data.run.currentStep}`);
-      return;
-    }
-    if (data.run.status === 'waiting_approval') {
-      setSelectedNodeId('approval:gate');
-      return;
-    }
-    const lastStep = data.steps[data.steps.length - 1];
-    if (lastStep) {
-      setSelectedNodeId(`step:${lastStep.stepKey}`);
-    }
-  }, [data, userPickedNode]);
 
   // Live retry watcher: update banner & fire truthful final toast only after execution finishes
   useEffect(() => {
@@ -271,8 +244,14 @@ export function RunInspectorDrawer({
   });
 
   const handleSelectNode = (node: FlowchartNodeData) => {
+    if (selectedNodeId === node.id) {
+      setSelectedNodeId(null);
+      setSelectedNodeTitle('');
+      setEditOpen(false);
+      return;
+    }
     setSelectedNodeId(node.id);
-    setUserPickedNode(true);
+    setSelectedNodeTitle(node.title);
     setDetailTab('output');
     setEditOpen(false);
     detailScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
@@ -387,11 +366,11 @@ export function RunInspectorDrawer({
       )}
 
       {data && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Pinned Top Summary & Status Banners */}
-          <div className="shrink-0 px-4 lg:px-5 py-3 border-b border-[var(--line)] bg-[var(--surface-2)]/70 space-y-2 max-h-[34vh] overflow-y-auto">
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          {/* Main Pane: Summary Bar + Banners + Restored Horizontal Flowchart */}
+          <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain p-4 lg:p-5 space-y-4">
             {/* Summary Bar */}
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 space-y-1.5">
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-[var(--text)]">
                 {data.run.caseName || data.run.ticketNumber || data.run.id}
@@ -549,18 +528,41 @@ export function RunInspectorDrawer({
             );
           })()}
 
+            {/* Interactive Horizontal Flowchart Canvas */}
+            <PipelineFlowchart data={data} selectedNodeId={selectedNodeId} onSelectNode={handleSelectNode} />
           </div>
 
-          {/* Split Workspace: Vertical Flowchart (Left) + Scrollable Node Detail (Right) */}
-          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-            {/* Left Pane: Vertical Flowchart */}
-            <div className="w-full lg:w-[400px] xl:w-[440px] shrink-0 max-h-[38vh] lg:max-h-none border-b lg:border-b-0 lg:border-r border-[var(--line)] bg-[var(--surface-2)]/30 overflow-y-auto overscroll-contain p-4">
-              <PipelineFlowchart data={data} selectedNodeId={selectedNodeId} onSelectNode={handleSelectNode} />
-            </div>
-
-            {/* Right Pane: Node Detail (Output, Prompt, Input, Edit & Retry) */}
-            <div ref={detailScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 lg:p-4">
-              <div className="rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] p-3.5 space-y-2.5">
+          {/* Conditional Rightbar: Appears ONLY when a flowchart node is clicked */}
+          {selectedNodeId && (
+            <aside
+              aria-label="Detail Node Flowchart"
+              className="w-full lg:w-[440px] xl:w-[500px] shrink-0 max-h-[50vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-[var(--line)] bg-[var(--surface-solid)] flex flex-col min-h-0 shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.45)]"
+            >
+              <div className="shrink-0 px-4 py-3 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--text)] truncate">
+                    {selectedNodeTitle || 'Detail Node'}
+                  </div>
+                  <div className="text-[11px] font-mono-tabular text-[var(--muted)] truncate">
+                    {selectedNodeId.replace(/^(?:step|channel|approval):/, '')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNodeId(null);
+                    setSelectedNodeTitle('');
+                    setEditOpen(false);
+                  }}
+                  aria-label="Tutup detail node"
+                  title="Tutup detail node"
+                  className="p-1.5 rounded-lg border border-[var(--line)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div ref={detailScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 lg:p-4">
+                <div className="rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] p-3.5 space-y-2.5">
             {selectedStep ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1103,12 +1105,13 @@ export function RunInspectorDrawer({
               </div>
             ) : (
               <div className="text-xs text-[var(--muted)] text-center py-6">
-                Klik salah satu node pada flowchart di sebelah kiri untuk melihat detail, error log, prompt, dan output tahap tersebut.
+                Klik salah satu node pada flowchart untuk melihat detail, error log, prompt, dan output tahap tersebut.
               </div>
             )}
+                </div>
               </div>
-            </div>
-          </div>
+            </aside>
+          )}
         </div>
       )}
       {data?.run.reportMarkdown && (
