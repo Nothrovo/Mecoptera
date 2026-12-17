@@ -11,7 +11,6 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
 import { EmptyState, PaginationBar, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
 import {
@@ -99,7 +98,7 @@ function recipientSourceLabel(source: string): string {
   }
 }
 
-type CaseTimePreset = '1d' | '3d' | '7d' | '30d' | 'all' | 'custom';
+type CaseTimePreset = '1d' | '3d' | '7d' | '30d' | 'all';
 
 function formatWIBInput(d: Date): string {
   const y = d.getFullYear();
@@ -110,13 +109,13 @@ function formatWIBInput(d: Date): string {
   return `${y}-${m}-${day}T${hh}:${mm}`;
 }
 
-function buildPresetRangeWIB(preset: Exclude<CaseTimePreset, 'custom'>): { from: string; to: string } {
-  if (preset === 'all') return { from: '', to: '' };
+function buildPresetFromWIB(preset: CaseTimePreset): string {
+  if (preset === 'all') return '';
   const now = new Date();
   const wibNow = new Date(now.getTime() + now.getTimezoneOffset() * 60000 + 7 * 3600000);
   const days = preset === '1d' ? 1 : preset === '3d' ? 3 : preset === '7d' ? 7 : 30;
   const start = new Date(wibNow.getTime() - days * 24 * 3600000);
-  return { from: formatWIBInput(start), to: '' };
+  return formatWIBInput(start);
 }
 
 function caseTimeWindowLabel(preset: CaseTimePreset): string {
@@ -131,8 +130,6 @@ function caseTimeWindowLabel(preset: CaseTimePreset): string {
       return '30 hari terakhir';
     case 'all':
       return 'Semua waktu';
-    case 'custom':
-      return 'Rentang kustom';
   }
 }
 
@@ -154,12 +151,12 @@ export function EmailSenderView({
   );
   const [caseSearch, setCaseSearch] = useState('');
   const [caseTimePreset, setCaseTimePreset] = useState<CaseTimePreset>('1d');
-  const [caseRange, setCaseRange] = useState<{ from: string; to: string }>(() => buildPresetRangeWIB('1d'));
+  const [caseFrom, setCaseFrom] = useState<string>(() => buildPresetFromWIB('1d'));
   const [selectedCase, setSelectedCase] = useState<SelectableCase | null>(null);
 
-  const selectCasePreset = (preset: Exclude<CaseTimePreset, 'custom'>) => {
+  const selectCasePreset = (preset: CaseTimePreset) => {
     setCaseTimePreset(preset);
-    setCaseRange(buildPresetRangeWIB(preset));
+    setCaseFrom(buildPresetFromWIB(preset));
   };
 
   const [targetTenant, setTargetTenant] = useState('');
@@ -182,13 +179,12 @@ export function EmailSenderView({
   }, [studioQ.data, workspace]);
 
   const historyListQ = useQuery({
-    queryKey: ['email-case-picker', 'history', workspace, caseSearch, caseRange.from, caseRange.to],
+    queryKey: ['email-case-picker', 'history', workspace, caseSearch, caseFrom],
     queryFn: () =>
       listHistory({
         workspace,
         q: caseSearch,
-        from: caseRange.from || undefined,
-        to: caseRange.to || undefined,
+        from: caseFrom || undefined,
         limit: 50,
         offset: 0,
       }),
@@ -196,14 +192,13 @@ export function EmailSenderView({
   });
 
   const approvalListQ = useQuery({
-    queryKey: ['email-case-picker', 'approval', workspace, caseSearch, caseRange.from, caseRange.to],
+    queryKey: ['email-case-picker', 'approval', workspace, caseSearch, caseFrom],
     queryFn: () =>
       listApprovals({
         workspace,
         status: 'all',
         q: caseSearch,
-        from: caseRange.from || undefined,
-        to: caseRange.to || undefined,
+        from: caseFrom || undefined,
         limit: 50,
         offset: 0,
       }),
@@ -475,40 +470,29 @@ export function EmailSenderView({
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex flex-wrap items-center gap-1">
-                  {(
-                    [
-                      ['1d', '1 Hari'],
-                      ['3d', '3 Hari'],
-                      ['7d', '7 Hari'],
-                      ['30d', '30 Hari'],
-                      ['all', 'Semua'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => selectCasePreset(key)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-                        caseTimePreset === key
-                          ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
-                          : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <DateTimeRangePicker
-                  from={caseRange.from}
-                  to={caseRange.to}
-                  placeholder="Rentang Kustom (WIB)"
-                  onChange={(next) => {
-                    setCaseRange(next);
-                    setCaseTimePreset(next.from || next.to ? 'custom' : 'all');
-                  }}
-                />
+              <div className="inline-flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ['1d', '1 Hari'],
+                    ['3d', '3 Hari'],
+                    ['7d', '7 Hari'],
+                    ['30d', '30 Hari'],
+                    ['all', 'Semua'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => selectCasePreset(key)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                      caseTimePreset === key
+                        ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
+                        : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
@@ -527,7 +511,7 @@ export function EmailSenderView({
                         ? 'Memuat daftar laporan...'
                         : `Tidak ada laporan case pada rentang ${caseTimeWindowLabel(caseTimePreset)}.`}
                     </div>
-                    {!(historyListQ.isLoading || approvalListQ.isLoading) && (caseRange.from || caseRange.to) && (
+                    {!(historyListQ.isLoading || approvalListQ.isLoading) && Boolean(caseFrom) && (
                       <div className="flex items-center justify-center gap-2">
                         <button
                           type="button"
