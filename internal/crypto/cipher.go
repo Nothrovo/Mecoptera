@@ -94,9 +94,10 @@ func (c *Cipher) Decrypt(encoded string) (string, error) {
 }
 
 var (
-	authHeaderRegex = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
-	kvSecretRegex   = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password|passwd|refresh_token|client_secret)\s*([:=])\s*["']?([^\s"',;}{]+)["']?`)
-	sensitiveKeys   = map[string]struct{}{
+	authHeaderRegex  = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	kvSecretRegex    = regexp.MustCompile(`(?i)\b(api[_-]?key|token|secret|password|passwd|refresh_token|client_secret)\s*([:=])\s*["']?([^\s"',;}{]+)["']?`)
+	telegramBotRegex = regexp.MustCompile(`(?i)(/bot)\d+:[A-Za-z0-9_-]{10,}`)
+	sensitiveKeys    = map[string]struct{}{
 		"password":      {},
 		"passwd":        {},
 		"token":         {},
@@ -115,13 +116,14 @@ var (
 	}
 )
 
-// RedactString masks Bearer/Basic tokens and inline credential key-value pairs.
+// RedactString masks Bearer/Basic tokens, Telegram bot tokens in URLs, and inline credential key-value pairs.
 func RedactString(s string) string {
 	if s == "" {
 		return s
 	}
 	out := authHeaderRegex.ReplaceAllString(s, "$1 "+redactedMask)
 	out = kvSecretRegex.ReplaceAllString(out, "$1$2"+redactedMask)
+	out = telegramBotRegex.ReplaceAllString(out, "${1}"+redactedMask)
 	return out
 }
 

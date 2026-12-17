@@ -270,6 +270,27 @@ func (s *GoogleSheetsClient) AppendRowWithOptions(
 	return res.ExternalRef, res.Simulated, err
 }
 
+func formatA1SheetPrefix(sheetName string) string {
+	trimmed := strings.TrimSpace(sheetName)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "'") && strings.HasSuffix(trimmed, "'") && len(trimmed) >= 2 {
+		return trimmed
+	}
+	simple := true
+	for _, r := range trimmed {
+		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+			simple = false
+			break
+		}
+	}
+	if simple {
+		return trimmed
+	}
+	return "'" + strings.ReplaceAll(trimmed, "'", "''") + "'"
+}
+
 // AppendRowWithDetails appends a row to sheetName and returns full response diagnostics including updatedRange and sort status.
 func (s *GoogleSheetsClient) AppendRowWithDetails(
 	ctx context.Context,
@@ -292,7 +313,7 @@ func (s *GoogleSheetsClient) AppendRowWithDetails(
 		return res, fmt.Errorf("baris Google Sheets kosong (minimal 1 kolom)")
 	}
 	endCol := ColumnIndexToLetter(len(row))
-	targetRange := fmt.Sprintf("%s!A:%s", sname, endCol)
+	targetRange := fmt.Sprintf("%s!A:%s", formatA1SheetPrefix(sname), endCol)
 	res.TargetRange = targetRange
 
 	if sandboxMode {
@@ -407,10 +428,11 @@ func (s *GoogleSheetsClient) SyncHeaders(
 	}
 
 	endCol := ColumnIndexToLetter(len(headers))
-	rng := url.PathEscape(fmt.Sprintf("%s!A1:%s1", sname, endCol))
+	a1Range := fmt.Sprintf("%s!A1:%s1", formatA1SheetPrefix(sname), endCol)
+	rng := url.PathEscape(a1Range)
 	putURL := fmt.Sprintf("%s/v4/spreadsheets/%s/values/%s?valueInputOption=USER_ENTERED", s.baseURL, sid, rng)
 	payload, _ := json.Marshal(map[string]any{
-		"range":  fmt.Sprintf("%s!A1:%s1", sname, endCol),
+		"range":  a1Range,
 		"values": [][]string{headers},
 	})
 	if err := s.doJSON(ctx, http.MethodPut, accessToken, putURL, payload, nil); err != nil {

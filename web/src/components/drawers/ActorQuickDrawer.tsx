@@ -24,6 +24,12 @@ export function ActorQuickDrawer({
       onClose={onClose}
       title={`Actor Intelligence: ${ipQuery ?? ''}`}
       subtitle="Riwayat kasus Mecoptera + IP-Intel sidecar (:8899)"
+      resizable
+      minWidth={520}
+      maxWidth={1280}
+      maxViewportRatio={0.88}
+      defaultWidth={600}
+      storageKey="mecoptera.drawer.actorQuick.w"
     >
       {q.isLoading && <div className="text-xs text-[var(--muted)]">Memuat intelijen IP...</div>}
       {q.isError && (

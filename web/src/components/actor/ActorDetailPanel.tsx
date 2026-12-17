@@ -313,6 +313,12 @@ export function ActorDetailPanel({
             : undefined
         }
         wide
+        resizable
+        minWidth={520}
+        maxWidth={1280}
+        maxViewportRatio={0.88}
+        defaultWidth={768}
+        storageKey="mecoptera.drawer.actorCase.w"
       >
         {previewCase && (
           <div className="space-y-4">

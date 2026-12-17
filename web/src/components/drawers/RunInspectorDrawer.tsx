@@ -11,7 +11,15 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { copyToClipboard } from '../../lib/clipboard';
 import {
   discoverGPUModels,
@@ -39,6 +47,17 @@ interface RetryWatchState {
   attempt?: number;
 }
 
+const RIGHTBAR_STORAGE_KEY = 'mecoptera.drawer.nodeDetail.w';
+const RIGHTBAR_MIN_W = 340;
+const RIGHTBAR_MAX_W = 680;
+const RIGHTBAR_DEFAULT_W = 460;
+
+function clampRightbarWidth(width: number): number {
+  const vwCap = typeof window !== 'undefined' ? Math.floor(window.innerWidth * 0.55) : RIGHTBAR_MAX_W;
+  const upper = Math.max(RIGHTBAR_MIN_W, Math.min(RIGHTBAR_MAX_W, vwCap));
+  return Math.max(RIGHTBAR_MIN_W, Math.min(upper, Math.round(width)));
+}
+
 function stageSnapshotKeyForStep(stepKey: string): 'stage1' | 'stage2' | 'stage3' | '' {
   if (stepKey === 'ai_stage_1') return 'stage1';
   if (stepKey === 'ai_stage_2') return 'stage2';
@@ -58,6 +77,19 @@ export function RunInspectorDrawer({
   const qc = useQueryClient();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedNodeTitle, setSelectedNodeTitle] = useState('');
+  const [closingSnapshot, setClosingSnapshot] = useState<{ id: string; title: string } | null>(null);
+  const [isDesktopLg, setIsDesktopLg] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
+  const [rightbarWidth, setRightbarWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return RIGHTBAR_DEFAULT_W;
+    try {
+      const saved = Number(window.localStorage.getItem(RIGHTBAR_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved > 0) return clampRightbarWidth(saved);
+    } catch {
+      // Ignore storage read errors
+    }
+    return clampRightbarWidth(RIGHTBAR_DEFAULT_W);
+  });
+  const [isResizingRightbar, setIsResizingRightbar] = useState(false);
   const [detailTab, setDetailTab] = useState<'output' | 'prompt' | 'input'>('output');
   const [pdfOpen, setPdfOpen] = useState(false);
   const [retryWatch, setRetryWatch] = useState<RetryWatchState | null>(null);
@@ -89,10 +121,86 @@ export function RunInspectorDrawer({
   useEffect(() => {
     setSelectedNodeId(null);
     setSelectedNodeTitle('');
+    setClosingSnapshot(null);
     setDetailTab('output');
     setRetryWatch(null);
     setEditOpen(false);
   }, [runId]);
+
+  // Keep node details rendered during 300ms rightbar exit animation
+  useEffect(() => {
+    if (selectedNodeId) {
+      setClosingSnapshot({ id: selectedNodeId, title: selectedNodeTitle });
+      return;
+    }
+    const timer = window.setTimeout(() => setClosingSnapshot(null), 320);
+    return () => window.clearTimeout(timer);
+  }, [selectedNodeId, selectedNodeTitle]);
+
+  const persistRightbarWidth = useCallback((w: number) => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(RIGHTBAR_STORAGE_KEY, String(w));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      setIsDesktopLg(window.innerWidth >= 1024);
+      setRightbarWidth((cur) => clampRightbarWidth(cur));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const startRightbarResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isDesktopLg || typeof window === 'undefined') return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setIsResizingRightbar(true);
+    let latest = rightbarWidth;
+    const onMove = (ev: PointerEvent) => {
+      latest = clampRightbarWidth(window.innerWidth - ev.clientX);
+      setRightbarWidth(latest);
+    };
+    const onFinish = () => {
+      setIsResizingRightbar(false);
+      persistRightbarWidth(latest);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onFinish);
+      window.removeEventListener('pointercancel', onFinish);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onFinish);
+    window.addEventListener('pointercancel', onFinish);
+  };
+
+  const resetRightbarWidth = () => {
+    const clamped = clampRightbarWidth(RIGHTBAR_DEFAULT_W);
+    setRightbarWidth(clamped);
+    persistRightbarWidth(clamped);
+  };
+
+  const onRightbarHandleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = clampRightbarWidth(rightbarWidth + 24);
+      setRightbarWidth(next);
+      persistRightbarWidth(next);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = clampRightbarWidth(rightbarWidth - 24);
+      setRightbarWidth(next);
+      persistRightbarWidth(next);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      resetRightbarWidth();
+    }
+  };
 
   // Always scroll detail pane back to top when switching flowchart nodes or runs
   useEffect(() => {
@@ -290,13 +398,16 @@ export function RunInspectorDrawer({
     detailScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Resolve currently inspected node data from latest fetched payload
-  const selectedStepKey = selectedNodeId?.startsWith('step:') ? selectedNodeId.slice(5) : undefined;
+  // Resolve currently inspected node data (or closing snapshot while animating out)
+  const isRightbarOpen = Boolean(selectedNodeId);
+  const displayNodeId = selectedNodeId || closingSnapshot?.id || null;
+  const displayNodeTitle = selectedNodeId ? selectedNodeTitle : closingSnapshot?.title || '';
+  const selectedStepKey = displayNodeId?.startsWith('step:') ? displayNodeId.slice(5) : undefined;
   const selectedStep =
     selectedStepKey && data
       ? data.steps.findLast((s) => s.stepKey === selectedStepKey)
       : undefined;
-  const selectedChannelKey = selectedNodeId?.startsWith('channel:') ? selectedNodeId.slice(8) : undefined;
+  const selectedChannelKey = displayNodeId?.startsWith('channel:') ? displayNodeId.slice(8) : undefined;
   const selectedChannel =
     selectedChannelKey && data
       ? data.deliveryChannels.find((c) => c.channel === selectedChannelKey)
@@ -305,8 +416,8 @@ export function RunInspectorDrawer({
     selectedChannelKey && data
       ? data.steps.findLast((s) => s.stepKey === `delivery_${selectedChannelKey}`)
       : undefined;
-  const isApprovalSelected = selectedNodeId === 'approval:gate';
-  const isFanoutSelected = selectedNodeId === 'hub:delivery';
+  const isApprovalSelected = displayNodeId === 'approval:gate';
+  const isFanoutSelected = displayNodeId === 'hub:delivery';
 
   const selectedStageSnapKey = selectedStep ? stageSnapshotKeyForStep(selectedStep.stepKey) : '';
   const isSelectedAIStage = Boolean(selectedStageSnapKey);
@@ -571,19 +682,56 @@ export function RunInspectorDrawer({
             <PipelineFlowchart data={data} selectedNodeId={selectedNodeId} onSelectNode={handleSelectNode} />
           </div>
 
-          {/* Conditional Rightbar: Appears ONLY when a flowchart node is clicked */}
-          {selectedNodeId && (
-            <aside
-              aria-label="Detail Node Flowchart"
-              className="w-full lg:w-[440px] xl:w-[500px] shrink-0 max-h-[50vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-[var(--line)] bg-[var(--surface-solid)] flex flex-col min-h-0 shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.45)]"
+          {/* Animated & Resizable Conditional Rightbar: Slides smoothly from the right when a flowchart node is clicked */}
+          <aside
+            aria-label="Detail Node Flowchart"
+            inert={!isRightbarOpen}
+            style={isDesktopLg ? { width: isRightbarOpen ? `${rightbarWidth}px` : '0px' } : undefined}
+            className={`relative shrink-0 overflow-hidden flex flex-col min-h-0 bg-[var(--surface-solid)] ${
+              isResizingRightbar
+                ? 'transition-none select-none'
+                : 'transition-[width,max-height,opacity,transform,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+            } ${
+              isRightbarOpen
+                ? 'w-full max-h-[50vh] lg:max-h-none opacity-100 translate-x-0 border-t lg:border-t-0 lg:border-l border-[var(--line)] shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.45)]'
+                : 'w-full max-h-0 lg:max-h-none opacity-0 lg:translate-x-4 pointer-events-none border-transparent shadow-none'
+            }`}
+          >
+            {isDesktopLg && isRightbarOpen && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Ubah lebar panel detail node"
+                aria-valuemin={RIGHTBAR_MIN_W}
+                aria-valuemax={RIGHTBAR_MAX_W}
+                aria-valuenow={rightbarWidth}
+                tabIndex={0}
+                title="Geser tepi untuk memperlebar/memperkecil detail node (double-click untuk reset)"
+                onPointerDown={startRightbarResize}
+                onDoubleClick={resetRightbarWidth}
+                onKeyDown={onRightbarHandleKeyDown}
+                className="hidden lg:flex group absolute inset-y-0 left-0 z-30 w-2.5 -ml-1 cursor-col-resize items-center justify-center touch-none focus-visible:outline-none"
+              >
+                <span
+                  className={`w-1 h-12 rounded-full transition-colors duration-150 ${
+                    isResizingRightbar
+                      ? 'bg-[var(--ws-accent)] shadow-[0_0_10px_var(--ws-accent)]'
+                      : 'bg-[var(--line-strong)]/60 group-hover:bg-[var(--ws-accent)] group-focus-visible:bg-[var(--ws-accent)]'
+                  }`}
+                />
+              </div>
+            )}
+            <div
+              style={isDesktopLg ? { width: `${rightbarWidth}px` } : undefined}
+              className="w-full h-full flex flex-col min-h-0"
             >
               <div className="shrink-0 px-4 py-3 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[var(--text)] truncate">
-                    {selectedNodeTitle || 'Detail Node'}
+                    {displayNodeTitle || 'Detail Node'}
                   </div>
                   <div className="text-[11px] font-mono-tabular text-[var(--muted)] truncate">
-                    {selectedNodeId.replace(/^(?:step|channel|approval):/, '')}
+                    {displayNodeId ? displayNodeId.replace(/^(?:step|channel|approval):/, '') : ''}
                   </div>
                 </div>
                 <button
@@ -681,7 +829,7 @@ export function RunInspectorDrawer({
 
                 {/* Edit Input / Prompt / Model Override & Retry Form */}
                 {editOpen && (
-                  <div className="rounded-xl border border-[var(--ws-accent-line)] bg-[var(--surface-2)] p-3.5 space-y-3">
+                  <div className="mecoptera-pop-in rounded-xl border border-[var(--ws-accent-line)] bg-[var(--surface-2)] p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-bold text-[var(--text)]">
                         {isSelectedAIStage
@@ -1270,15 +1418,15 @@ export function RunInspectorDrawer({
                   )}
                 </div>
               </div>
-            ) : (
-              <div className="text-xs text-[var(--muted)] text-center py-6">
-                Klik salah satu node pada flowchart untuk melihat detail, error log, prompt, dan output tahap tersebut.
-              </div>
-            )}
+              ) : (
+                <div className="text-xs text-[var(--muted)] text-center py-6">
+                  Klik salah satu node pada flowchart untuk melihat detail, error log, prompt, dan output tahap tersebut.
+                </div>
+              )}
                 </div>
               </div>
-            </aside>
-          )}
+            </div>
+          </aside>
         </div>
       )}
       {data?.run.reportMarkdown && (

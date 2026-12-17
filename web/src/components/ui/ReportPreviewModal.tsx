@@ -120,7 +120,7 @@ export function ReportPreviewModal({
       open={open}
       onClose={onClose}
       ariaLabel={`Pratinjau PDF — ${title}`}
-      panelClassName="w-full max-w-5xl h-[90dvh] rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl flex flex-col overflow-hidden"
+      panelClassName="w-full max-w-5xl h-[90dvh] rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden"
     >
       <div className="px-4 py-3 border-b border-[var(--line)] bg-[var(--surface-2)] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">

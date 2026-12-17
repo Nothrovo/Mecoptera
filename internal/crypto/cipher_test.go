@@ -95,4 +95,10 @@ func TestRedactStringAndMap(t *testing.T) {
 	if item0["refresh_token"] != "***REDACTED***" || item0["caseId"] != 1421 {
 		t.Fatalf("unexpected nested item redaction: %v", item0)
 	}
+
+	tgErr := `Post "https://api.telegram.org/bot123456789:AAExampleSecretToken1234567890/sendMessage": context deadline exceeded`
+	tgRedacted := RedactString(tgErr)
+	if strings.Contains(tgRedacted, "123456789:AAExample") || !strings.Contains(tgRedacted, "/bot***REDACTED***/sendMessage") {
+		t.Fatalf("Telegram bot token was not redacted: %s", tgRedacted)
+	}
 }

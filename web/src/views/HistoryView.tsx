@@ -430,6 +430,12 @@ export function HistoryView({
             : undefined
         }
         wide
+        resizable
+        minWidth={520}
+        maxWidth={1280}
+        maxViewportRatio={0.88}
+        defaultWidth={768}
+        storageKey="mecoptera.drawer.history.w"
       >
         {drawerEntry && (
           <div className="space-y-4">
@@ -594,7 +600,7 @@ export function HistoryView({
                   {drawerMoreOpen && (
                     <div
                       role="menu"
-                      className="absolute right-0 top-full mt-1.5 z-50 min-w-[185px] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl ring-1 ring-black/20 p-1"
+                      className="mecoptera-pop-in absolute right-0 top-full mt-1.5 z-50 min-w-[185px] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl ring-1 ring-black/20 p-1"
                     >
                       <button
                         type="button"

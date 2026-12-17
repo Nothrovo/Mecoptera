@@ -792,3 +792,49 @@ func TestSheetsAppendRowWithDetailsCapturesRangeAndSortError(t *testing.T) {
 		t.Fatalf("expected helpful SortError when sheet tab missing, got %q", detail.SortError)
 	}
 }
+
+func TestSheetsQuotesSpaceTabAndTelegramRedactsBotTokenOnError(t *testing.T) {
+	var seenAppendPath, seenSyncPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.Contains(r.URL.RawPath+r.URL.Path, ":append"):
+			seenAppendPath = r.URL.Path
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetSp1","updates":{"updatedRange":"'POC MTTD'!A2:B2","updatedRows":1,"updatedCells":2}}`))
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/values/"):
+			seenSyncPath = r.URL.Path
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetSp1":
+			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":1,"title":"POC MTTD"}}]}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, ":batchUpdate"):
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	sh := NewGoogleSheetsClient(srv.URL)
+	det, err := sh.AppendRowWithDetails(context.Background(), "tok", "sheetSp1", "POC MTTD", []string{"A", "B"}, 0, "ASCENDING", false)
+	if err != nil {
+		t.Fatalf("AppendRowWithDetails with space tab failed: %v", err)
+	}
+	if det.TargetRange != "'POC MTTD'!A:B" || !strings.Contains(seenAppendPath, "'POC MTTD'!A:B") {
+		t.Fatalf("expected quoted A1 range 'POC MTTD'!A:B, got TargetRange=%q path=%q", det.TargetRange, seenAppendPath)
+	}
+	if _, err := sh.SyncHeaders(context.Background(), "tok", "sheetSp1", "POC MTTD", []string{"H1", "H2"}, false); err != nil {
+		t.Fatalf("SyncHeaders with space tab failed: %v", err)
+	}
+	if !strings.Contains(seenSyncPath, "'POC MTTD'!A1:B1") {
+		t.Fatalf("expected quoted sync header path 'POC MTTD'!A1:B1, got %q", seenSyncPath)
+	}
+
+	// Simulate closed-port dial failure -> must redact Telegram bot token from error string
+	tg := NewTelegramClient("http://127.0.0.1:1")
+	_, _, tgErr := tg.SendMessage(context.Background(), "999888777:AAExampleSecretBotTokenXYZ", "12345", "hello", false)
+	if tgErr == nil {
+		t.Fatalf("expected dial error against closed loopback port")
+	}
+	if strings.Contains(tgErr.Error(), "AAExampleSecretBotTokenXYZ") || !strings.Contains(tgErr.Error(), "/bot***REDACTED***/sendMessage") {
+		t.Fatalf("Telegram error leaked bot token: %v", tgErr)
+	}
+}

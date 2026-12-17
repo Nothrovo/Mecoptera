@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/HETSHI-PLAY/diptera/internal/crypto"
 )
 
 // TelegramClient dispatches operational notifications via Telegram Bot API.
@@ -17,14 +20,32 @@ type TelegramClient struct {
 	httpClient *http.Client
 }
 
-// NewTelegramClient creates a Telegram Bot API client.
+// NewTelegramClient creates a Telegram Bot API client using IPv4 dialing and a 25s timeout.
 func NewTelegramClient(baseURL string) *TelegramClient {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "https://api.telegram.org"
 	}
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, _ string, addr string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp4", addr)
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	return &TelegramClient{
-		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		httpClient: &http.Client{
+			Timeout:   25 * time.Second,
+			Transport: tr,
+		},
 	}
 }
 
@@ -49,12 +70,12 @@ func (t *TelegramClient) SendMessage(ctx context.Context, botToken, chatID, text
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("%s", crypto.RedactString(err.Error()))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("%s", crypto.RedactString(err.Error()))
 	}
 	defer resp.Body.Close()
 

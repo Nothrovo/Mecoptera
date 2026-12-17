@@ -1,10 +1,14 @@
 import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Info, RefreshCw, X } from 'lucide-react';
 import {
   Component,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
+  useState,
+  type CSSProperties,
   type ErrorInfo,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type SyntheticEvent,
@@ -158,6 +162,28 @@ export function EmptyState({
   );
 }
 
+let cachedSupportsDisplayTransition: boolean | undefined;
+
+function canTransitionDisplay(): boolean {
+  if (cachedSupportsDisplayTransition !== undefined) return cachedSupportsDisplayTransition;
+  if (typeof window === 'undefined' || !window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  void getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  cachedSupportsDisplayTransition = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return cachedSupportsDisplayTransition;
+}
+
+function supportsTopLayerExit(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+}
+
 export interface NativeDialogProps {
   open: boolean;
   onClose: () => void;
@@ -167,6 +193,8 @@ export interface NativeDialogProps {
   preventClose?: boolean;
   variant?: 'center' | 'top' | 'drawer';
   panelClassName?: string;
+  style?: CSSProperties;
+  dataResizing?: boolean;
   children: ReactNode;
 }
 
@@ -179,24 +207,70 @@ export function NativeDialog({
   preventClose = false,
   variant = 'center',
   panelClassName = 'w-full max-w-lg rounded-2xl border border-[var(--line-strong)] bg-[var(--surface)] shadow-2xl overflow-hidden',
+  style,
+  dataResizing = false,
   children,
 }: NativeDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pressedOutsideRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const [shouldRender, setShouldRender] = useState(open);
+
+  const effectiveClosedBy = preventClose ? 'none' : closedBy;
+
+  const waitForExitAnimations = useCallback(async (el: HTMLDialogElement) => {
+    const animations = typeof el.getAnimations === 'function' ? el.getAnimations({ subtree: true }) : [];
+    if (animations.length > 0) {
+      await Promise.race([
+        Promise.allSettled(animations.map((a) => a.finished)),
+        new Promise((r) => window.setTimeout(r, 450)),
+      ]);
+    }
+  }, []);
+
+  const closeAnimated = useCallback(
+    async (el: HTMLDialogElement) => {
+      if (!el.open) {
+        if (!openRef.current) setShouldRender(false);
+        return;
+      }
+      if (!supportsTopLayerExit()) {
+        el.setAttribute('data-closing', '');
+        await waitForExitAnimations(el);
+        if (openRef.current) {
+          el.removeAttribute('data-closing');
+          return;
+        }
+        el.removeAttribute('data-closing');
+        if (el.open) el.close();
+        setShouldRender(false);
+        return;
+      }
+      el.close();
+      await waitForExitAnimations(el);
+      if (!openRef.current && !el.open) {
+        setShouldRender(false);
+      }
+    },
+    [waitForExitAnimations],
+  );
 
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
     if (open) {
+      el.removeAttribute('data-closing');
+      setShouldRender(true);
       if (!el.open) {
         el.showModal();
       }
     } else if (el.open) {
-      el.close();
+      void closeAnimated(el);
+    } else {
+      setShouldRender(false);
     }
-  }, [open]);
-
-  const effectiveClosedBy = preventClose ? 'none' : closedBy;
+  }, [open, closeAnimated]);
 
   const isOutside = (e: ReactPointerEvent<HTMLDialogElement>, el: HTMLDialogElement) => {
     const r = el.getBoundingClientRect();
@@ -204,15 +278,36 @@ export function NativeDialog({
   };
 
   const handleCancel = (e: SyntheticEvent<HTMLDialogElement>) => {
+    const el = dialogRef.current;
     if (preventClose || effectiveClosedBy === 'none') {
       e.preventDefault();
+      return;
+    }
+    if (el && !supportsTopLayerExit()) {
+      e.preventDefault();
+      void (async () => {
+        el.setAttribute('data-closing', '');
+        await waitForExitAnimations(el);
+        if (!el.hasAttribute('data-closing')) return;
+        el.removeAttribute('data-closing');
+        if (el.open) el.close();
+      })();
     }
   };
 
   const handleDialogClose = () => {
     const el = dialogRef.current;
-    if (el) el.returnValue = '';
-    if (open) onClose();
+    if (el) {
+      el.removeAttribute('data-closing');
+      el.returnValue = '';
+    }
+    if (open) {
+      onClose();
+    } else if (el) {
+      void waitForExitAnimations(el).then(() => {
+        if (!openRef.current && !el.open) setShouldRender(false);
+      });
+    }
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDialogElement>) => {
@@ -221,7 +316,7 @@ export function NativeDialog({
       pressedOutsideRef.current = false;
       return;
     }
-    if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) {
+    if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype && supportsTopLayerExit()) {
       pressedOutsideRef.current = false;
       return;
     }
@@ -237,7 +332,17 @@ export function NativeDialog({
     const outside = isOutside(e, el);
     pressedOutsideRef.current = false;
     if (outside && el.open) {
-      el.close();
+      if (!supportsTopLayerExit()) {
+        void (async () => {
+          el.setAttribute('data-closing', '');
+          await waitForExitAnimations(el);
+          if (!el.hasAttribute('data-closing')) return;
+          el.removeAttribute('data-closing');
+          if (el.open) el.close();
+        })();
+      } else {
+        el.close();
+      }
     }
   };
 
@@ -250,12 +355,20 @@ export function NativeDialog({
       onClose={handleDialogClose}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
+      style={style}
+      data-resizing={dataResizing ? 'true' : undefined}
       className={`mecoptera-dialog mecoptera-dialog--${variant} ${panelClassName}`}
-      {...({ closedby: effectiveClosedBy } as Record<string, string>)}
+      {...({ closedby: supportsTopLayerExit() ? effectiveClosedBy : 'none' } as Record<string, string>)}
     >
-      {open ? children : null}
+      {shouldRender ? children : null}
     </dialog>
   );
+}
+
+function clampDrawerWidth(width: number, minW: number, maxW: number, maxViewportRatio: number): number {
+  const vwCap = typeof window !== 'undefined' ? Math.floor(window.innerWidth * maxViewportRatio) : maxW;
+  const upper = Math.max(minW, Math.min(maxW, vwCap));
+  return Math.max(minW, Math.min(upper, Math.round(width)));
 }
 
 export function SlideDrawer({
@@ -265,6 +378,12 @@ export function SlideDrawer({
   subtitle,
   wide = false,
   size,
+  resizable = false,
+  minWidth = 520,
+  maxWidth = 1280,
+  maxViewportRatio = 0.88,
+  defaultWidth,
+  storageKey,
   bodyClassName = 'flex-1 overflow-y-auto p-5 space-y-4',
   children,
 }: {
@@ -274,17 +393,118 @@ export function SlideDrawer({
   subtitle?: string;
   wide?: boolean;
   size?: 'default' | 'wide' | 'xl' | 'full';
+  resizable?: boolean;
+  minWidth?: number;
+  maxWidth?: number;
+  maxViewportRatio?: number;
+  defaultWidth?: number;
+  storageKey?: string;
   bodyClassName?: string;
   children: ReactNode;
 }) {
+  const fallbackWidth = defaultWidth ?? (size === 'xl' ? 1024 : size === 'wide' || wide ? 768 : 576);
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 640 : false));
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => {
+    if (!resizable || typeof window === 'undefined') return fallbackWidth;
+    try {
+      if (storageKey) {
+        const saved = Number(window.localStorage.getItem(storageKey));
+        if (Number.isFinite(saved) && saved > 0) {
+          return clampDrawerWidth(saved, minWidth, maxWidth, maxViewportRatio);
+        }
+      }
+    } catch {
+      // Ignore storage access failures
+    }
+    return clampDrawerWidth(fallbackWidth, minWidth, maxWidth, maxViewportRatio);
+  });
+  const [isResizing, setIsResizing] = useState(false);
+
+  const persistWidth = useCallback(
+    (w: number) => {
+      if (!storageKey || typeof window === 'undefined') return;
+      try {
+        window.localStorage.setItem(storageKey, String(w));
+      } catch {
+        // Ignore storage write errors
+      }
+    },
+    [storageKey],
+  );
+
+  useEffect(() => {
+    if (!resizable || typeof window === 'undefined') return;
+    const onResize = () => {
+      setIsMobile(window.innerWidth < 640);
+      setDrawerWidth((cur) => clampDrawerWidth(cur, minWidth, maxWidth, maxViewportRatio));
+    };
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [resizable, minWidth, maxWidth, maxViewportRatio]);
+
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!resizable || isMobile || typeof window === 'undefined') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget;
+    target.setPointerCapture?.(e.pointerId);
+    setIsResizing(true);
+
+    let latest = drawerWidth;
+    const onMove = (ev: PointerEvent) => {
+      latest = clampDrawerWidth(window.innerWidth - ev.clientX, minWidth, maxWidth, maxViewportRatio);
+      setDrawerWidth(latest);
+    };
+    const onFinish = () => {
+      setIsResizing(false);
+      persistWidth(latest);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onFinish);
+      window.removeEventListener('pointercancel', onFinish);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onFinish);
+    window.addEventListener('pointercancel', onFinish);
+  };
+
+  const resetWidth = () => {
+    const clamped = clampDrawerWidth(fallbackWidth, minWidth, maxWidth, maxViewportRatio);
+    setDrawerWidth(clamped);
+    persistWidth(clamped);
+  };
+
+  const onHandleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!resizable) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = clampDrawerWidth(drawerWidth + 24, minWidth, maxWidth, maxViewportRatio);
+      setDrawerWidth(next);
+      persistWidth(next);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = clampDrawerWidth(drawerWidth - 24, minWidth, maxWidth, maxViewportRatio);
+      setDrawerWidth(next);
+      persistWidth(next);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      resetWidth();
+    }
+  };
+
   const widthCls =
-    size === 'full'
-      ? 'max-w-[calc(100vw-48px)] md:max-w-[calc(100vw-228px)] lg:max-w-[calc(100vw-240px)]'
-      : size === 'xl'
-        ? 'max-w-5xl'
-        : size === 'wide' || wide
-          ? 'max-w-3xl'
-          : 'max-w-xl';
+    resizable && !isMobile
+      ? 'max-w-none'
+      : size === 'full'
+        ? 'max-w-[calc(100vw-48px)] md:max-w-[calc(100vw-228px)] lg:max-w-[calc(100vw-240px)]'
+        : size === 'xl'
+          ? 'max-w-5xl'
+          : size === 'wide' || wide
+            ? 'max-w-3xl'
+            : 'max-w-xl';
+
+  const effectiveMaxWidthPx =
+    typeof window !== 'undefined' ? Math.max(minWidth, Math.min(maxWidth, Math.floor(window.innerWidth * maxViewportRatio))) : maxWidth;
 
   return (
     <NativeDialog
@@ -292,10 +512,36 @@ export function SlideDrawer({
       onClose={onClose}
       ariaLabel={title}
       variant="drawer"
-      panelClassName={`h-full w-full ${widthCls} bg-[var(--surface-solid)] backdrop-blur-2xl border-l border-[var(--line)] shadow-2xl`}
+      dataResizing={isResizing}
+      style={resizable && !isMobile ? { width: `${drawerWidth}px`, maxWidth: `${effectiveMaxWidthPx}px` } : undefined}
+      panelClassName={`relative h-full w-full ${widthCls} bg-[var(--surface-solid)] backdrop-blur-2xl border-l border-[var(--line)] shadow-2xl ${isResizing ? 'select-none' : ''}`}
     >
+      {resizable && !isMobile && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Ubah lebar panel (drag ke kiri/kanan, double-click untuk reset)"
+          aria-valuemin={minWidth}
+          aria-valuemax={effectiveMaxWidthPx}
+          aria-valuenow={drawerWidth}
+          tabIndex={0}
+          title="Geser tepi untuk memperlebar/memperkecil panel (double-click untuk reset)"
+          onPointerDown={startResize}
+          onDoubleClick={resetWidth}
+          onKeyDown={onHandleKeyDown}
+          className="hidden sm:flex group absolute inset-y-0 left-0 z-30 w-3 -ml-1.5 cursor-col-resize items-center justify-center touch-none focus-visible:outline-none"
+        >
+          <span
+            className={`w-1 h-12 rounded-full transition-colors duration-150 ${
+              isResizing
+                ? 'bg-[var(--ws-accent)] shadow-[0_0_10px_var(--ws-accent)]'
+                : 'bg-[var(--line-strong)]/60 group-hover:bg-[var(--ws-accent)] group-focus-visible:bg-[var(--ws-accent)]'
+            }`}
+          />
+        </div>
+      )}
       <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-start justify-between gap-3 shrink-0">
-        <div>
+        <div className="min-w-0">
           <h3 className="text-sm font-bold text-[var(--text)] font-display">{title}</h3>
           {subtitle && <p className="text-xs font-mono-tabular text-[var(--muted)] mt-0.5">{subtitle}</p>}
         </div>
@@ -303,7 +549,7 @@ export function SlideDrawer({
           type="button"
           onClick={onClose}
           aria-label="Tutup panel"
-          className="p-2 rounded-lg border border-[var(--line)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]"
+          className="p-2 rounded-lg border border-[var(--line)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
@@ -354,7 +600,7 @@ export function ToastStack({
     return (
       <div
         key={t.id}
-        className={`pointer-events-auto rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 text-xs ${cls}`}
+        className={`mecoptera-toast-in pointer-events-auto rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 text-xs ${cls}`}
       >
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
           {!t.title && <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${iconTone}`} />}

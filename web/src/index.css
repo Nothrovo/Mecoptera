@@ -171,51 +171,161 @@
   color: var(--text);
 }
 
-/* Native modal <dialog> containment & layout */
-dialog:modal {
-  overscroll-behavior: contain;
-}
-
-dialog::backdrop {
-  background: rgba(2, 6, 23, 0.52);
-  backdrop-filter: blur(2px);
-  overflow: hidden;
-  overscroll-behavior: contain;
-}
-
-dialog.mecoptera-dialog:not([open]) {
-  display: none !important;
-}
-
+/* Native modal <dialog> top-layer entry & exit animations */
 @layer components {
   dialog.mecoptera-dialog {
+    display: none;
+    opacity: 0;
     padding: 0;
     color: var(--text);
+    overscroll-behavior: contain;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: 240ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
+  }
+
+  dialog.mecoptera-dialog--drawer {
+    transition-duration: 280ms;
+  }
+
+  dialog.mecoptera-dialog[data-resizing="true"] {
+    transition: none !important;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    dialog.mecoptera-dialog--center,
+    dialog.mecoptera-dialog--top {
+      transform: scale(0.94) translateY(6px);
+    }
+
+    dialog.mecoptera-dialog--drawer {
+      transform: translateX(100%);
+    }
+  }
+
+  dialog.mecoptera-dialog[open] {
+    display: flex;
+    flex-direction: column;
   }
 
   dialog.mecoptera-dialog--center[open] {
-    display: flex;
-    flex-direction: column;
     margin: auto;
     max-width: calc(100vw - 2rem);
     max-height: calc(100dvh - 2rem);
   }
 
   dialog.mecoptera-dialog--top[open] {
-    display: flex;
-    flex-direction: column;
     margin: 5rem auto auto;
     max-width: calc(100vw - 2rem);
     max-height: calc(100dvh - 6rem);
   }
 
   dialog.mecoptera-dialog--drawer[open] {
-    display: flex;
-    flex-direction: column;
     margin: 0 0 0 auto;
     height: 100dvh;
     max-height: 100dvh;
     border-radius: 0;
+  }
+
+  :is(dialog.mecoptera-dialog[open]):where(:not([data-closing])) {
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  :is(dialog.mecoptera-dialog--center[open], dialog.mecoptera-dialog--top[open]):where(:not([data-closing])) {
+    @media (prefers-reduced-motion: no-preference) {
+      transform: scale(1) translateY(0);
+
+      @starting-style {
+        transform: scale(0.94) translateY(6px);
+      }
+    }
+  }
+
+  :is(dialog.mecoptera-dialog--drawer[open]):where(:not([data-closing])) {
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateX(0);
+
+      @starting-style {
+        transform: translateX(100%);
+      }
+    }
+  }
+
+  dialog.mecoptera-dialog::backdrop {
+    background-color: rgba(2, 6, 23, 0);
+    backdrop-filter: blur(0px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+    transition-property: background-color, backdrop-filter, display, overlay;
+    transition-duration: 260ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
+  }
+
+  :is(dialog.mecoptera-dialog[open]):where(:not([data-closing]))::backdrop {
+    background-color: rgba(2, 6, 23, 0.52);
+    backdrop-filter: blur(2px);
+
+    @starting-style {
+      background-color: rgba(2, 6, 23, 0);
+      backdrop-filter: blur(0px);
+    }
+  }
+}
+
+/* Soft pop-in animations for menus, popovers, inline panels, and toasts */
+@keyframes mecoptera-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes mecoptera-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mecoptera-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.mecoptera-pop-in {
+  transform-origin: top center;
+  animation: mecoptera-fade-in 100ms ease-out;
+}
+
+.mecoptera-toast-in {
+  animation: mecoptera-fade-in 100ms ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mecoptera-pop-in {
+    animation: mecoptera-pop-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .mecoptera-toast-in {
+    animation: mecoptera-toast-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
 
@@ -232,17 +342,19 @@ dialog.mecoptera-dialog:not([open]) {
   }
 }
 
-/* Respect reduced motion preferences globally */
+/* Respect reduced motion preferences gently per Modern Web Guidance */
 @media (prefers-reduced-motion: reduce) {
   .animate-burning-shield,
   .typing-cursor {
     animation: none;
   }
 
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+  dialog.mecoptera-dialog,
+  dialog.mecoptera-dialog::backdrop {
+    transition-duration: 100ms;
+  }
+
+  html {
+    scroll-behavior: auto;
   }
 }
