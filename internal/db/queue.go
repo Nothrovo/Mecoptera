@@ -119,7 +119,7 @@ func EnqueueBatch(ctx context.Context, pool *pgxpool.Pool, batch EnqueueBatchInp
 			gpu = normalizeGPUID(job.GPUHostID)
 		}
 		mode := "reporting"
-		if ws == "asoc" && strings.EqualFold(strings.TrimSpace(job.Mode), "repeating") {
+		if ws != "soc" && strings.EqualFold(strings.TrimSpace(job.Mode), "repeating") {
 			mode = "repeating"
 		}
 

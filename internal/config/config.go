@@ -30,6 +30,7 @@ type Config struct {
 	GotenbergURL    string
 	IRISBaseURL     string
 	SOCIRISBaseURL  string
+	POCIRISBaseURL  string
 	AuthEnabled       bool
 	SessionTTLHours   int
 	CookieSecure      bool
@@ -70,6 +71,7 @@ func Load() Config {
 		GotenbergURL:      strings.TrimRight(envStr("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
 		IRISBaseURL:       strings.TrimRight(strings.TrimSpace(os.Getenv("ASOC_IRIS_BASE_URL")), "/"),
 		SOCIRISBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("SOC_IRIS_BASE_URL")), "/"),
+		POCIRISBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("POC_IRIS_BASE_URL")), "/"),
 		AuthEnabled:       envBool("AUTH_ENABLED", true),
 		SessionTTLHours:   envInt("SESSION_TTL_HOURS", 168),
 		CookieSecure:      envBool("COOKIE_SECURE", false),

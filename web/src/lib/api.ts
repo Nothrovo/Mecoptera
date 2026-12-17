@@ -146,8 +146,10 @@ export interface MetaResponse {
   gotenbergUrl: string;
   irisBaseUrl: string;
   socIrisBaseUrl?: string;
+  pocIrisBaseUrl?: string;
   irisApiVersion?: 'v2' | 'v3';
   socIrisApiVersion?: 'v2' | 'v3';
+  pocIrisApiVersion?: 'v2' | 'v3';
   gpuHosts: GpuHostSummary[];
   workspaces: WorkspaceSummary[];
 }
@@ -184,7 +186,7 @@ export interface QueueFailsafeState {
 
 export interface PipelineRunSummary {
   id: string;
-  workspace: 'asoc' | 'soc';
+  workspace: 'asoc' | 'soc' | 'poc';
   mode: 'reporting' | 'repeating';
   tenant: string;
   ticketNumber: string;
@@ -668,6 +670,8 @@ export interface StudioOverviewResponse {
       irisVerifyTls?: boolean;
       socIrisBaseUrl?: string;
       socIrisVerifyTls?: boolean;
+      pocIrisBaseUrl?: string;
+      pocIrisVerifyTls?: boolean;
     };
     stages?: Array<{ key: string; label: string; enabled: boolean; order?: number }>;
     delivery_channels?: Array<{ key: string; label: string; enabled: boolean; order: number }>;
@@ -1242,7 +1246,11 @@ export const updateStudioPipelineConfig = (key: string, value: unknown) =>
     method: 'PUT',
     body: JSON.stringify({ value }),
   });
-export const testIrisConnection = (payload: { workspace: 'asoc' | 'soc'; baseUrl?: string; verifyTls?: boolean }) =>
+export const testIrisConnection = (payload: {
+  workspace: 'asoc' | 'soc' | 'poc';
+  baseUrl?: string;
+  verifyTls?: boolean;
+}) =>
   request<IrisProbeResult>('/api/integrations/iris/test', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -1265,7 +1273,7 @@ export const resetStudioPrompt = (key: string) =>
     { method: 'POST', body: JSON.stringify({}) },
   );
 export const previewPromptPdf = async (payload: {
-  workspace?: 'asoc' | 'soc';
+  workspace?: 'asoc' | 'soc' | 'poc';
   markdown?: string;
   headerTemplate?: string;
   reportTemplateBody?: string;

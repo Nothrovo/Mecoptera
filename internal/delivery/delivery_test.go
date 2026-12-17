@@ -838,3 +838,38 @@ func TestSheetsQuotesSpaceTabAndTelegramRedactsBotTokenOnError(t *testing.T) {
 		t.Fatalf("Telegram error leaked bot token: %v", tgErr)
 	}
 }
+
+func TestPOCWorkspaceNormalizationAndSMTPFallback(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", "asoc"},
+		{"asoc", "asoc"},
+		{"soc", "soc"},
+		{"POC", "poc"},
+		{" poc ", "poc"},
+	} {
+		if got := normalizeDeliveryWorkspace(tc.in); got != tc.want {
+			t.Fatalf("normalizeDeliveryWorkspace(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	t.Setenv("SMTP_HOST", "mail.asoc.example")
+	t.Setenv("SMTP_USER", "asoc@example.com")
+	t.Setenv("SOC_SMTP_HOST", "mail.soc.example")
+
+	orch := &Orchestrator{}
+	pocCfg := orch.loadSMTPConfig(context.Background(), "poc")
+	if pocCfg.Host != "mail.asoc.example" || pocCfg.Username != "asoc@example.com" {
+		t.Fatalf("expected POC SMTP fallback to ASOC env, got %+v", pocCfg)
+	}
+	if pocCfg.FromName != "POC Mecoptera" {
+		t.Fatalf("expected POC default FromName, got %q", pocCfg.FromName)
+	}
+
+	socCfg := orch.loadSMTPConfig(context.Background(), "soc")
+	if socCfg.Host != "mail.soc.example" {
+		t.Fatalf("expected SOC SMTP host, got %+v", socCfg)
+	}
+}

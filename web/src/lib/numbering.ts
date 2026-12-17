@@ -74,7 +74,7 @@ export function lookupTenantLastTicket(
 export function recomputeDraftAutoNumbers(
   drafts: IntakeDraftCard[],
   counters: CounterSnapshot | undefined,
-  workspace: 'asoc' | 'soc',
+  workspace: 'asoc' | 'soc' | 'poc',
   tenants: Array<{ key: string; label: string }>,
   skipCardId?: string,
 ): IntakeDraftCard[] {

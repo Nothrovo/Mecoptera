@@ -264,6 +264,7 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 		gotenbergURL := deps.Config.GotenbergURL
 		irisBaseURL := deps.Config.IRISBaseURL
 		socIrisBaseURL := deps.Config.SOCIRISBaseURL
+		pocIrisBaseURL := deps.Config.POCIRISBaseURL
 
 		if deps.Pool != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -274,10 +275,11 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 				var rt struct {
 					NeuropteraBaseURL       string `json:"neuropteraBaseUrl"`
 					LegacyNeuropetraBaseURL string `json:"neuropetraBaseUrl"`
-					IPIntelURL        string `json:"ipIntelUrl"`
-					GotenbergURL      string `json:"gotenbergUrl"`
-					IRISBaseURL       string `json:"irisBaseUrl"`
-					SOCIRISBaseURL    string `json:"socIrisBaseUrl"`
+					IPIntelURL              string `json:"ipIntelUrl"`
+					GotenbergURL            string `json:"gotenbergUrl"`
+					IRISBaseURL             string `json:"irisBaseUrl"`
+					SOCIRISBaseURL          string `json:"socIrisBaseUrl"`
+					POCIRISBaseURL          string `json:"pocIrisBaseUrl"`
 				}
 				if json.Unmarshal(rtRaw, &rt) == nil {
 					if v := strings.TrimRight(strings.TrimSpace(rt.NeuropteraBaseURL), "/"); v != "" {
@@ -296,6 +298,9 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 					}
 					if v := strings.TrimRight(strings.TrimSpace(rt.SOCIRISBaseURL), "/"); v != "" {
 						socIrisBaseURL = v
+					}
+					if v := strings.TrimRight(strings.TrimSpace(rt.POCIRISBaseURL), "/"); v != "" {
+						pocIrisBaseURL = v
 					}
 				}
 			}
@@ -325,9 +330,11 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 
 		irisApiVer := "v2"
 		socIrisApiVer := "v2"
+		pocIrisApiVer := "v2"
 		if deps.IRIS != nil {
 			irisApiVer = string(deps.IRIS.CachedAPIVersion(r.Context(), "asoc"))
 			socIrisApiVer = string(deps.IRIS.CachedAPIVersion(r.Context(), "soc"))
+			pocIrisApiVer = string(deps.IRIS.CachedAPIVersion(r.Context(), "poc"))
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -338,8 +345,10 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 			"gotenbergUrl":      gotenbergURL,
 			"irisBaseUrl":       irisBaseURL,
 			"socIrisBaseUrl":    socIrisBaseURL,
+			"pocIrisBaseUrl":    pocIrisBaseURL,
 			"irisApiVersion":    irisApiVer,
 			"socIrisApiVersion": socIrisApiVer,
+			"pocIrisApiVersion": pocIrisApiVer,
 			"gpuHosts":          gpus,
 			"workspaces":        workspaces,
 		})

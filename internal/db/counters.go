@@ -37,12 +37,16 @@ type ReserveCounterResult struct {
 	Counters       CounterSnapshot `json:"counters"`
 }
 
-// NormalizeWorkspace maps workspace keys safely to "asoc" or "soc".
+// NormalizeWorkspace maps workspace keys safely to "asoc", "soc", or "poc".
 func NormalizeWorkspace(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "soc") {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "soc":
 		return "soc"
+	case "poc":
+		return "poc"
+	default:
+		return "asoc"
 	}
-	return "asoc"
 }
 
 // GetCounters returns current shared counters for a workspace.

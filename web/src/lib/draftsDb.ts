@@ -21,7 +21,7 @@ export interface RepeatOptionsDraft {
 
 export interface IntakeDraftCard {
   id: string;
-  workspace: 'asoc' | 'soc';
+  workspace: 'asoc' | 'soc' | 'poc';
   mode: 'reporting' | 'repeating';
   tenant: string;
   ticketNumber: string;
@@ -44,7 +44,7 @@ const STORE_NAME = 'drafts';
 const FALLBACK_KEY = 'diptera_v3_drafts_fallback';
 const RAW_TTL_MS = 24 * 60 * 60 * 1000;
 
-export function createEmptyDraft(workspace: 'asoc' | 'soc', defaultTenant = ''): IntakeDraftCard {
+export function createEmptyDraft(workspace: 'asoc' | 'soc' | 'poc', defaultTenant = ''): IntakeDraftCard {
   return {
     id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     workspace,
@@ -62,8 +62,8 @@ export function createEmptyDraft(workspace: 'asoc' | 'soc', defaultTenant = ''):
       updateIrisSummary: true,
       requireApproval: true,
       sendEmailPdf: true,
-      uploadGdoc: workspace === 'asoc',
-      appendSheet: workspace === 'asoc',
+      uploadGdoc: workspace !== 'soc',
+      appendSheet: workspace !== 'soc',
     },
     savedAt: Date.now(),
     statusType: 'idle',

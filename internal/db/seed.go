@@ -156,6 +156,9 @@ func seedWorkspaces(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := pool.Exec(ctx, q, "soc", "SOC (Charlie Unified)", "auto_iris", false, "header_soc", "[]", string(socDelivery), string(sheetBytes)); err != nil {
 		return fmt.Errorf("seed workspace soc: %w", err)
 	}
+	if _, err := pool.Exec(ctx, q, "poc", "POC (Proof of Concept)", "auto_iris", true, "header_asoc", "[]", string(asocDelivery), string(sheetBytes)); err != nil {
+		return fmt.Errorf("seed workspace poc: %w", err)
+	}
 	return nil
 }
 
@@ -175,6 +178,8 @@ func seedPipelineConfigs(ctx context.Context, pool *pgxpool.Pool, cfg config.Con
 			"irisVerifyTls":            cfg.IRISVerifyTLS,
 			"socIrisBaseUrl":           cfg.SOCIRISBaseURL,
 			"socIrisVerifyTls":         cfg.IRISVerifyTLS,
+			"pocIrisBaseUrl":           cfg.POCIRISBaseURL,
+			"pocIrisVerifyTls":         cfg.IRISVerifyTLS,
 		},
 		"stages": []map[string]any{
 			{"key": "intake", "label": "Intake & Dedup", "enabled": true, "order": 1},

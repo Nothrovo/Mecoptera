@@ -67,9 +67,9 @@ function formatDurationCompact(ms?: number): string {
   return remMins > 0 ? `${hours}j ${remMins}m` : `${hours}j`;
 }
 
-export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' }) {
+export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) {
   const [period, setPeriod] = useState<StatsPeriodKey>('week');
-  const [wsScope, setWsScope] = useState<'all' | 'asoc' | 'soc'>(workspace);
+  const [wsScope, setWsScope] = useState<'all' | 'asoc' | 'soc' | 'poc'>(workspace);
   const [sortBy, setSortBy] = useState<SortMetric>('alerts');
 
   const statsQ = useQuery({
@@ -117,12 +117,13 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' }) {
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={wsScope}
-            onChange={(e) => setWsScope(e.target.value as 'all' | 'asoc' | 'soc')}
+            onChange={(e) => setWsScope(e.target.value as 'all' | 'asoc' | 'soc' | 'poc')}
             className="h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium"
           >
             <option value="all">Semua Workspace</option>
             <option value="asoc">ASOC</option>
             <option value="soc">SOC</option>
+            <option value="poc">POC</option>
           </select>
 
           <div className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]">

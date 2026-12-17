@@ -63,7 +63,7 @@ func TestIRISClientLiveAndSandbox(t *testing.T) {
 }
 
 func TestIRISClientWorkspaceRouting(t *testing.T) {
-	var asocHits, socHits int
+	var asocHits, socHits, pocHits int
 	asocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer key-asoc" {
 			t.Errorf("asoc expected key-asoc, got %q", r.Header.Get("Authorization"))
@@ -84,18 +84,36 @@ func TestIRISClientWorkspaceRouting(t *testing.T) {
 	}))
 	defer socSrv.Close()
 
+	pocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer key-poc" {
+			t.Errorf("poc expected key-poc, got %q", r.Header.Get("Authorization"))
+		}
+		pocHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"case_id":303}}`))
+	}))
+	defer pocSrv.Close()
+
 	c := NewClient(asocSrv.URL, "", false)
 	c.SetBaseURLResolver(func(_ context.Context, ws string) string {
-		if ws == "soc" {
+		switch ws {
+		case "soc":
 			return socSrv.URL
+		case "poc":
+			return pocSrv.URL
+		default:
+			return asocSrv.URL
 		}
-		return asocSrv.URL
 	})
 	c.SetAPIKeyResolver(func(ctx context.Context) string {
-		if WorkspaceFromContext(ctx) == "soc" {
+		switch WorkspaceFromContext(ctx) {
+		case "soc":
 			return "key-soc"
+		case "poc":
+			return "key-poc"
+		default:
+			return "key-asoc"
 		}
-		return "key-asoc"
 	})
 
 	idA, err := c.CreateCase(WithWorkspace(context.Background(), "asoc"), CreateCaseInput{CaseName: "ASOC Case"})
@@ -106,8 +124,12 @@ func TestIRISClientWorkspaceRouting(t *testing.T) {
 	if err != nil || idS != "202" {
 		t.Fatalf("expected SOC case ID 202, got %q err=%v", idS, err)
 	}
-	if asocHits != 1 || socHits != 1 {
-		t.Fatalf("expected 1 ASOC hit and 1 SOC hit, got asoc=%d soc=%d", asocHits, socHits)
+	idP, err := c.CreateCase(WithWorkspace(context.Background(), "poc"), CreateCaseInput{CaseName: "POC Case"})
+	if err != nil || idP != "303" {
+		t.Fatalf("expected POC case ID 303, got %q err=%v", idP, err)
+	}
+	if asocHits != 1 || socHits != 1 || pocHits != 1 {
+		t.Fatalf("expected 1 hit each, got asoc=%d soc=%d poc=%d", asocHits, socHits, pocHits)
 	}
 }
 

@@ -48,22 +48,30 @@ func IsDryRun(ctx context.Context) bool {
 	return v
 }
 
-// WithWorkspace tags a context with the target Diptera workspace ("asoc" or "soc").
+// WithWorkspace tags a context with the target Diptera workspace ("asoc", "soc", or "poc").
 func WithWorkspace(ctx context.Context, workspace string) context.Context {
 	ws := "asoc"
-	if strings.EqualFold(strings.TrimSpace(workspace), "soc") {
+	switch strings.ToLower(strings.TrimSpace(workspace)) {
+	case "soc":
 		ws = "soc"
+	case "poc":
+		ws = "poc"
 	}
 	return context.WithValue(ctx, workspaceCtxKey{}, ws)
 }
 
-// WorkspaceFromContext returns the normalized workspace ("asoc" or "soc") stored in ctx.
+// WorkspaceFromContext returns the normalized workspace ("asoc", "soc", or "poc") stored in ctx.
 func WorkspaceFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return "asoc"
 	}
-	if v, ok := ctx.Value(workspaceCtxKey{}).(string); ok && strings.EqualFold(v, "soc") {
-		return "soc"
+	if v, ok := ctx.Value(workspaceCtxKey{}).(string); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "soc":
+			return "soc"
+		case "poc":
+			return "poc"
+		}
 	}
 	return "asoc"
 }
@@ -427,8 +435,11 @@ func (c *Client) ProbeConnection(ctx context.Context, workspace string, override
 	key := c.resolveAPIKey(wsCtx)
 	if key == "" {
 		secKey := "iris_api_key"
-		if strings.EqualFold(WorkspaceFromContext(wsCtx), "soc") {
+		switch WorkspaceFromContext(wsCtx) {
+		case "soc":
 			secKey = "soc_iris_api_key"
+		case "poc":
+			secKey = "poc_iris_api_key"
 		}
 		return ProbeResult{
 			OK:         false,
@@ -1101,10 +1112,14 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, dst 
 	ws := WorkspaceFromContext(ctx)
 	key := c.resolveAPIKey(ctx)
 	if !c.isDry(ctx) && key == "" {
-		if ws == "soc" {
+		switch ws {
+		case "soc":
 			return fmt.Errorf("SOC_IRIS_API_KEY belum dikonfigurasi (isi secret soc_iris_api_key di menu Pengaturan)")
+		case "poc":
+			return fmt.Errorf("POC_IRIS_API_KEY belum dikonfigurasi (isi secret poc_iris_api_key di menu Pengaturan)")
+		default:
+			return fmt.Errorf("IRIS_API_KEY belum dikonfigurasi (isi secret iris_api_key di menu Pengaturan)")
 		}
-		return fmt.Errorf("IRIS_API_KEY belum dikonfigurasi (isi secret iris_api_key di menu Pengaturan)")
 	}
 	status, _, raw, err := c.doRawHTTP(ctx, method, baseURL+path, key, body)
 	if err != nil {

@@ -223,7 +223,9 @@ export function App() {
       if (prevAt && now - prevAt < 4000) return;
       seenNotifRef.current.set(dedupKey, now);
 
-      const wsTarget = ev.workspace === 'soc' ? 'soc' : ev.workspace === 'asoc' ? 'asoc' : undefined;
+      const wsNorm = ev.workspace?.toLowerCase();
+      const wsTarget: WorkspaceKey | undefined =
+        wsNorm === 'soc' || wsNorm === 'poc' || wsNorm === 'asoc' ? wsNorm : undefined;
       const openApproval = ev.approvalId
         ? () => {
             if (wsTarget) setWorkspace(wsTarget);
@@ -303,10 +305,11 @@ export function App() {
 
   const handleRepeatFromMeta = useCallback(
     async (meta: { workspace?: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => {
-      const targetWs: WorkspaceKey = meta.workspace === 'soc' ? 'soc' : 'asoc';
+      const wsRaw = (meta.workspace || '').toLowerCase();
+      const targetWs: WorkspaceKey = wsRaw === 'soc' ? 'soc' : wsRaw === 'poc' ? 'poc' : 'asoc';
       const { drafts: existing } = await loadDrafts();
       const card = createEmptyDraft(targetWs, meta.tenant ?? '');
-      card.mode = targetWs === 'asoc' ? 'repeating' : 'reporting';
+      card.mode = targetWs !== 'soc' ? 'repeating' : 'reporting';
       card.ticketNumber = (meta.ticketNumber ?? '').trim();
       card.ticketAuto = !card.ticketNumber;
       card.autoNumber = !card.ticketNumber;
@@ -320,7 +323,7 @@ export function App() {
       window.dispatchEvent(new CustomEvent('diptera:drafts-updated', { detail: { draftId: card.id, mode: card.mode } }));
       pushToast(
         'success',
-        `${targetWs === 'asoc' ? 'Draft Repeating' : 'Draft Duplikat'} disiapkan (${card.tenant || targetWs.toUpperCase()}${card.irisCaseId ? ` · IRIS #${card.irisCaseId}` : ''}) — silakan tempel raw log`,
+        `${targetWs !== 'soc' ? 'Draft Repeating' : 'Draft Duplikat'} disiapkan (${card.tenant || targetWs.toUpperCase()}${card.irisCaseId ? ` · IRIS #${card.irisCaseId}` : ''}) — silakan tempel raw log`,
       );
     },
     [pushToast, setActiveNav],
@@ -359,9 +362,17 @@ export function App() {
   const isAdmin = user.role === 'admin';
   const sandboxMode = metaQ.data?.sandboxMode ?? healthQ.data?.sandboxMode ?? false;
   const workspaceIrisBaseUrl =
-    workspace === 'soc' ? metaQ.data?.socIrisBaseUrl || metaQ.data?.irisBaseUrl : metaQ.data?.irisBaseUrl;
+    workspace === 'soc'
+      ? metaQ.data?.socIrisBaseUrl || metaQ.data?.irisBaseUrl
+      : workspace === 'poc'
+        ? metaQ.data?.pocIrisBaseUrl || ''
+        : metaQ.data?.irisBaseUrl;
   const workspaceIrisApiVersion =
-    workspace === 'soc' ? metaQ.data?.socIrisApiVersion : metaQ.data?.irisApiVersion;
+    workspace === 'soc'
+      ? metaQ.data?.socIrisApiVersion
+      : workspace === 'poc'
+        ? metaQ.data?.pocIrisApiVersion
+        : metaQ.data?.irisApiVersion;
   const activeQueueCount = (queueQ.data?.items ?? []).filter((r) => ['queued', 'running', 'delivering'].includes(r.status)).length;
   const pendingApprovalCount = approvalsQ.data?.counts.pending ?? 0;
 
@@ -528,7 +539,7 @@ export function App() {
         <RejectionBanner
           items={rejectionsQ.data?.items ?? []}
           onOpenApproval={(approvalId, ws) => {
-            if (ws === 'asoc' || ws === 'soc') setWorkspace(ws);
+            if (ws === 'asoc' || ws === 'soc' || ws === 'poc') setWorkspace(ws);
             navigate('approvals', { approvalId });
           }}
           onToast={pushToast}

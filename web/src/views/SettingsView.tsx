@@ -207,7 +207,7 @@ export function SettingsView({
   const secretsQ = useQuery({ queryKey: ['studio-secrets'], queryFn: listStudioSecrets });
   const wazuhQ = useQuery({ queryKey: ['wazuh-config'], queryFn: getWazuhConfig });
   const usersQ = useQuery({ queryKey: ['users'], queryFn: listUsers });
-  const [tenantWs, setTenantWs] = useState<'asoc' | 'soc'>('asoc');
+  const [tenantWs, setTenantWs] = useState<'asoc' | 'soc' | 'poc'>('asoc');
   const wsCountersQ = useQuery({
     queryKey: ['counters', tenantWs],
     queryFn: () => getCounters(tenantWs) as Promise<CounterSnapshot>,
@@ -227,8 +227,10 @@ export function SettingsView({
     irisVerifyTls: true,
     socIrisBaseUrl: '',
     socIrisVerifyTls: true,
+    pocIrisBaseUrl: '',
+    pocIrisVerifyTls: true,
   });
-  const [storageWs, setStorageWs] = useState<'asoc' | 'soc'>('asoc');
+  const [storageWs, setStorageWs] = useState<'asoc' | 'soc' | 'poc'>('asoc');
   const [sheetId, setSheetId] = useState('');
   const [sheetName, setSheetName] = useState('MTTD');
   const [sheetCols, setSheetCols] = useState<SheetColumnConfig[]>(() =>
@@ -309,6 +311,8 @@ export function SettingsView({
         irisVerifyTls: typeof rt.irisVerifyTls === 'boolean' ? rt.irisVerifyTls : true,
         socIrisBaseUrl: rt.socIrisBaseUrl || '',
         socIrisVerifyTls: typeof rt.socIrisVerifyTls === 'boolean' ? rt.socIrisVerifyTls : true,
+        pocIrisBaseUrl: rt.pocIrisBaseUrl || '',
+        pocIrisVerifyTls: typeof rt.pocIrisVerifyTls === 'boolean' ? rt.pocIrisVerifyTls : true,
       });
     }
     const targetWs = studioQ.data?.workspaceProfiles.find((w) => w.workspace === storageWs);
@@ -352,14 +356,24 @@ export function SettingsView({
     }
   }, [wazuhQ.data]);
 
-  const [irisTestResults, setIrisTestResults] = useState<Partial<Record<'asoc' | 'soc', IrisProbeResult>>>({});
-  const [testingIrisWs, setTestingIrisWs] = useState<'asoc' | 'soc' | null>(null);
+  const [irisTestResults, setIrisTestResults] = useState<Partial<Record<'asoc' | 'soc' | 'poc', IrisProbeResult>>>({});
+  const [testingIrisWs, setTestingIrisWs] = useState<'asoc' | 'soc' | 'poc' | null>(null);
 
-  const handleTestIris = async (ws: 'asoc' | 'soc') => {
+  const handleTestIris = async (ws: 'asoc' | 'soc' | 'poc') => {
     setTestingIrisWs(ws);
     try {
-      const baseUrl = ws === 'soc' ? rtForm.socIrisBaseUrl.trim() : rtForm.irisBaseUrl.trim();
-      const verifyTls = ws === 'soc' ? rtForm.socIrisVerifyTls : rtForm.irisVerifyTls;
+      const baseUrl =
+        ws === 'soc'
+          ? rtForm.socIrisBaseUrl.trim()
+          : ws === 'poc'
+            ? rtForm.pocIrisBaseUrl.trim()
+            : rtForm.irisBaseUrl.trim();
+      const verifyTls =
+        ws === 'soc'
+          ? rtForm.socIrisVerifyTls
+          : ws === 'poc'
+            ? rtForm.pocIrisVerifyTls
+            : rtForm.irisVerifyTls;
       const res = await testIrisConnection({ workspace: ws, baseUrl, verifyTls });
       setIrisTestResults((prev) => ({ ...prev, [ws]: res }));
       if (res.ok) {
@@ -501,8 +515,8 @@ export function SettingsView({
                   ...t,
                   label: newTenLabel.trim(),
                   irisCustomerId: Number(newTenIris) || 1,
-                  gdocFolderId: tenantWs === 'asoc' ? cleanGdoc : t.gdocFolderId,
-                  rawFolderId: tenantWs === 'asoc' ? cleanRaw : t.rawFolderId,
+                  gdocFolderId: tenantWs !== 'soc' ? cleanGdoc : t.gdocFolderId,
+                  rawFolderId: tenantWs !== 'soc' ? cleanRaw : t.rawFolderId,
                   emails,
                 }
               : t,
@@ -513,8 +527,8 @@ export function SettingsView({
               key,
               label: newTenLabel.trim(),
               irisCustomerId: Number(newTenIris) || 1,
-              gdocFolderId: tenantWs === 'asoc' ? cleanGdoc : '',
-              rawFolderId: tenantWs === 'asoc' ? cleanRaw : '',
+              gdocFolderId: tenantWs !== 'soc' ? cleanGdoc : '',
+              rawFolderId: tenantWs !== 'soc' ? cleanRaw : '',
               emails,
             },
           ];
@@ -699,6 +713,7 @@ export function SettingsView({
     key:
       | 'iris_api_key'
       | 'soc_iris_api_key'
+      | 'poc_iris_api_key'
       | 'smtp_config'
       | 'soc_smtp_config'
       | 'telegram_config'
@@ -714,6 +729,10 @@ export function SettingsView({
       case 'soc_iris_api_key':
         setSecVal('');
         setSecDesc('DFIR-IRIS SOC API Key (Bearer Token)');
+        break;
+      case 'poc_iris_api_key':
+        setSecVal('');
+        setSecDesc('DFIR-IRIS POC API Key (Bearer Token)');
         break;
       case 'smtp_config':
         setSecVal(
@@ -940,6 +959,56 @@ export function SettingsView({
                       </div>
                     )}
                   </div>
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="space-y-1 block">
+                      <span className="font-semibold text-[var(--text-2)] flex items-center justify-between gap-2">
+                        <span>DFIR-IRIS POC Base URL</span>
+                        <button
+                          type="button"
+                          disabled={testingIrisWs !== null}
+                          onClick={() => void handleTestIris('poc')}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[11px] font-semibold text-[var(--ws-accent-text)] hover:opacity-90 disabled:opacity-50"
+                        >
+                          <PlugZap className="w-3 h-3" />
+                          {testingIrisWs === 'poc' ? 'Menguji...' : 'Test IRIS POC'}
+                        </button>
+                      </span>
+                      <input
+                        type="text"
+                        value={rtForm.pocIrisBaseUrl}
+                        onChange={(e) => setRtForm((p) => ({ ...p, pocIrisBaseUrl: e.target.value }))}
+                        placeholder="https://iris-poc.example.com"
+                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)] pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={rtForm.pocIrisVerifyTls}
+                        onChange={(e) => {
+                          setRtForm((p) => ({ ...p, pocIrisVerifyTls: e.target.checked }));
+                          setIrisTestResults((prev) => ({ ...prev, poc: undefined }));
+                        }}
+                      />
+                      <span>Verifikasi Sertifikat TLS (HTTPS Strict)</span>
+                    </label>
+                    <p className="text-[11px] text-[var(--muted)] pl-5">
+                      Nonaktifkan jika mengakses DFIR-IRIS POC via IP internal atau sertifikat self-signed / kedaluwarsa.
+                    </p>
+                    {irisTestResults.poc && (
+                      <div
+                        className={`text-[11px] font-mono-tabular px-2 py-1 rounded border ${
+                          irisTestResults.poc.ok
+                            ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
+                            : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
+                        }`}
+                      >
+                        {irisTestResults.poc.ok
+                          ? `Terhubung · DFIR-IRIS ${irisTestResults.poc.apiVersion.toUpperCase()} (${irisTestResults.poc.irisVersion || 'OK'}) · ${irisTestResults.poc.latencyMs} ms`
+                          : irisTestResults.poc.error || 'Koneksi IRIS POC gagal'}
+                      </div>
+                    )}
+                  </div>
                   <label className="space-y-1">
                     <span className="font-semibold text-[var(--text-2)]">IP-Intel Sidecar URL</span>
                     <input
@@ -1079,7 +1148,7 @@ export function SettingsView({
                 title={`Penyimpanan Google Drive — Laporan & Alert JSON (${storageWs.toUpperCase()})`}
                 action={
                   <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                    {(['asoc', 'soc'] as const).map((ws) => (
+                    {(['asoc', 'soc', 'poc'] as const).map((ws) => (
                       <button
                         key={ws}
                         type="button"
@@ -1223,7 +1292,7 @@ export function SettingsView({
                 title={`Google Sheets Tracker & Kolom Fleksibel (${storageWs.toUpperCase()})`}
                 action={
                   <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                    {(['asoc', 'soc'] as const).map((ws) => (
+                    {(['asoc', 'soc', 'poc'] as const).map((ws) => (
                       <button
                         key={ws}
                         type="button"
@@ -1536,7 +1605,7 @@ export function SettingsView({
                 title={`Daftar Tenant & Routing ${tenantWs.toUpperCase()}`}
                 action={
                   <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                    {(['asoc', 'soc'] as const).map((ws) => (
+                    {(['asoc', 'soc', 'poc'] as const).map((ws) => (
                       <button
                         key={ws}
                         type="button"
@@ -1568,6 +1637,11 @@ export function SettingsView({
                       Workspace SOC terhubung ke DFIR-IRIS SOC &amp; Email SMTP SOC (tidak mengirim ke Google Docs / Drive / Google Sheets).
                     </div>
                   )}
+                  {tenantWs === 'poc' && (
+                    <div className="px-3 py-2 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-xs text-[var(--ws-accent-text)]">
+                      Workspace POC memiliki daftar tenant, counter tiket, DFIR-IRIS POC, folder Google Drive, dan Google Sheets terpisah dari ASOC (Wazuh &amp; SMTP mengikuti ASOC).
+                    </div>
+                  )}
 
                   <div className="overflow-x-auto border border-[var(--line)] rounded-xl">
                     <table className="w-full text-xs border-collapse">
@@ -1577,7 +1651,7 @@ export function SettingsView({
                           <th className="py-2.5 px-3">Label</th>
                           <th className="py-2.5 px-3">IRIS Customer</th>
                           <th className="py-2.5 px-3">Email Penerima</th>
-                          {tenantWs === 'asoc' && <th className="py-2.5 px-3">Folder GDoc / Raw</th>}
+                          {tenantWs !== 'soc' && <th className="py-2.5 px-3">Folder GDoc / Raw</th>}
                           <th className="py-2.5 px-3 text-right">Aksi</th>
                         </tr>
                       </thead>
@@ -1585,7 +1659,7 @@ export function SettingsView({
                         {activeTenants.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={tenantWs === 'asoc' ? 6 : 5}
+                              colSpan={tenantWs !== 'soc' ? 6 : 5}
                               className="py-5 px-3 text-center text-[var(--muted)]"
                             >
                               Belum ada tenant di workspace {tenantWs.toUpperCase()}. Tambahkan lewat form di bawah.
@@ -1600,7 +1674,7 @@ export function SettingsView({
                               <td className="py-2.5 px-3 font-mono-tabular text-[var(--muted)] max-w-xs truncate">
                                 {(t.emails ?? []).length > 0 ? (t.emails ?? []).join(', ') : '(dari IRIS Customer / SMTP Vault)'}
                               </td>
-                              {tenantWs === 'asoc' && (
+                              {tenantWs !== 'soc' && (
                                 <td className="py-2.5 px-3 font-mono-tabular text-[var(--muted)] max-w-xs truncate">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     {t.gdocFolderId ? (
@@ -1736,7 +1810,7 @@ export function SettingsView({
                         placeholder="Email penerima (pisah koma, opsional)"
                         className="h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
                       />
-                      {tenantWs === 'asoc' && (
+                      {tenantWs !== 'soc' && (
                         <>
                           <input
                             type="text"
@@ -1764,7 +1838,7 @@ export function SettingsView({
                         {editingTenantKey ? `Perbarui Tenant ${editingTenantKey}` : `Simpan Tenant ${tenantWs.toUpperCase()}`}
                       </button>
                     </div>
-                    {tenantWs === 'asoc' && (
+                    {tenantWs !== 'soc' && (
                       <div className="text-[11px] text-[var(--muted)]">
                         Tip: Kolom Folder Drive mendukung ID folder langsung maupun URL penuh{' '}
                         <code className="font-mono-tabular">https://drive.google.com/drive/folders/...</code>.
@@ -2105,6 +2179,7 @@ export function SettingsView({
                         [
                           ['iris_api_key', 'IRIS ASOC Key'],
                           ['soc_iris_api_key', 'IRIS SOC Key'],
+                          ['poc_iris_api_key', 'IRIS POC Key'],
                           ['smtp_config', 'SMTP Email ASOC'],
                           ['soc_smtp_config', 'SMTP Email SOC'],
                           ['telegram_config', 'Telegram JSON'],
@@ -2165,7 +2240,7 @@ export function SettingsView({
                       type="text"
                       value={secKey}
                       onChange={(e) => setSecKey(e.target.value)}
-                      placeholder="Key (iris_api_key, soc_iris_api_key, smtp_config, soc_smtp_config, telegram_config)"
+                      placeholder="Key (iris_api_key, soc_iris_api_key, poc_iris_api_key, smtp_config, soc_smtp_config, telegram_config)"
                       className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
                     />
                     {secKey.trim() === 'smtp_config' ||

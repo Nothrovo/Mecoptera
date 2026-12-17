@@ -94,7 +94,7 @@ export function ApprovalView({
   onRepeatCase,
   onToast,
 }: {
-  workspace: 'asoc' | 'soc';
+  workspace: 'asoc' | 'soc' | 'poc';
   irisBaseUrl?: string;
   irisApiVersion?: 'v2' | 'v3';
   currentUserId?: string;
@@ -778,7 +778,7 @@ export function ApprovalView({
                       {enlarged ? 'Kecilkan' : 'Perbesar'}
                     </button>
 
-                    {(detail.status === 'rejected' || detail.status === 'denied') && onRepeatCase && detail.workspace === 'asoc' && (
+                    {(detail.status === 'rejected' || detail.status === 'denied') && onRepeatCase && detail.workspace !== 'soc' && (
                       <button
                         type="button"
                         onClick={() =>

@@ -35,7 +35,12 @@ func handleGetCounters(deps Dependencies) http.HandlerFunc {
 				writeError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"asoc": asoc, "soc": soc})
+			poc, err := db.GetCounters(r.Context(), deps.Pool, "poc")
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"asoc": asoc, "soc": soc, "poc": poc})
 			return
 		}
 		snap, err := db.GetCounters(r.Context(), deps.Pool, ws)

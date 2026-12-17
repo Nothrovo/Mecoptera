@@ -113,8 +113,11 @@ func main() {
 	irisClient.SetSandboxResolver(runtimeState.IsSandbox)
 	irisClient.SetBaseURLResolver(func(c context.Context, ws string) string {
 		target := cfg.IRISBaseURL
-		if ws == "soc" {
+		switch ws {
+		case "soc":
 			target = cfg.SOCIRISBaseURL
+		case "poc":
+			target = cfg.POCIRISBaseURL
 		}
 		if pool != nil {
 			qCtx, cancel := context.WithTimeout(c, 1500*time.Millisecond)
@@ -124,13 +127,19 @@ func main() {
 				var rt struct {
 					IRISBaseURL    string `json:"irisBaseUrl"`
 					SOCIRISBaseURL string `json:"socIrisBaseUrl"`
+					POCIRISBaseURL string `json:"pocIrisBaseUrl"`
 				}
 				if json.Unmarshal(raw, &rt) == nil {
-					if ws == "soc" {
+					switch ws {
+					case "soc":
 						if u := strings.TrimRight(strings.TrimSpace(rt.SOCIRISBaseURL), "/"); u != "" {
 							return u
 						}
-					} else {
+					case "poc":
+						if u := strings.TrimRight(strings.TrimSpace(rt.POCIRISBaseURL), "/"); u != "" {
+							return u
+						}
+					default:
 						if u := strings.TrimRight(strings.TrimSpace(rt.IRISBaseURL), "/"); u != "" {
 							return u
 						}
@@ -149,14 +158,22 @@ func main() {
 				var rt struct {
 					IRISVerifyTLS    *bool `json:"irisVerifyTls"`
 					SOCIRISVerifyTLS *bool `json:"socIrisVerifyTls"`
+					POCIRISVerifyTLS *bool `json:"pocIrisVerifyTls"`
 				}
 				if json.Unmarshal(raw, &rt) == nil {
-					if ws == "soc" {
+					switch ws {
+					case "soc":
 						if rt.SOCIRISVerifyTLS != nil {
 							return *rt.SOCIRISVerifyTLS
 						}
-					} else if rt.IRISVerifyTLS != nil {
-						return *rt.IRISVerifyTLS
+					case "poc":
+						if rt.POCIRISVerifyTLS != nil {
+							return *rt.POCIRISVerifyTLS
+						}
+					default:
+						if rt.IRISVerifyTLS != nil {
+							return *rt.IRISVerifyTLS
+						}
 					}
 				}
 			}
@@ -164,16 +181,23 @@ func main() {
 		return cfg.IRISVerifyTLS
 	})
 	irisClient.SetAPIKeyResolver(func(c context.Context) string {
-		if iris.WorkspaceFromContext(c) == "soc" {
+		switch iris.WorkspaceFromContext(c) {
+		case "soc":
 			if k, ok, err := secretStore.Get(c, "soc_iris_api_key"); err == nil && ok {
 				return k
 			}
 			return os.Getenv("SOC_IRIS_API_KEY")
+		case "poc":
+			if k, ok, err := secretStore.Get(c, "poc_iris_api_key"); err == nil && ok {
+				return k
+			}
+			return os.Getenv("POC_IRIS_API_KEY")
+		default:
+			if k, ok, err := secretStore.Get(c, "iris_api_key"); err == nil && ok {
+				return k
+			}
+			return os.Getenv("IRIS_API_KEY")
 		}
-		if k, ok, err := secretStore.Get(c, "iris_api_key"); err == nil && ok {
-			return k
-		}
-		return os.Getenv("IRIS_API_KEY")
 	})
 
 	googleOAuth := delivery.NewGoogleOAuthManager(secretStore)

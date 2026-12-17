@@ -3,7 +3,7 @@ import { avatarUrlForUser, type AuthUser } from '../../lib/api';
 import { UserAvatar } from '../ui/Primitives';
 
 export type ThemeMode = 'light' | 'dark';
-export type WorkspaceKey = 'asoc' | 'soc';
+export type WorkspaceKey = 'asoc' | 'soc' | 'poc';
 
 interface TopbarProps {
   theme: ThemeMode;
@@ -78,7 +78,7 @@ export function Topbar({
           aria-label="Pilih Workspace"
           className="h-[36px] inline-flex items-center p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]"
         >
-          {(['asoc', 'soc'] as const).map((ws) => {
+          {(['asoc', 'soc', 'poc'] as const).map((ws) => {
             const active = workspace === ws;
             return (
               <button

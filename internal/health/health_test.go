@@ -41,6 +41,7 @@ func TestHealthMatrixProbesMockServices(t *testing.T) {
 		NeuropteraURL:  srv.URL,
 		IRISBaseURL:    srv.URL,
 		SOCIRISBaseURL: srv.URL,
+		POCIRISBaseURL: srv.URL,
 	}
 
 	checker := NewChecker(nil, cfg, nil, nil)
@@ -56,7 +57,7 @@ func TestHealthMatrixProbesMockServices(t *testing.T) {
 			t.Fatalf("expected %s ok, got %+v", req, byKey[req])
 		}
 	}
-	for _, irisKey := range []string{"dfir_iris_asoc", "dfir_iris_soc"} {
+	for _, irisKey := range []string{"dfir_iris_asoc", "dfir_iris_soc", "dfir_iris_poc"} {
 		if byKey[irisKey].Status != "sandbox" {
 			t.Fatalf("expected %s sandbox, got %+v", irisKey, byKey[irisKey])
 		}

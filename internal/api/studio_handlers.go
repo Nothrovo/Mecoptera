@@ -527,7 +527,7 @@ func handleStudioPutSecret(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		if deps.IRIS != nil && (key == "iris_api_key" || key == "soc_iris_api_key") {
+		if deps.IRIS != nil && (key == "iris_api_key" || key == "soc_iris_api_key" || key == "poc_iris_api_key") {
 			deps.IRIS.InvalidateVersionCache()
 		}
 		if deps.Audit != nil {
@@ -550,7 +550,7 @@ func handleStudioDeleteSecret(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		if deps.IRIS != nil && (key == "iris_api_key" || key == "soc_iris_api_key") {
+		if deps.IRIS != nil && (key == "iris_api_key" || key == "soc_iris_api_key" || key == "poc_iris_api_key") {
 			deps.IRIS.InvalidateVersionCache()
 		}
 		user := auth.UserFromContext(r.Context())

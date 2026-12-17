@@ -424,6 +424,17 @@ func (o *Orchestrator) NotifyTelegramEvent(ctx context.Context, text string, san
 	_, _, _ = o.telegram.SendMessage(ctx, botTok, chatID, text, sandboxMode || o.isSandbox())
 }
 
+func normalizeDeliveryWorkspace(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "soc":
+		return "soc"
+	case "poc":
+		return "poc"
+	default:
+		return "asoc"
+	}
+}
+
 func (o *Orchestrator) executeChannel(
 	ctx context.Context,
 	snap runSnapshot,
@@ -434,7 +445,7 @@ func (o *Orchestrator) executeChannel(
 ) ChannelResult {
 	start := time.Now()
 	idem := IdempotencyKey(snap.ID, channel, snap.IRISCaseID)
-	isASOC := strings.EqualFold(snap.Workspace, "asoc")
+	supportsDriveAndSheets := !strings.EqualFold(snap.Workspace, "soc")
 
 	var status, ref, errMsg string
 	skipReason := ""
@@ -541,7 +552,7 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "gdoc_drive":
-		if !isASOC || !repeatFlag(snap.RepeatOptions, "uploadGdoc", wsp.DeliveryDefaults["uploadGdoc"]) {
+		if !supportsDriveAndSheets || !repeatFlag(snap.RepeatOptions, "uploadGdoc", wsp.DeliveryDefaults["uploadGdoc"]) {
 			skipReason = "Upload Google Doc dilewati oleh konfigurasi workspace"
 		} else {
 			tm := findTenantMeta(wsp.Tenants, snap.Tenant)
@@ -604,7 +615,7 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "raw_alert_drive":
-		if !isASOC || !repeatFlag(snap.RepeatOptions, "uploadRawAlert", wsp.DeliveryDefaults["uploadRawAlert"]) {
+		if !supportsDriveAndSheets || !repeatFlag(snap.RepeatOptions, "uploadRawAlert", wsp.DeliveryDefaults["uploadRawAlert"]) {
 			skipReason = "Upload Raw Alert JSON dilewati oleh konfigurasi"
 		} else {
 			tm := findTenantMeta(wsp.Tenants, snap.Tenant)
@@ -634,7 +645,7 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "sheets_mttd":
-		if !isASOC || !repeatFlag(snap.RepeatOptions, "appendSheet", wsp.DeliveryDefaults["appendSheet"]) {
+		if !supportsDriveAndSheets || !repeatFlag(snap.RepeatOptions, "appendSheet", wsp.DeliveryDefaults["appendSheet"]) {
 			skipReason = "Append Google Sheets MTTD dilewati oleh konfigurasi workspace"
 		} else {
 			sid := ExtractGoogleID(wsp.Sheet.SpreadsheetID)
@@ -695,7 +706,7 @@ func (o *Orchestrator) executeChannel(
 
 	case "telegram_notif":
 		notifyTG := wsp.DeliveryDefaults["notifyTelegram"] || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")
-		if !notifyTG || (!isASOC && strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")) {
+		if !notifyTG || (!supportsDriveAndSheets && strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")) {
 			skipReason = "Notifikasi Telegram tidak diperlukan untuk mode ini"
 		} else {
 			states, _ := o.ListChannelStates(ctx, snap.ID)
@@ -1142,9 +1153,9 @@ func (o *Orchestrator) shouldSendTelegramForRun(ctx context.Context, snap runSna
 	if !tgEnabled {
 		return false
 	}
-	isASOC := strings.EqualFold(snap.Workspace, "asoc")
+	isNonSOC := !strings.EqualFold(snap.Workspace, "soc")
 	notifyTG := wsp.DeliveryDefaults["notifyTelegram"] || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")
-	return notifyTG && (isASOC || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive"))
+	return notifyTG && (isNonSOC || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive"))
 }
 
 func (o *Orchestrator) composeTelegramMessageForStates(ctx context.Context, snap runSnapshot, failed []ChannelState, succeeded []string, retriedChannel string) (string, bool) {
@@ -1231,15 +1242,29 @@ func (o *Orchestrator) loadPromptContent(ctx context.Context, key string) string
 }
 
 func (o *Orchestrator) loadSMTPConfig(ctx context.Context, workspace string) SMTPConfig {
-	isSOC := strings.EqualFold(strings.TrimSpace(workspace), "soc")
+	ws := normalizeDeliveryWorkspace(workspace)
+	isSOC := ws == "soc"
 	secretKey := "smtp_config"
 	defaultFromName := "ASOC Mecoptera"
 	if isSOC {
 		secretKey = "soc_smtp_config"
 		defaultFromName = "SOC Mecoptera"
+	} else if ws == "poc" {
+		defaultFromName = "POC Mecoptera"
 	}
 	var cfg SMTPConfig
 	if o.secrets != nil {
+		if ws == "poc" {
+			if ok, err := o.secrets.GetJSON(ctx, "poc_smtp_config", &cfg); err == nil && ok {
+				if cfg.Port <= 0 {
+					cfg.Port = 587
+				}
+				if cfg.RecipientsByTenant == nil {
+					cfg.RecipientsByTenant = map[string][]string{}
+				}
+				return cfg
+			}
+		}
 		if ok, err := o.secrets.GetJSON(ctx, secretKey, &cfg); err == nil && ok {
 			if cfg.Port <= 0 {
 				cfg.Port = 587
@@ -1621,10 +1646,7 @@ func (o *Orchestrator) ResolveTenantDefaultEmails(ctx context.Context, workspace
 	if o == nil || o.pool == nil {
 		return []string{}, "none", false
 	}
-	ws := strings.ToLower(strings.TrimSpace(workspace))
-	if ws != "soc" {
-		ws = "asoc"
-	}
+	ws := normalizeDeliveryWorkspace(workspace)
 	wsp := o.loadWorkspaceProfile(ctx, ws)
 	smtpCfg := o.loadSMTPConfig(ctx, ws)
 	return o.resolveTenantEmailsWithProfile(ctx, ws, tenant, irisCaseID, sandbox, wsp, smtpCfg)
@@ -1719,9 +1741,7 @@ func (o *Orchestrator) PreviewManualEmail(ctx context.Context, req ManualEmailRe
 	if ws == "" {
 		ws = strings.ToLower(strings.TrimSpace(doc.Workspace))
 	}
-	if ws != "soc" {
-		ws = "asoc"
-	}
+	ws = normalizeDeliveryWorkspace(ws)
 	sandbox := o.isSandbox()
 	targetTenant := nonEmptyDelivery(strings.TrimSpace(req.TargetTenant), doc.CaseTenant)
 	defaultEmails, defaultSource, smtpConfigured := o.ResolveTenantDefaultEmails(ctx, ws, targetTenant, doc.IRISCaseID, sandbox)
@@ -1817,9 +1837,7 @@ func (o *Orchestrator) SendManualEmail(ctx context.Context, req ManualEmailReque
 	if ws == "" {
 		ws = strings.ToLower(strings.TrimSpace(doc.Workspace))
 	}
-	if ws != "soc" {
-		ws = "asoc"
-	}
+	ws = normalizeDeliveryWorkspace(ws)
 
 	dispatchID := newManualEmailID()
 	status, extRef, sendErr := o.executeManualEmailDispatch(ctx, ws, prev, doc, req.NotifyTelegram)
@@ -2065,9 +2083,7 @@ func (o *Orchestrator) ListManualEmails(ctx context.Context, workspace, q string
 	idx := 1
 	ws := strings.ToLower(strings.TrimSpace(workspace))
 	if ws != "" && ws != "all" {
-		if ws != "soc" {
-			ws = "asoc"
-		}
+		ws = normalizeDeliveryWorkspace(ws)
 		where = append(where, fmt.Sprintf("workspace = $%d", idx))
 		args = append(args, ws)
 		idx++

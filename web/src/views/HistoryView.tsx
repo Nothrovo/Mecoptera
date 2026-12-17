@@ -55,7 +55,7 @@ export function HistoryView({
   onRepeatCase,
   onToast,
 }: {
-  workspace: 'asoc' | 'soc';
+  workspace: 'asoc' | 'soc' | 'poc';
   irisBaseUrl?: string;
   irisApiVersion?: 'v2' | 'v3';
   onInspectRun: (runId: string) => void;
@@ -196,7 +196,7 @@ export function HistoryView({
     () => resolveCaseAttackerIPs(drawerEntry?.data as Record<string, unknown> | undefined, drawerMD),
     [drawerEntry?.data, drawerMD],
   );
-  const repeatLabel = workspace === 'asoc' ? 'Ulangi' : 'Duplikat';
+  const repeatLabel = workspace !== 'soc' ? 'Ulangi' : 'Duplikat';
 
   return (
     <div className="space-y-4">
@@ -235,7 +235,7 @@ export function HistoryView({
           ))}
         </select>
 
-        {workspace === 'asoc' && (
+        {workspace !== 'soc' && (
           <select
             value={mode}
             onChange={(e) => setMode(e.target.value)}
@@ -380,7 +380,7 @@ export function HistoryView({
                                   irisCaseId: h.irisCaseId,
                                 })
                               }
-                              title={workspace === 'asoc' ? 'Ulangi case ini sebagai Repeating draft' : 'Duplikat metadata case ke antrean'}
+                              title={workspace !== 'soc' ? 'Ulangi case ini sebagai Repeating draft' : 'Duplikat metadata case ke antrean'}
                               className="h-[30px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] hover:opacity-90 text-xs font-semibold text-[var(--ws-accent-text)]"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />

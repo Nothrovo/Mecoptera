@@ -127,18 +127,20 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 	neuropteraURL := c.cfg.NeuropteraURL
 	irisBaseURL := c.cfg.IRISBaseURL
 	socIrisBaseURL := c.cfg.SOCIRISBaseURL
+	pocIrisBaseURL := c.cfg.POCIRISBaseURL
 	wazuhURL := c.cfg.WazuhIndexerURL
 
 	if c.pool != nil {
 		var rtRaw []byte
 		if err := c.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&rtRaw); err == nil && len(rtRaw) > 0 {
 			var rt struct {
-				GotenbergURL      string `json:"gotenbergUrl"`
-				IPIntelURL        string `json:"ipIntelUrl"`
+				GotenbergURL            string `json:"gotenbergUrl"`
+				IPIntelURL              string `json:"ipIntelUrl"`
 				NeuropteraBaseURL       string `json:"neuropteraBaseUrl"`
 				LegacyNeuropetraBaseURL string `json:"neuropetraBaseUrl"`
-				IRISBaseURL       string `json:"irisBaseUrl"`
-				SOCIRISBaseURL    string `json:"socIrisBaseUrl"`
+				IRISBaseURL             string `json:"irisBaseUrl"`
+				SOCIRISBaseURL          string `json:"socIrisBaseUrl"`
+				POCIRISBaseURL          string `json:"pocIrisBaseUrl"`
 			}
 			if json.Unmarshal(rtRaw, &rt) == nil {
 				if v := strings.TrimRight(strings.TrimSpace(rt.GotenbergURL), "/"); v != "" {
@@ -157,6 +159,9 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 				}
 				if v := strings.TrimRight(strings.TrimSpace(rt.SOCIRISBaseURL), "/"); v != "" {
 					socIrisBaseURL = v
+				}
+				if v := strings.TrimRight(strings.TrimSpace(rt.POCIRISBaseURL), "/"); v != "" {
+					pocIrisBaseURL = v
 				}
 			}
 		}
@@ -256,12 +261,13 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 		add(c.probeHTTP(ctx, "neuroptera", "Neuroptera Threat Intel", "security", neuropteraURL, "/", false))
 	}()
 
-	// 6. DFIR-IRIS (ASOC & SOC separate instances)
+	// 6. DFIR-IRIS (ASOC, SOC & POC separate instances)
 	for _, irisSpec := range []struct {
 		ws, service, label, target, secretKey string
 	}{
 		{ws: "asoc", service: "dfir_iris_asoc", label: "DFIR-IRIS ASOC", target: irisBaseURL, secretKey: "iris_api_key"},
 		{ws: "soc", service: "dfir_iris_soc", label: "DFIR-IRIS SOC", target: socIrisBaseURL, secretKey: "soc_iris_api_key"},
+		{ws: "poc", service: "dfir_iris_poc", label: "DFIR-IRIS POC", target: pocIrisBaseURL, secretKey: "poc_iris_api_key"},
 	} {
 		wg.Add(1)
 		go func(ws, svcID, lbl, base, secKey string) {

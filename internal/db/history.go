@@ -338,7 +338,7 @@ func UpsertHistory(ctx context.Context, pool *pgxpool.Pool, in HistoryEntry) (*H
 	}
 	ws := NormalizeWorkspace(in.Workspace)
 	mode := "reporting"
-	if ws == "asoc" && strings.EqualFold(strings.TrimSpace(in.Mode), "repeating") {
+	if ws != "soc" && strings.EqualFold(strings.TrimSpace(in.Mode), "repeating") {
 		mode = "repeating"
 	}
 	dataMap := NormalizeHistoryData(in.Data)

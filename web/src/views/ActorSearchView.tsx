@@ -357,6 +357,7 @@ export function ActorSearchView({
               <option value="all">Semua Workspace</option>
               <option value="asoc">ASOC</option>
               <option value="soc">SOC</option>
+              <option value="poc">POC</option>
             </select>
             <button
               type="submit"

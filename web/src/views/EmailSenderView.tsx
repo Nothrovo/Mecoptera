@@ -139,7 +139,7 @@ export function EmailSenderView({
   initialId,
   onToast,
 }: {
-  workspace: 'asoc' | 'soc';
+  workspace: 'asoc' | 'soc' | 'poc';
   initialSource?: 'history' | 'approval' | 'run';
   initialId?: string;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;

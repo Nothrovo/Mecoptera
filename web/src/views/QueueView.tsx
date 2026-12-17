@@ -50,7 +50,7 @@ import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { EmptyState, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
 
 interface QueueViewProps {
-  workspace: 'asoc' | 'soc';
+  workspace: 'asoc' | 'soc' | 'poc';
   isAdmin: boolean;
   sandboxMode: boolean;
   onInspectRun: (runId: string) => void;
@@ -199,7 +199,7 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
       void loadDrafts().then(({ drafts: stored }) => {
         if (stored.length === 0) return;
         setDrafts(stored);
-        if (detail?.mode && workspace === 'asoc') {
+        if (detail?.mode && workspace !== 'soc') {
           setBatchMode(detail.mode);
         }
         if (detail?.draftId) {
@@ -272,8 +272,8 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
       updateIrisSummary: true,
       requireApproval: true,
       sendEmailPdf: true,
-      uploadGdoc: workspace === 'asoc',
-      appendSheet: workspace === 'asoc',
+      uploadGdoc: workspace !== 'soc',
+      appendSheet: workspace !== 'soc',
     };
   };
 
@@ -359,7 +359,7 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
           const jobMode = workspace === 'soc' ? 'reporting' : c.mode;
           return {
             id: c.id,
-            workspace: c.workspace || workspace,
+            workspace,
             mode: jobMode,
             gpuProfile: selectedGPU,
             tenant: c.tenant,
@@ -482,7 +482,7 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
       return recomputeDraftAutoNumbers(next, countersQ.data, workspace, tenants);
     });
     setCollapsedMap((prev) => ({ ...prev, [restoredCard.id]: false }));
-    if (workspace === 'asoc' && normalizedMode !== batchMode) {
+    if (workspace !== 'soc' && normalizedMode !== batchMode) {
       setBatchMode(normalizedMode);
     }
     if (d.gpuHostId && activeGPUs.some((g) => g.id.toLowerCase() === d.gpuHostId.toLowerCase())) {
@@ -658,7 +658,7 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
       <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-2.5 shadow-[var(--shadow)] flex flex-wrap items-center justify-between gap-2.5">
         {/* Left group */}
         <div className="flex flex-wrap items-center gap-2">
-          {workspace === 'asoc' && (
+          {workspace !== 'soc' && (
             <div className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]">
               {(['reporting', 'repeating'] as const).map((m) => (
                 <button
@@ -930,7 +930,7 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
                 </button>
 
                 <div className="flex items-center gap-2">
-                  {workspace === 'asoc' && (
+                  {workspace !== 'soc' && (
                     <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface)] p-0.5 text-xs">
                       {(['reporting', 'repeating'] as const).map((m) => (
                         <button
@@ -1036,8 +1036,8 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
                         ))}
                       </select>
                       <div className="text-xs text-[var(--muted)] min-h-[16px]">
-                        {tenants.length === 0 && workspace === 'soc'
-                          ? 'Belum ada tenant SOC — tambahkan di Pengaturan → Tenant & Counter (tab SOC)'
+                        {tenants.length === 0
+                          ? `Belum ada tenant ${workspace.toUpperCase()} — tambahkan di Pengaturan → Tenant & Counter (tab ${workspace.toUpperCase()})`
                           : card.tenant
                             ? `Riwayat terakhir: ${lookupTenantLastTicket(counters?.ticketsByTenant, card.tenant, tenantLabel) || 'belum ada'}`
                             : 'Pilih tenant untuk mengisi tiket otomatis'}
@@ -1139,7 +1139,7 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
                     </div>
                   </div>
 
-                  {workspace === 'asoc' && card.mode === 'repeating' && (
+                  {workspace !== 'soc' && card.mode === 'repeating' && (
                     <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="font-semibold text-[var(--text-2)]">Preset Repeating:</span>

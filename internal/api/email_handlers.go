@@ -7,6 +7,7 @@ import (
 
 	"github.com/HETSHI-PLAY/diptera/internal/audit"
 	"github.com/HETSHI-PLAY/diptera/internal/auth"
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/delivery"
 	"github.com/go-chi/chi/v5"
 )
@@ -35,10 +36,7 @@ func handleEmailRecipients(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		q := r.URL.Query()
-		ws := strings.ToLower(strings.TrimSpace(q.Get("workspace")))
-		if ws != "soc" {
-			ws = "asoc"
-		}
+		ws := db.NormalizeWorkspace(q.Get("workspace"))
 		tenant := strings.TrimSpace(q.Get("tenant"))
 		irisID := strings.TrimSpace(q.Get("irisCaseId"))
 		emails, source, smtpConfigured := deps.Delivery.ResolveTenantDefaultEmails(r.Context(), ws, tenant, irisID, deps.IsSandbox())
