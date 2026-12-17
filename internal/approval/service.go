@@ -1561,17 +1561,28 @@ func severityToID(sev string) int {
 	return pipeline.MapSeverityToIRISID(normalizeSeverity(sev))
 }
 
+var (
+	clsHeader4ColRe   = regexp.MustCompile(`(?im)(\|\s*\*\*Klasifikasi\*\*\s*\|\s*)(?:True\s+Positive|False\s+Positive|Uncertain|\*\*[^*]+\*\*)(\s*\|)`)
+	clsHeaderLegacyRe = regexp.MustCompile(`(?im)(\|\s*Klasifikasi\s*\|\s*)\*\*[^*]+\*\*(\s*\|)`)
+	clsSec8BoldRe     = regexp.MustCompile(`(?im)(\|\s*Klasifikasi Final\s*\|\s*)\*\*[^*]+\*\*(\s*\|)`)
+	clsSec8PlainRe    = regexp.MustCompile(`(?im)(\|\s*Klasifikasi Final\s*\|\s*)[^|\n*]+?(\s*\|)`)
+	clsFinalRe        = regexp.MustCompile(`(?im)(Klasifikasi Final:\s*)\*\*[^*]+\*\*`)
+	iocNoteRe         = regexp.MustCompile(`(?im)(Klasifikasi:\s*)\*\*[^*]+\*\*`)
+	clsGlobalPhraseRe = regexp.MustCompile(`(?i)\b(?:true|false)\s+positive\b`)
+)
+
 func syncMarkdownClassification(md, cls string) string {
-	clsHeader4Col := regexp.MustCompile(`(?im)(\|\s*\*\*Klasifikasi\*\*\s*\|\s*)(?:True Positive|False Positive|Uncertain|\*\*[^*]+\*\*)(\s*\|)`)
-	clsHeaderLegacy := regexp.MustCompile(`(?im)(\|\s*Klasifikasi\s*\|\s*)\*\*[^*]+\*\*(\s*\|)`)
-	clsSec8 := regexp.MustCompile(`(?im)(\|\s*Klasifikasi Final\s*\|\s*)\*\*[^*]+\*\*(\s*\|)`)
-	clsFinal := regexp.MustCompile(`(?im)(Klasifikasi Final:\s*)\*\*[^*]+\*\*`)
-	iocNote := regexp.MustCompile(`(?im)(Klasifikasi:\s*)\*\*[^*]+\*\*`)
-	out := clsHeader4Col.ReplaceAllString(md, "${1}"+cls+"${2}")
-	out = clsHeaderLegacy.ReplaceAllString(out, "${1}**"+cls+"**${2}")
-	out = clsSec8.ReplaceAllString(out, "${1}**"+cls+"**${2}")
-	out = clsFinal.ReplaceAllString(out, "${1}**"+cls+"**")
-	out = iocNote.ReplaceAllString(out, "${1}**"+cls+"**")
+	target := strings.TrimSpace(cls)
+	if target == "" {
+		return md
+	}
+	out := clsHeader4ColRe.ReplaceAllString(md, "${1}"+target+"${2}")
+	out = clsHeaderLegacyRe.ReplaceAllString(out, "${1}**"+target+"**${2}")
+	out = clsSec8BoldRe.ReplaceAllString(out, "${1}**"+target+"**${2}")
+	out = clsSec8PlainRe.ReplaceAllString(out, "${1}"+target+"${2}")
+	out = clsFinalRe.ReplaceAllString(out, "${1}**"+target+"**")
+	out = iocNoteRe.ReplaceAllString(out, "${1}**"+target+"**")
+	out = clsGlobalPhraseRe.ReplaceAllString(out, target)
 	return out
 }
 

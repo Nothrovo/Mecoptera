@@ -69,13 +69,36 @@ func TestRecomputeCaseNamePrefix(t *testing.T) {
 }
 
 func TestSyncMarkdownClassification(t *testing.T) {
-	sample := "| **Nama Agent** | srv-1 | **Klasifikasi** | False Positive |\n| Klasifikasi Final | **False Positive** |"
+	sample := strings.Join([]string{
+		"| **Nama Agent** | srv-1 | **Klasifikasi** | False Positive |",
+		"| Klasifikasi Final | **False Positive** |",
+		"Berdasarkan observasi, status FALSE POSITIVE tercatat pada ringkasan.",
+	}, "\n")
 	out := syncMarkdownClassification(sample, "True Positive")
 	if !strings.Contains(out, "| **Klasifikasi** | True Positive |") {
 		t.Fatalf("4-col header classification not updated: %s", out)
 	}
 	if !strings.Contains(out, "| Klasifikasi Final | **True Positive** |") {
-		t.Fatalf("section 8 classification not updated: %s", out)
+		t.Fatalf("section 8 bold classification not updated: %s", out)
+	}
+	if !strings.Contains(out, "status True Positive tercatat") || strings.Contains(strings.ToLower(out), "false positive") {
+		t.Fatalf("global narrative classification not updated: %s", out)
+	}
+
+	plainSec8 := strings.Join([]string{
+		"| **Nama Agent** | srv-1 | **Klasifikasi** | True Positive |",
+		"| Klasifikasi Final | True Positive |",
+		"Insiden ini diklasifikasikan sebagai True Positive (TRUE POSITIVE) pada ringkasan.",
+	}, "\n")
+	outFP := syncMarkdownClassification(plainSec8, "False Positive")
+	if !strings.Contains(outFP, "| **Klasifikasi** | False Positive |") {
+		t.Fatalf("4-col header not updated to False Positive: %s", outFP)
+	}
+	if !strings.Contains(outFP, "| Klasifikasi Final | False Positive |") {
+		t.Fatalf("plain section 8 classification not updated to False Positive: %s", outFP)
+	}
+	if !strings.Contains(outFP, "False Positive (False Positive)") || strings.Contains(strings.ToLower(outFP), "true positive") {
+		t.Fatalf("expected all True Positive occurrences replaced globally, got:\n%s", outFP)
 	}
 }
 
