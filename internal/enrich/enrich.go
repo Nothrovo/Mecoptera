@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/HETSHI-PLAY/diptera/internal/netutil"
 )
 
 var validHexHashRe = regexp.MustCompile(`^[0-9a-fA-F]+$`)
@@ -106,12 +107,7 @@ func NewEnricher(ipIntelURL string, sandboxMode bool) *Enricher {
 		ipIntelURL:  strings.TrimRight(strings.TrimSpace(ipIntelURL), "/"),
 		vtBaseURL:   "https://www.virustotal.com/api/v3",
 		sandboxMode: sandboxMode,
-		client: &http.Client{
-			Timeout: 6 * time.Second,
-			Transport: &http.Transport{
-				DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-			},
-		},
+		client:      netutil.NewResilientHTTPClient(6*time.Second, 3*time.Second),
 	}
 }
 

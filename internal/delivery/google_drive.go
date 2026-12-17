@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/HETSHI-PLAY/diptera/internal/netutil"
 )
 
 var googleURLPathIDRe = regexp.MustCompile(`(?i)/(?:folders|spreadsheets/d|document/d|file/d|presentation/d|d)/([A-Za-z0-9_-]{8,})`)
@@ -57,7 +59,7 @@ func NewGoogleDriveClient(baseURL string) *GoogleDriveClient {
 	}
 	return &GoogleDriveClient{
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: netutil.NewResilientHTTPClient(30*time.Second, 10*time.Second),
 	}
 }
 

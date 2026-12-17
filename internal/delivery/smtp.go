@@ -11,6 +11,8 @@ import (
 	"net/smtp"
 	"strings"
 	"time"
+
+	"github.com/HETSHI-PLAY/diptera/internal/netutil"
 )
 
 // NormalizeAndValidateEmails parses, validates, and case-insensitively deduplicates recipient email lists.
@@ -208,27 +210,32 @@ func SendReportEmailWithCC(
 		ref += ":" + pdfFilename
 		return ref, true, nil
 	}
-	if strings.TrimSpace(cfg.Host) == "" {
+	smtpHost := strings.TrimSpace(cfg.Host)
+	if smtpHost == "" {
 		return "", false, fmt.Errorf("SMTP host belum dikonfigurasi")
 	}
 	port := cfg.Port
 	if port <= 0 {
 		port = 587
 	}
-	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", port))
+	addr := net.JoinHostPort(smtpHost, fmt.Sprintf("%d", port))
 
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	var conn net.Conn
-	if port == 465 || (cfg.UseTLS && port != 587) {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: cfg.Host})
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
-	}
+	dialFn := netutil.DialContext(&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second})
+	rawConn, err := dialFn(ctx, "tcp4", addr)
 	if err != nil {
 		return "", false, fmt.Errorf("smtp dial %s: %w", addr, err)
 	}
+	var conn net.Conn = rawConn
+	if port == 465 || (cfg.UseTLS && port != 587) {
+		tlsConn := tls.Client(rawConn, &tls.Config{ServerName: smtpHost})
+		if hsErr := tlsConn.HandshakeContext(ctx); hsErr != nil {
+			_ = rawConn.Close()
+			return "", false, fmt.Errorf("smtp dial %s: %w", addr, hsErr)
+		}
+		conn = tlsConn
+	}
 
-	c, err := smtp.NewClient(conn, cfg.Host)
+	c, err := smtp.NewClient(conn, smtpHost)
 	if err != nil {
 		_ = conn.Close()
 		return "", false, fmt.Errorf("smtp client: %w", err)
@@ -237,13 +244,13 @@ func SendReportEmailWithCC(
 
 	if port != 465 {
 		if ok, _ := c.Extension("STARTTLS"); ok {
-			if err := c.StartTLS(&tls.Config{ServerName: cfg.Host}); err != nil {
+			if err := c.StartTLS(&tls.Config{ServerName: smtpHost}); err != nil {
 				return "", false, fmt.Errorf("smtp starttls: %w", err)
 			}
 		}
 	}
 	if cfg.Username != "" {
-		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
+		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, smtpHost)
 		if err := c.Auth(auth); err != nil {
 			return "", false, fmt.Errorf("smtp auth: %w", err)
 		}
@@ -271,7 +278,7 @@ func SendReportEmailWithCC(
 		return "", false, err
 	}
 	_ = c.Quit()
-	ref := fmt.Sprintf("smtp:%s:%s", cfg.Host, strings.Join(cleanTo, ","))
+	ref := fmt.Sprintf("smtp:%s:%s", smtpHost, strings.Join(cleanTo, ","))
 	if len(cleanCC) > 0 {
 		ref += fmt.Sprintf("|cc:%s", strings.Join(cleanCC, ","))
 	}

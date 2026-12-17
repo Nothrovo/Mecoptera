@@ -448,12 +448,28 @@ export function ApprovalView({
       void qc.invalidateQueries({ queryKey: ['history'] });
       void qc.invalidateQueries({ queryKey: ['queue'] });
       const st = res.approval.status;
-      onToast(
-        'success',
-        st === 'pending'
-          ? `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui) — siap ditinjau ulang`
-          : `Approval diproses (${st})`,
-      );
+      const failedChannels = (res.approval.deliveryChannels ?? []).filter((ch) => ch.status === 'failed');
+      if (st === 'approved' && failedChannels.length > 0) {
+        const detailSummary = failedChannels
+          .map((ch) => {
+            const errText = (ch.lastError ?? '').trim();
+            if (!errText) return ch.channel;
+            const shortErr = errText.length > 110 ? `${errText.slice(0, 107)}...` : errText;
+            return `${ch.channel} (${shortErr})`;
+          })
+          .join('; ');
+        onToast(
+          'error',
+          `Approval disetujui, namun delivery gagal pada: ${detailSummary} — buka tab Disetujui atau Flowchart untuk Retry`,
+        );
+      } else {
+        onToast(
+          'success',
+          st === 'pending'
+            ? `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui) — siap ditinjau ulang`
+            : `Approval diproses (${st})`,
+        );
+      }
     },
     onError: (err, vars) => {
       if (vars.reviseWithAi) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HETSHI-PLAY/diptera/internal/netutil"
 	"github.com/HETSHI-PLAY/diptera/internal/stats"
 )
 
@@ -224,7 +225,7 @@ func NewGoogleSheetsClient(baseURL string) *GoogleSheetsClient {
 	}
 	return &GoogleSheetsClient{
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		httpClient: &http.Client{Timeout: 20 * time.Second},
+		httpClient: netutil.NewResilientHTTPClient(20*time.Second, 10*time.Second),
 	}
 }
 

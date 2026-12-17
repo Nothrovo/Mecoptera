@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HETSHI-PLAY/diptera/internal/netutil"
 	"github.com/HETSHI-PLAY/diptera/internal/secrets"
 )
 
@@ -68,7 +69,7 @@ type GoogleOAuthManager struct {
 func NewGoogleOAuthManager(store *secrets.Store) *GoogleOAuthManager {
 	return &GoogleOAuthManager{
 		secrets:       store,
-		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		httpClient:    netutil.NewResilientHTTPClient(15*time.Second, 10*time.Second),
 		authEndpoint:  "https://accounts.google.com/o/oauth2/v2/auth",
 		tokenEndpoint: "https://oauth2.googleapis.com/token",
 		userInfoURL:   "https://www.googleapis.com/oauth2/v2/userinfo",
