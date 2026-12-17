@@ -47,7 +47,7 @@ type BatchSearchItem struct {
 	Query                  string          `json:"query"`
 	Normalized             string          `json:"normalized"`
 	QueryType              string          `json:"queryType"`
-	NeuropetraURL          string          `json:"neuropetraUrl,omitempty"`
+	NeuropteraURL          string          `json:"neuropteraUrl,omitempty"`
 	Intel                  *enrich.IPIntel `json:"intel,omitempty"`
 	UniqueCases            int             `json:"uniqueCases"`
 	TotalMatches           int             `json:"totalMatches"`
@@ -137,7 +137,7 @@ type SearchResponse struct {
 	Query         string           `json:"query"`
 	Normalized    string           `json:"normalized"`
 	QueryType     string           `json:"queryType"` // ipv4 | ipv6 | cidr
-	NeuropetraURL string           `json:"neuropetraUrl,omitempty"`
+	NeuropteraURL string           `json:"neuropteraUrl,omitempty"`
 	Intel         *enrich.IPIntel  `json:"intel,omitempty"`
 	Summary       SearchSummary    `json:"summary"`
 	Analytics     ActorAnalytics   `json:"analytics"`
@@ -167,8 +167,8 @@ func ParseActorQuery(raw string) (normalized, queryType string, err error) {
 	return addr.String(), "ipv4", nil
 }
 
-// BuildNeuropetraURL builds a clean deep-link to the shared Neuropetra IP profile page.
-func BuildNeuropetraURL(baseURL, ip string) string {
+// BuildNeuropteraURL builds a clean deep-link to the shared Neuroptera IP profile page.
+func BuildNeuropteraURL(baseURL, ip string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmed == "" || strings.TrimSpace(ip) == "" {
 		return ""
@@ -294,7 +294,7 @@ func isValidPortStr(s string) bool {
 }
 
 // SearchBatch enriches and summarizes up to 50 IP/CIDR actors in a single batch call.
-func SearchBatch(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, neuropetraURL string, p BatchSearchParams) (BatchSearchResponse, error) {
+func SearchBatch(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, neuropteraURL string, p BatchSearchParams) (BatchSearchResponse, error) {
 	targets, truncated := ParseMultiActorQueries(p.Raw, p.Queries, MaxBatchActors)
 	if len(targets) == 0 {
 		return BatchSearchResponse{}, fmt.Errorf("tidak ditemukan alamat IPv4, IPv6, atau CIDR yang valid")
@@ -473,7 +473,7 @@ func SearchBatch(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enric
 			TenantsSeen: []string{},
 		}
 		if tgt.QueryType == "ipv4" || tgt.QueryType == "ipv6" {
-			item.NeuropetraURL = BuildNeuropetraURL(neuropetraURL, tgt.Normalized)
+			item.NeuropteraURL = BuildNeuropteraURL(neuropteraURL, tgt.Normalized)
 			if info, ok := intelMap[tgt.Normalized]; ok {
 				cp := info
 				item.Intel = &cp
@@ -568,7 +568,7 @@ func pickDominantClassification(counts map[string]int) string {
 }
 
 // Search queries case_indicators (using exact inet match or GiST CIDR <<= match) and enriches exact IPs.
-func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, neuropetraURL string, p SearchParams) (SearchResponse, error) {
+func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, neuropteraURL string, p SearchParams) (SearchResponse, error) {
 	norm, qType, err := ParseActorQuery(p.Query)
 	if err != nil {
 		return SearchResponse{}, err
@@ -591,7 +591,7 @@ func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, 
 	}
 
 	if qType == "ipv4" || qType == "ipv6" {
-		out.NeuropetraURL = BuildNeuropetraURL(neuropetraURL, norm)
+		out.NeuropteraURL = BuildNeuropteraURL(neuropteraURL, norm)
 		if enricher != nil {
 			intelMap, _ := enricher.EnrichIPs(ctx, []string{norm})
 			if info, ok := intelMap[norm]; ok {
@@ -803,9 +803,9 @@ func BuildActorAnalytics(matches []IndicatorMatch, intel *enrich.IPIntel, summar
 		}
 		parts = append(parts, fmt.Sprintf("Tercatat pada %d kasus unik (%d kemunculan)%s.", summary.UniqueCases, summary.TotalMatches, topTen))
 	} else if intel != nil && intel.TotalAlertCount > 0 {
-		parts = append(parts, fmt.Sprintf("Belum ada riwayat kasus Mecoptera, namun tercatat %d alert pada Neuropetra IP-Intel.", intel.TotalAlertCount))
+		parts = append(parts, fmt.Sprintf("Belum ada riwayat kasus Mecoptera, namun tercatat %d alert pada Neuroptera IP-Intel.", intel.TotalAlertCount))
 	} else {
-		parts = append(parts, "Belum ada riwayat aktivitas pada kasus Mecoptera maupun Neuropetra IP-Intel.")
+		parts = append(parts, "Belum ada riwayat aktivitas pada kasus Mecoptera maupun Neuroptera IP-Intel.")
 	}
 	if len(an.TopRules) > 0 {
 		parts = append(parts, fmt.Sprintf("Indikasi dominan: %s.", an.TopRules[0].Name))

@@ -259,7 +259,7 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		gpus := []gpuSummary{}
 		workspaces := []wsSummary{}
-		neuropetraURL := deps.Config.NeuropetraURL
+		neuropteraURL := deps.Config.NeuropteraURL
 		ipIntelURL := deps.Config.IPIntelURL
 		gotenbergURL := deps.Config.GotenbergURL
 		irisBaseURL := deps.Config.IRISBaseURL
@@ -272,15 +272,18 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 			var rtRaw []byte
 			if err := deps.Pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&rtRaw); err == nil && len(rtRaw) > 0 {
 				var rt struct {
-					NeuropetraBaseURL string `json:"neuropetraBaseUrl"`
+					NeuropteraBaseURL       string `json:"neuropteraBaseUrl"`
+					LegacyNeuropetraBaseURL string `json:"neuropetraBaseUrl"`
 					IPIntelURL        string `json:"ipIntelUrl"`
 					GotenbergURL      string `json:"gotenbergUrl"`
 					IRISBaseURL       string `json:"irisBaseUrl"`
 					SOCIRISBaseURL    string `json:"socIrisBaseUrl"`
 				}
 				if json.Unmarshal(rtRaw, &rt) == nil {
-					if v := strings.TrimRight(strings.TrimSpace(rt.NeuropetraBaseURL), "/"); v != "" {
-						neuropetraURL = v
+					if v := strings.TrimRight(strings.TrimSpace(rt.NeuropteraBaseURL), "/"); v != "" {
+						neuropteraURL = v
+					} else if v := strings.TrimRight(strings.TrimSpace(rt.LegacyNeuropetraBaseURL), "/"); v != "" {
+						neuropteraURL = v
 					}
 					if v := strings.TrimRight(strings.TrimSpace(rt.IPIntelURL), "/"); v != "" {
 						ipIntelURL = v
@@ -330,7 +333,7 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"version":           "3.0.0",
 			"sandboxMode":       deps.IsSandbox(),
-			"neuropetraBaseUrl": neuropetraURL,
+			"neuropteraBaseUrl": neuropteraURL,
 			"ipIntelUrl":        ipIntelURL,
 			"gotenbergUrl":      gotenbergURL,
 			"irisBaseUrl":       irisBaseURL,

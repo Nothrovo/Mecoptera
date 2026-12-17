@@ -14,7 +14,7 @@ Dokumen ini merupakan ringkasan teknis dan referensi operasional serta REST API 
 | **Backend** | Server HTTP Go (`cmd/diptera/main.go` & `internal/api/router.go`) menggunakan router `chi`, worker antrean berbasis PostgreSQL (`FOR UPDATE SKIP LOCKED`), GPU Scheduler, Enrichment, Approval Service, dan Delivery Orchestrator. |
 | **Frontend** | SPA React 19 + TypeScript + Tailwind v4 (`web/src/`), dibundel via Vite 6 dan disajikan oleh server Go (`STATIC_DIR`). |
 | **Persistensi & Vault** | PostgreSQL 16 (migrasi `001`–`006`, 22 tabel) + Encrypted Vault `AES-256-GCM` (`encrypted_secrets`) menggunakan `MECOPTERA_MASTER_KEY` / `DIPTERA_MASTER_KEY`. |
-| **Integrasi Eksternal** | Ollama Multi-GPU (A30/GTX), DFIR-IRIS (auto-detect v2 & v3), Neuropetra Sidecar (`:8899`), Wazuh Indexer, AbuseIPDB, VirusTotal, NVD CVE, Gotenberg 8, Google Drive & Sheets, SMTP TLS, dan Telegram Bot API. |
+| **Integrasi Eksternal** | Ollama Multi-GPU (A30/GTX), DFIR-IRIS (auto-detect v2 & v3), Neuroptera Sidecar (`:8899`), Wazuh Indexer, AbuseIPDB, VirusTotal, NVD CVE, Gotenberg 8, Google Drive & Sheets, SMTP TLS, dan Telegram Bot API. |
 
 ```text
                          ┌─────────────────────────────────────┐

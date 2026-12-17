@@ -38,7 +38,7 @@ func TestHealthMatrixProbesMockServices(t *testing.T) {
 		GTXOllamaURL:   srv.URL,
 		GotenbergURL:   srv.URL,
 		IPIntelURL:     ipSrv.URL,
-		NeuropetraURL:  srv.URL,
+		NeuropteraURL:  srv.URL,
 		IRISBaseURL:    srv.URL,
 		SOCIRISBaseURL: srv.URL,
 	}
@@ -51,7 +51,7 @@ func TestHealthMatrixProbesMockServices(t *testing.T) {
 		byKey[s.Service] = s
 	}
 
-	for _, req := range []string{"gpu_a30", "gpu_gtx", "gotenberg", "ip_intel", "neuropetra"} {
+	for _, req := range []string{"gpu_a30", "gpu_gtx", "gotenberg", "ip_intel", "neuroptera"} {
 		if byKey[req].Status != "ok" {
 			t.Fatalf("expected %s ok, got %+v", req, byKey[req])
 		}

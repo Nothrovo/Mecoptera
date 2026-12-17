@@ -26,7 +26,7 @@ type Config struct {
 	A30OllamaURL    string
 	GTXOllamaURL    string
 	IPIntelURL      string
-	NeuropetraURL   string
+	NeuropteraURL   string
 	GotenbergURL    string
 	IRISBaseURL     string
 	SOCIRISBaseURL  string
@@ -66,7 +66,7 @@ func Load() Config {
 		A30OllamaURL:      strings.TrimRight(envStr("A30_OLLAMA_URL", "http://localhost:11434"), "/"),
 		GTXOllamaURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("GTX_OLLAMA_URL")), "/"),
 		IPIntelURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("IP_INTEL_URL")), "/"),
-		NeuropetraURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("NEUROPETRA_BASE_URL")), "/"),
+		NeuropteraURL:     strings.TrimRight(envStr("NEUROPTERA_BASE_URL", strings.TrimSpace(os.Getenv("NEUROPETRA_BASE_URL"))), "/"),
 		GotenbergURL:      strings.TrimRight(envStr("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
 		IRISBaseURL:       strings.TrimRight(strings.TrimSpace(os.Getenv("ASOC_IRIS_BASE_URL")), "/"),
 		SOCIRISBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("SOC_IRIS_BASE_URL")), "/"),

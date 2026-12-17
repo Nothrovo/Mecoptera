@@ -8,7 +8,7 @@ Mecoptera is a self-hosted Go 1.26 + React 19 SOC orchestration platform backed 
 
 - **Boundary 1 — Browser ↔ Mecoptera HTTP/SSE (`:8788`):** Untrusted/authenticated analyst browsers communicate over HTTP(S). Authentication relies on `HttpOnly`, `SameSite=Lax` session cookies backed by `scrypt` password hashes and SHA-256 session tokens in PostgreSQL.
 - **Boundary 2 — Analyst Role vs Admin Role (`RequireAdmin`):** Analysts submit/review/approve cases and search actors; only `admin` users manage users, GPU hosts, AI presets, prompt templates, and Encrypted Vault secrets.
-- **Boundary 3 — Mecoptera Backend ↔ External Integrations:** All calls to DFIR-IRIS, Ollama, Neuropetra Sidecar, Wazuh Indexer, Gotenberg, Google Drive/Sheets, SMTP, and Telegram happen server-side. Secrets are encrypted at rest in `encrypted_secrets` (`AES-256-GCM`) using `MECOPTERA_MASTER_KEY`.
+- **Boundary 3 — Mecoptera Backend ↔ External Integrations:** All calls to DFIR-IRIS, Ollama, Neuroptera Sidecar, Wazuh Indexer, Gotenberg, Google Drive/Sheets, SMTP, and Telegram happen server-side. Secrets are encrypted at rest in `encrypted_secrets` (`AES-256-GCM`) using `MECOPTERA_MASTER_KEY`.
 - **Boundary 4 — Untrusted Alert Payloads → AI / Markdown / PDF:** Raw alerts come from external Wazuh/network logs and can contain attacker-controlled strings (URLs, User-Agents, payloads).
 
 ## 2. Key Assets

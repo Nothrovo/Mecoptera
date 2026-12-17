@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestParseActorQueryAndNeuropetraURL(t *testing.T) {
+func TestParseActorQueryAndNeuropteraURL(t *testing.T) {
 	norm, qType, err := ParseActorQuery(" 185.220.101.44 ")
 	if err != nil || norm != "185.220.101.44" || qType != "ipv4" {
 		t.Fatalf("unexpected ipv4 parse: norm=%q type=%q err=%v", norm, qType, err)
@@ -27,9 +27,9 @@ func TestParseActorQueryAndNeuropetraURL(t *testing.T) {
 		t.Fatalf("expected error on invalid IP query")
 	}
 
-	u := BuildNeuropetraURL("http://neuropetra.example.com:3000/", "185.220.101.44")
-	if u != "http://neuropetra.example.com:3000/ip/185.220.101.44" {
-		t.Fatalf("unexpected Neuropetra URL: %q", u)
+	u := BuildNeuropteraURL("http://neuroptera.example.com:3000/", "185.220.101.44")
+	if u != "http://neuroptera.example.com:3000/ip/185.220.101.44" {
+		t.Fatalf("unexpected Neuroptera URL: %q", u)
 	}
 }
 
@@ -102,7 +102,7 @@ func TestParseMultiActorQueriesAndTruncation(t *testing.T) {
 }
 
 func TestSearchBatchNoDBEnrichment(t *testing.T) {
-	res, err := SearchBatch(context.Background(), nil, nil, "http://neuropetra.example.com:3000", BatchSearchParams{
+	res, err := SearchBatch(context.Background(), nil, nil, "http://neuroptera.example.com:3000", BatchSearchParams{
 		Raw: "185.220.101.44, 185.220.101.0/24",
 	})
 	if err != nil {
@@ -111,8 +111,8 @@ func TestSearchBatchNoDBEnrichment(t *testing.T) {
 	if res.Totals.TotalTargets != 2 || len(res.Items) != 2 {
 		t.Fatalf("unexpected batch totals/items: %+v", res)
 	}
-	if res.Items[0].NeuropetraURL == "" {
-		t.Fatalf("expected neuropetraUrl for exact IP item")
+	if res.Items[0].NeuropteraURL == "" {
+		t.Fatalf("expected neuropteraUrl for exact IP item")
 	}
 	if _, err := SearchBatch(context.Background(), nil, nil, "", BatchSearchParams{Raw: "not-an-ip"}); err == nil {
 		t.Fatalf("expected validation error when no valid IP/CIDR exists")

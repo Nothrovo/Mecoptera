@@ -221,7 +221,7 @@ export function SettingsView({
     rawAlertRetentionDays: 30,
     retentionSweepHours: 6,
     ipIntelUrl: '',
-    neuropetraBaseUrl: '',
+    neuropteraBaseUrl: '',
     gotenbergUrl: '',
     irisBaseUrl: '',
     irisVerifyTls: true,
@@ -303,7 +303,7 @@ export function SettingsView({
         rawAlertRetentionDays: rt.rawAlertRetentionDays ?? stepDays,
         retentionSweepHours: rt.retentionSweepHours ?? 6,
         ipIntelUrl: rt.ipIntelUrl || '',
-        neuropetraBaseUrl: rt.neuropetraBaseUrl || '',
+        neuropteraBaseUrl: rt.neuropteraBaseUrl || rt.neuropetraBaseUrl || '',
         gotenbergUrl: rt.gotenbergUrl || '',
         irisBaseUrl: rt.irisBaseUrl || '',
         irisVerifyTls: typeof rt.irisVerifyTls === 'boolean' ? rt.irisVerifyTls : true,
@@ -950,11 +950,11 @@ export function SettingsView({
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="font-semibold text-[var(--text-2)]">Neuropetra Web URL</span>
+                    <span className="font-semibold text-[var(--text-2)]">Neuroptera Web URL</span>
                     <input
                       type="text"
-                      value={rtForm.neuropetraBaseUrl}
-                      onChange={(e) => setRtForm((p) => ({ ...p, neuropetraBaseUrl: e.target.value }))}
+                      value={rtForm.neuropteraBaseUrl}
+                      onChange={(e) => setRtForm((p) => ({ ...p, neuropteraBaseUrl: e.target.value }))}
                       className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
                     />
                   </label>

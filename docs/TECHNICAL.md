@@ -33,7 +33,7 @@ Dokumen ini menjelaskan cara kerja teknis **Mecoptera** secara end-to-end: batas
 4. Arsitektur Database / Komponen Inti
 5. Alur Data / Telemetri
 6. Workflow Operasional & Core Engines
-7. Integrasi Sistem (DFIR-IRIS v2/v3 / Ollama / Neuropetra / Wazuh / Google / SMTP / Telegram)
+7. Integrasi Sistem (DFIR-IRIS v2/v3 / Ollama / Neuroptera / Wazuh / Google / SMTP / Telegram)
 8. Standar Format Data / Laporan (ASOC IoC)
 9. Otomatisasi & Feeds
 10. Maintenance & Retensi Data
@@ -52,11 +52,11 @@ Sebelum Mecoptera, analis menggunakan konsol web terpisah yang mengirim form ke 
 
 ![Arsitektur deployment Mecoptera](diagrams/mecoptera-deployment.png)
 
-> **Batas kepercayaan:** Seluruh panggilan ke DFIR-IRIS, Ollama, Neuropetra Sidecar, Wazuh Indexer, Google Drive/Sheets, SMTP, dan Telegram dilakukan **server-side** dari container `diptera-v3-standalone`. Browser analis hanya berkomunikasi dengan Mecoptera melalui HTTP/SSE (`:8788`) menggunakan cookie sesi `HttpOnly` dan tidak pernah menerima kredensial database, API key eksternal, atau token OAuth.
+> **Batas kepercayaan:** Seluruh panggilan ke DFIR-IRIS, Ollama, Neuroptera Sidecar, Wazuh Indexer, Google Drive/Sheets, SMTP, dan Telegram dilakukan **server-side** dari container `diptera-v3-standalone`. Browser analis hanya berkomunikasi dengan Mecoptera melalui HTTP/SSE (`:8788`) menggunakan cookie sesi `HttpOnly` dan tidak pernah menerima kredensial database, API key eksternal, atau token OAuth.
 
 ### Endpoint Terverifikasi untuk Topologi Ini
 
-**Deployment attestation: 2026-12-16.** Port Mecoptera `8788` berasal dari `config.Load()` dan `docker-compose.parallel.yml`. Endpoint host Ollama, Neuropetra, DFIR-IRIS, Gotenberg, dan SMTP adalah attestation operasional SOC Lab pada tanggal tersebut dan wajib diverifikasi ulang lewat **Konsol & Health** setelah perubahan jaringan.
+**Deployment attestation: 2026-12-16.** Port Mecoptera `8788` berasal dari `config.Load()` dan `docker-compose.parallel.yml`. Endpoint host Ollama, Neuroptera, DFIR-IRIS, Gotenberg, dan SMTP adalah attestation operasional SOC Lab pada tanggal tersebut dan wajib diverifikasi ulang lewat **Konsol & Health** setelah perubahan jaringan.
 
 | Komponen | Scope | Endpoint | Pemanggil utama | Fungsi |
 |---|---|---|---|---|
@@ -65,8 +65,8 @@ Sebelum Mecoptera, analis menggunakan konsol web terpisah yang mengirim form ke 
 | Gotenberg 8 | Container-internal DNS | `http://gotenberg:3000` | `GotenbergClient` | Konversi HTML laporan 8 seksi menjadi PDF *Restricted*. |
 | Ollama GPU A30 | Inter-host endpoint | `http://<ollama-primary>:11434` | `GPUScheduler` / `OllamaClient` | Inferensi AI primer (Stage 1–3) dan discovery model (`/api/tags`). |
 | Ollama GPU GTX | Inter-host endpoint | `http://<ollama-secondary>:11434` | `GPUScheduler` / `OllamaClient` | Inferensi AI sekunder / target auto-failover. |
-| Neuropetra Sidecar | Inter-host endpoint | `http://<ip-intel-host>:8899` | `enrich.Enricher` | Cache/enrichment IP intel dan sinkronisasi telemetri IP 2 arah. |
-| Neuropetra UI | Analyst-facing URL | `http://<neuropetra-host>:3000` | Browser analis | Tampilan intelijen IP terpisah; ditautkan dari metadata UI. |
+| Neuroptera Sidecar | Inter-host endpoint | `http://<ip-intel-host>:8899` | `enrich.Enricher` | Cache/enrichment IP intel dan sinkronisasi telemetri IP 2 arah. |
+| Neuroptera UI | Analyst-facing URL | `http://<neuroptera-host>:3000` | Browser analis | Tampilan intelijen IP terpisah; ditautkan dari metadata UI. |
 | DFIR-IRIS ASOC | Inter-host HTTPS | `https://<dfir-iris-asoc-host>` | `iris.Client` (workspace `asoc`) | Manajemen case ASOC (auto-detect API v2 vs v3). |
 | DFIR-IRIS SOC | Inter-host HTTPS | `https://<dfir-iris-soc-host>` | `iris.Client` (workspace `soc`) | Manajemen case SOC; mendukung IRIS v3 beta di host target. |
 | SMTP Mail Server | External TLS endpoint | `smtp.example.com:465` | `delivery/smtp.go` | Pengiriman email laporan PDF khusus insiden *True Positive*. |
@@ -100,7 +100,7 @@ Tumpukan produksi paralel didefinisikan dalam `docker-compose.parallel.yml` deng
 | `internal/pipeline/dossier.go` | `ReportJSONSchema()`, `BuildStage1BatchDigest()` (`< 9KB`), dan `BuildCompactEvidenceDossier()` (`< 15KB`). |
 | `internal/pipeline/composer.go` & `markdown.go` | `ComposeACADReport()` (8 seksi CSIRT, data faktual 100% utuh, deteksi `deterministic_fallback`) dan pembangun tabel IoC/IoA/Kronologi. |
 | `internal/ai/` | `GPUScheduler` (semaphore per GPU host), `OllamaClient` (`/api/chat` + `repairTruncatedJSON()`), dan `Run3Stage()` dengan failover. |
-| `internal/enrich/enrich.go` | `Enricher` untuk Neuropetra Sidecar (`:8899`), AbuseIPDB, VirusTotal, NVD CVE, dan `SyncIPTelemetry()`. |
+| `internal/enrich/enrich.go` | `Enricher` untuk Neuroptera Sidecar (`:8899`), AbuseIPDB, VirusTotal, NVD CVE, dan `SyncIPTelemetry()`. |
 | `internal/iris/client.go` | Client DFIR-IRIS auto-detect v2/v3, sanitasi key, `NormalizeCaseID()`, `CreateCase()`, `UpdateCaseMetadata()`, `CloseCase()`. |
 | `internal/approval/` | `Service` (approve, deny, revisi AI, edit inline, `DeleteCase`/`CancelCase`/`Purge` 3FA) dan `DeadlineScheduler`. |
 | `internal/delivery/` | `Orchestrator` (`DeliverRunChannels`, `RetryChannel`, `IdempotencyKey`), `GotenbergClient`, `pdf_template.go`, `docx.go`, `google_*.go`, `smtp.go`, `telegram.go`. |
@@ -136,7 +136,7 @@ Mecoptera memisahkan konfigurasi menjadi tiga lapisan berurutan agar parameter o
 | `AUTH_ENABLED`, `SESSION_TTL_HOURS`, `COOKIE_SECURE` | Kontrol autentikasi cookie `HttpOnly` | `true`, `168` jam, `false` (HTTP LAN). |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` / `ADMIN_PASSWORD_HASH`, `ADMIN_DISPLAY_NAME` | Akun admin seed awal | Disarankan memakai `ADMIN_PASSWORD_HASH` (`scrypt$...`). |
 | `A30_OLLAMA_URL`, `GTX_OLLAMA_URL` | Endpoint default seed GPU host | `http://<ollama-primary>:11434` dan `http://<ollama-secondary>:11434`. |
-| `IP_INTEL_URL`, `NEUROPETRA_BASE_URL` | Endpoint Neuropetra Sidecar & UI | `http://<ip-intel-host>:8899` dan `http://<neuropetra-host>:3000`. |
+| `IP_INTEL_URL`, `NEUROPTERA_BASE_URL` | Endpoint Neuroptera Sidecar & UI | `http://<ip-intel-host>:8899` dan `http://<neuroptera-host>:3000`. |
 | `GOTENBERG_URL` | Endpoint service Gotenberg 8 | `http://gotenberg:3000` di Compose paralel. |
 | `ASOC_IRIS_BASE_URL`, `SOC_IRIS_BASE_URL` | Endpoint DFIR-IRIS per workspace | `https://<dfir-iris-asoc-host>` (`asoc`) dan `https://<dfir-iris-soc-host>` (`soc`). |
 | `IRIS_API_KEY`, `SOC_IRIS_API_KEY`, `ABUSEIPDB_API_KEY` | Kunci fallback env jika belum diisi di Vault | Opsional; prioritas runtime memakai Vault `encrypted_secrets`. |
@@ -200,8 +200,8 @@ Tabel berikut disediakan bagi operator SOC untuk mendata kredensial sistem dan k
 
 1. **Intake & Antrean** (`POST /api/queue/enqueue`): Browser mengirimkan item alert (tunggal atau batch dari **Antrian** / **Wazuh Hit**), pilihan workspace (`asoc`/`soc`), mode (`reporting`/`repeating`), opsi repeating, target `gpuHostId`, serta optional AI preset/override. Baris baru dimasukkan ke `pipeline_runs` dengan status `queued` dan worker langsung dibangunkan via `Worker.Kick()`.
 2. **Step 1 —** `parse_alert`: `ParseRawAlerts()` mem-parsing JSON tunggal, array, NDJSON, atau stream teks, mengekstrak `SrcIP`, `DstPort`, `Endpoint`, `HTTPStatus`, `UserAgent`, `Payload`, `FileHashes`, `CVEs`, dan `MitreIDs`, lalu melakukan deduplikasi dan mengembalikan ringkasan batch.
-3. **Step 2 —** `enrich_intel`: `Enricher` memeriksa reputasi IP melalui Neuropetra Sidecar (`:8899`), AbuseIPDB, VirusTotal (hash file), serta NVD CVE. `RankAttackerIPs()` mengurutkan IP penyerang berdasarkan skor bahaya dan hit count agar IP paling berbahaya konsisten menempati posisi #1.
-4. **Step 3 —** `classify_context`: `ClassifyBatch()` menentukan kategori alert (`attack`, `system`, `cve`), klasifikasi awal (`True Positive` / `False Positive`), dan mengunci `Severity` + `SeverityID` mengikuti level rule Wazuh. Jika tidak dalam mode dry-run/sandbox, telemetri IP publik disinkronkan dua arah ke Neuropetra Sidecar (`SyncIPTelemetry()`).
+3. **Step 2 —** `enrich_intel`: `Enricher` memeriksa reputasi IP melalui Neuroptera Sidecar (`:8899`), AbuseIPDB, VirusTotal (hash file), serta NVD CVE. `RankAttackerIPs()` mengurutkan IP penyerang berdasarkan skor bahaya dan hit count agar IP paling berbahaya konsisten menempati posisi #1.
+4. **Step 3 —** `classify_context`: `ClassifyBatch()` menentukan kategori alert (`attack`, `system`, `cve`), klasifikasi awal (`True Positive` / `False Positive`), dan mengunci `Severity` + `SeverityID` mengikuti level rule Wazuh. Jika tidak dalam mode dry-run/sandbox, telemetri IP publik disinkronkan dua arah ke Neuroptera Sidecar (`SyncIPTelemetry()`).
 5. **Step 4 —** `iris_create`: Jika mode memerlukan pembuatan case baru dan `iris_case_id` masih kosong, `iris.Client.CreateCase()` membuat case di DFIR-IRIS lalu langsung menyinkronkan `severity_id` melalui `UpdateCaseMetadata()`. Jika user mengisi existing Case ID (misalnya pada mode Repeating) atau tahap IRIS dinonaktifkan, step dicatat eksplisit berstatus `skipped`. Setelah itu `actor.IndexCaseIndicators()` mengindeks seluruh source IP ke `case_indicators`.
 6. **Step 5–7 —** `ai_stage_1`**,** `ai_stage_2`**,** `ai_stage_3`: `ai.Run3Stage()` mengambil slot semaphore pada `GPUScheduler` (dengan opsi failover GPU bila aktif). Stage 1 mengevaluasi ringkasan batch (`BuildStage1BatchDigest` `< 9KB`); Stage 2 menyusun laporan JSON terstruktur (`ReportJSONSchema`) dari 8 sample prioritas & Evidence Dossier `< 15KB`; Stage 3 melakukan audit & penyempurnaan CSIRT pada draft `<= 5000` karakter.
 7. **Step 8 —** `guardrail_markdown`: `ComposeACADReport()` menggabungkan hasil AI Stage 3/2 (atau `BuildFallbackNarrative()` apabila AI gagal/dinonaktifkan) menjadi laporan Markdown 8 seksi dengan data faktual lengkap 100% tanpa pemendekan, lalu mencatat `aiSource` (`stage3`, `stage2`, atau `deterministic_fallback`).
@@ -257,7 +257,7 @@ Tabel berikut disediakan bagi operator SOC untuk mendata kredensial sistem dan k
 | Konsol & Health | Menu Konsol & Health | Health Matrix aktif semua integrasi, ring buffer log tanpa rahasia, dan trigger pruning retensi manual. |
 | Tera-Chan / Femme Soule Streak | Halaman Statistik & Topbar | Pelacakan aktivitas harian analis (`user_activity_days` & `user_streak_stats`) dengan komponen maskot interaktif. |
 
-## 7. Integrasi Sistem (DFIR-IRIS v2/v3 / Ollama / Neuropetra / Wazuh / Google / SMTP / Telegram)
+## 7. Integrasi Sistem (DFIR-IRIS v2/v3 / Ollama / Neuroptera / Wazuh / Google / SMTP / Telegram)
 
 ### DFIR-IRIS v2 & v3 (Auto-Detect & Kompatibilitas)
 
@@ -276,9 +276,9 @@ Modul `internal/iris/client.go` mendukung kedua generasi API DFIR-IRIS secara tr
 - **Structured Output & Sampling Standar Alpha:** Stage 2 dan Stage 3 selalu memaksa parameter `format` memakai `ReportJSONSchema()`, sampling default (`top_p=0.9`, `top_k=20`, `min_p=0.05`, `repeat_penalty=1.05`, `keep_alive="0"` agar VRAM langsung dilepas setelah inferensi), serta menaikkan `num_predict` minimal ke `8192` apabila `think=true`.
 - **JSON Recovery & Parser Toleran:** `ollama.go` mengekstrak JSON dari blok markdown/teks dan menerapkan `repairTruncatedJSON()` bila output terpotong, sementara composer mendukung format objek `verdict` bersarang maupun datar (*flat*) dari model seperti Gemma-4.
 
-### Neuropetra Sidecar, Wazuh Indexer, Gotenberg & Channel Delivery
+### Neuroptera Sidecar, Wazuh Indexer, Gotenberg & Channel Delivery
 
-1. **Neuropetra Sidecar** (`:8899`**) & Threat Intel**: `enrich.Enricher` melakukan lookup cache IP, fallback ke AbuseIPDB / VirusTotal / NVD CVE, serta mengirim pembaruan telemetri serangan dua arah (`SyncIPTelemetry()`).
+1. **Neuroptera Sidecar** (`:8899`**) & Threat Intel**: `enrich.Enricher` melakukan lookup cache IP, fallback ke AbuseIPDB / VirusTotal / NVD CVE, serta mengirim pembaruan telemetri serangan dua arah (`SyncIPTelemetry()`).
 2. **Wazuh Indexer:** `wazuh.Client` menjalankan kueri terautentikasi dengan opsi `WAZUH_VERIFY_TLS` untuk fitur **Wazuh Hit**.
 3. **Gotenberg 8** (`:3000`): Menerima multipart `index.html`, `header.html`, `footer.html` untuk merender PDF laporan resmi secara lokal di jaringan internal Compose.
 4. **Google OAuth2, Drive & Sheets:** Menggunakan token OAuth2 di Vault untuk mengunggah laporan (GDoc/PDF/DOCX) dan raw JSON ke folder per-tenant atau folder default workspace, serta menulis log baris ke Google Sheets MTTD/MTTR dengan dukungan sync header otomatis.
@@ -363,7 +363,7 @@ Untuk menjaga latensi inferensi AI tetap stabil di GPU A30/GTX sekaligus menjaga
 | Kondisi / Status | Penyebab Umum | Mekanisme Recovery Operator |
 |---|---|---|
 | `parse_alert` failed | Input kosong atau tidak mengandung struktur event/JSON yang valid | Perbaiki payload di form atau gunakan **Edit & Retry** di Run Inspector. |
-| `enrich_intel` error | Neuropetra Sidecar `:8899` atau API eksternal tidak terjangkau | Cek status di **Konsol & Health**; dapat dilewati sementara di Studio atau ulangi lewat **Retry dari Node Ini**. |
+| `enrich_intel` error | Neuroptera Sidecar `:8899` atau API eksternal tidak terjangkau | Cek status di **Konsol & Health**; dapat dilewati sementara di Studio atau ulangi lewat **Retry dari Node Ini**. |
 | `iris_create` / `iris_update_summary` failed | API key IRIS salah, koneksi HTTPS putus, atau Case ID tidak ditemukan | Perbarui API key di Encrypted Vault (sanitasi spasi otomatis), uji di Pengaturan, lalu **Retry dari Node Ini**. |
 | `ai_stage_*` timeout / failed | Model Ollama belum ditarik, VRAM penuh, atau JSON terpotong | Cek `/api/gpus/{id}/models`, aktifkan auto-failover GPU, atau gunakan **Retry dari Node Ini** pada node Stage 1/2/3. |
 | `deterministic_fallback` warning | Output AI Stage 2/3 gagal parse JSON meski setelah `repairTruncatedJSON` | Banner kuning tampil di Run Inspector & Approval; jalankan **Retry dari Node Ini** pada Stage 2/3 atau periksa parameter `numCtx`/`numPredict`. |

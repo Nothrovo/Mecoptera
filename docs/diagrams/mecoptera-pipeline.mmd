@@ -12,7 +12,7 @@ flowchart TD
 
   subgraph prep["2 · Persiapan, Intelijen & IRIS (Step 1–4)"]
     direction LR
-    s1["1. Parse & Dedup<br/>parse_alert"] --> s2["2. Enrich Intel<br/>AbuseIPDB / VT / CVE<br/>+ Neuropetra :8899"]
+    s1["1. Parse & Dedup<br/>parse_alert"] --> s2["2. Enrich Intel<br/>AbuseIPDB / VT / CVE<br/>+ Neuroptera :8899"]
     s2 --> s3["3. Classify & Rank<br/>TP/FP + Locked<br/>Wazuh Severity"]
     s3 --> s4["4. Create DFIR-IRIS<br/>v2/v3 Auto-Detect<br/>(Skip jika Existing)"] --> idx["Index case_indicators<br/>(Cari Actor)"]
   end

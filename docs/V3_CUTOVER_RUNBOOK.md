@@ -17,7 +17,7 @@ Dokumen ini memandu tim SOC/ASOC menjalankan UAT terkontrol pada staging `:8788`
    - Uji **Kirim Semua** 4+4 kartu sekaligus antar analis (`ASOC -> A30`, `SOC -> GTX`), konfirmasi nomor tiket atomik bebas bentrok dan kartu kosong otomatis terlewati.
    - Uji panel collapsible **Atur Tahap AI** dan ganti model per tahap.
    - Uji **Approval Center**: *Edit Inline*, sinkron klasifikasi DFIR-IRIS, **Revisi AI Tahap 3**, serta **Approve** untuk melihat 7 channel delivery + proteksi anti-double-send Email (`HTTP 409` pada retry).
-   - Uji **Cari Actor** (IPv4, IPv6, CIDR `/24`), IP-Intel, dan tautan **Buka di Neuropetra** (`:3000/ip/<IP>`).
+   - Uji **Cari Actor** (IPv4, IPv6, CIDR `/24`), IP-Intel, dan tautan **Buka di Neuroptera** (`:3000/ip/<IP>`).
    - Uji **Pipeline Studio**: edit prompt, verifikasi *Version History*, dan uji *Rollback 1-Klik*.
 3. **Uji Terkontrol Tenant Live (Opsional di Staging):**
    - Set sementara `SANDBOX_MODE=false` pada staging, hubungkan Google OAuth2 serta masukkan secret `iris_api_key` / `smtp_config` / `telegram_config` di **Pengaturan**, lalu uji 1–2 case non-kritis.

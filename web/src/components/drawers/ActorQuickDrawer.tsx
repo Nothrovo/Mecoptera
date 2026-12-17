@@ -69,14 +69,14 @@ export function ActorQuickDrawer({
                 <strong>{data.summary.totalMatches}</strong> kecocokan
               </span>
             </div>
-            {data.neuropetraUrl && (
+            {data.neuropteraUrl && (
               <a
-                href={data.neuropetraUrl}
+                href={data.neuropteraUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
               >
-                Buka di Neuropetra
+                Buka di Neuroptera
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}

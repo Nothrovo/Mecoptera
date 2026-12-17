@@ -55,7 +55,7 @@ type IPIntel struct {
 	LastSeen          string   `json:"lastSeen,omitempty"`
 }
 
-// IPTelemetryPayload represents a 2-way behavioral sync record posted to Neuropetra IP-Intel (:8899/ip-intel).
+// IPTelemetryPayload represents a 2-way behavioral sync record posted to Neuroptera IP-Intel (:8899/ip-intel).
 type IPTelemetryPayload struct {
 	IP                string   `json:"ip"`
 	ReputationSource  string   `json:"reputation_source,omitempty"`
@@ -256,7 +256,7 @@ func (e *Enricher) EnrichIPs(ctx context.Context, ips []string) (map[string]IPIn
 		return out, 0
 	}
 
-	// 1. Batch lookup via neuropetra-ip-intel-sidecar contract: GET /ip-intel?ips=ip1,ip2
+	// 1. Batch lookup via neuroptera-ip-intel-sidecar contract: GET /ip-intel?ips=ip1,ip2
 	cachedMap := e.lookupBatch(ctx, publicIPs)
 	var missing []string
 	for _, ip := range publicIPs {
@@ -313,7 +313,7 @@ func (e *Enricher) EnrichIPs(ctx context.Context, ips []string) (map[string]IPIn
 	return out, maxScore
 }
 
-// SyncIPTelemetry posts Diptera behavioral IP findings back to Neuropetra IP-Intel (:8899/ip-intel) for 2-way sync.
+// SyncIPTelemetry posts Diptera behavioral IP findings back to Neuroptera IP-Intel (:8899/ip-intel) for 2-way sync.
 func (e *Enricher) SyncIPTelemetry(ctx context.Context, payload IPTelemetryPayload) error {
 	if e == nil || e.ipIntelURL == "" || e.isDry(ctx) {
 		return nil

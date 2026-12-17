@@ -202,12 +202,12 @@ def main():
             assert st_q == 200 and act["summary"]["totalMatches"] >= 1, f"{q_ip}: {act}"
         _, bf = admin.req("POST", "/api/actors/backfill", {})
         assert bf["result"]["insertedIndicators"] == 0, f"expected 0 missing on second backfill check, got {bf}"
-        print("[PASS] Test 4 — Actor Search (IPv4 + CIDR + IPv6 + Neuropetra + Idempotent Backfill)")
+        print("[PASS] Test 4 — Actor Search (IPv4 + CIDR + IPv6 + Neuroptera + Idempotent Backfill)")
 
         # 5. Health Matrix & Secret-Free Studio Export
         _, hm = admin.req("GET", "/api/troubleshooting/health-matrix")
         svcs = {s["service"]: s["status"] for s in hm["services"]}
-        for req_s in ("postgres", "gpu_a30", "gpu_gtx", "gotenberg", "ip_intel", "neuropetra"):
+        for req_s in ("postgres", "gpu_a30", "gpu_gtx", "gotenberg", "ip_intel", "neuroptera"):
             assert svcs.get(req_s) == "ok", f"expected {req_s}=ok, got {svcs}"
         _, exp = admin.req("GET", "/api/studio/export")
         assert exp["schemaVersion"] == "diptera.v3.config/1" and "encrypted_secrets" not in json.dumps(exp)

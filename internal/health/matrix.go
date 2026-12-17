@@ -124,7 +124,7 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 
 	gotenbergURL := c.cfg.GotenbergURL
 	ipIntelURL := c.cfg.IPIntelURL
-	neuropetraURL := c.cfg.NeuropetraURL
+	neuropteraURL := c.cfg.NeuropteraURL
 	irisBaseURL := c.cfg.IRISBaseURL
 	socIrisBaseURL := c.cfg.SOCIRISBaseURL
 	wazuhURL := c.cfg.WazuhIndexerURL
@@ -135,7 +135,8 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 			var rt struct {
 				GotenbergURL      string `json:"gotenbergUrl"`
 				IPIntelURL        string `json:"ipIntelUrl"`
-				NeuropetraBaseURL string `json:"neuropetraBaseUrl"`
+				NeuropteraBaseURL       string `json:"neuropteraBaseUrl"`
+				LegacyNeuropetraBaseURL string `json:"neuropetraBaseUrl"`
 				IRISBaseURL       string `json:"irisBaseUrl"`
 				SOCIRISBaseURL    string `json:"socIrisBaseUrl"`
 			}
@@ -146,8 +147,10 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 				if v := strings.TrimRight(strings.TrimSpace(rt.IPIntelURL), "/"); v != "" {
 					ipIntelURL = v
 				}
-				if v := strings.TrimRight(strings.TrimSpace(rt.NeuropetraBaseURL), "/"); v != "" {
-					neuropetraURL = v
+				if v := strings.TrimRight(strings.TrimSpace(rt.NeuropteraBaseURL), "/"); v != "" {
+					neuropteraURL = v
+				} else if v := strings.TrimRight(strings.TrimSpace(rt.LegacyNeuropetraBaseURL), "/"); v != "" {
+					neuropteraURL = v
 				}
 				if v := strings.TrimRight(strings.TrimSpace(rt.IRISBaseURL), "/"); v != "" {
 					irisBaseURL = v
@@ -246,11 +249,11 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 		add(c.probeHTTP(ctx, "ip_intel", "IP-Intel Sidecar (:8899)", "security", ipIntelURL, "/health", true))
 	}()
 
-	// 5. Neuropetra UI / API
+	// 5. Neuroptera UI / API
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		add(c.probeHTTP(ctx, "neuropetra", "Neuropetra Threat Intel", "security", neuropetraURL, "/", false))
+		add(c.probeHTTP(ctx, "neuroptera", "Neuroptera Threat Intel", "security", neuropteraURL, "/", false))
 	}()
 
 	// 6. DFIR-IRIS (ASOC & SOC separate instances)

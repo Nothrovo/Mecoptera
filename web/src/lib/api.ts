@@ -141,7 +141,7 @@ export interface HealthzResponse {
 export interface MetaResponse {
   version: string;
   sandboxMode: boolean;
-  neuropetraBaseUrl: string;
+  neuropteraBaseUrl: string;
   ipIntelUrl: string;
   gotenbergUrl: string;
   irisBaseUrl: string;
@@ -409,7 +409,7 @@ export interface ActorSearchResponse {
   query: string;
   normalized: string;
   queryType: 'ipv4' | 'ipv6' | 'cidr';
-  neuropetraUrl?: string;
+  neuropteraUrl?: string;
   intel?: {
     ip: string;
     isPrivate: boolean;
@@ -468,7 +468,7 @@ export interface ActorBatchSearchItem {
   query: string;
   normalized: string;
   queryType: 'ipv4' | 'ipv6' | 'cidr';
-  neuropetraUrl?: string;
+  neuropteraUrl?: string;
   intel?: ActorSearchResponse['intel'];
   uniqueCases: number;
   totalMatches: number;
@@ -661,6 +661,7 @@ export interface StudioOverviewResponse {
       rawAlertRetentionDays?: number;
       retentionSweepHours?: number;
       ipIntelUrl?: string;
+      neuropteraBaseUrl?: string;
       neuropetraBaseUrl?: string;
       gotenbergUrl?: string;
       irisBaseUrl?: string;

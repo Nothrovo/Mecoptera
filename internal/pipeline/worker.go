@@ -386,7 +386,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	w.recordStep(ctx, run.ID, "classify_context", "ok", time.Since(startCls).Milliseconds(), "", "", 0,
 		map[string]any{"category": caseCtx.AlertCategory, "classification": caseCtx.Classification, "severity": caseCtx.Severity}, "", caseCtx.CaseName, "")
 
-	// Best-effort 2-way sync of new public IP telemetry into Neuropetra (:8899/ip-intel)
+	// Best-effort 2-way sync of new public IP telemetry into Neuroptera (:8899/ip-intel)
 	if !runDry && w.enricher != nil && len(batch.SourceIPs) > 0 {
 		for _, sip := range batch.SourceIPs {
 			var hosts, eps []string

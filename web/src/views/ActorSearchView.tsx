@@ -584,13 +584,13 @@ export function ActorSearchView({
                                   Detail Aktif
                                 </span>
                               )}
-                              {it.neuropetraUrl && (
+                              {it.neuropteraUrl && (
                                 <a
-                                  href={it.neuropetraUrl}
+                                  href={it.neuropteraUrl}
                                   target="_blank"
                                   rel="noreferrer"
                                   onClick={(e) => e.stopPropagation()}
-                                  title="Buka di Neuropetra"
+                                  title="Buka di Neuroptera"
                                   className="text-[var(--muted)] hover:text-[var(--ws-accent-text)]"
                                 >
                                   <ExternalLink className="w-3 h-3" />
@@ -724,14 +724,14 @@ export function ActorSearchView({
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {selectedSummaryItem?.neuropetraUrl && (
+                  {selectedSummaryItem?.neuropteraUrl && (
                     <a
-                      href={selectedSummaryItem.neuropetraUrl}
+                      href={selectedSummaryItem.neuropteraUrl}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
                     >
-                      Neuropetra
+                      Neuroptera
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   )}

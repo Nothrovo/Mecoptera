@@ -10,7 +10,7 @@ const MENU_OPTIONS: Array<{ key: NavKey; label: string; hint: string; adminOnly?
   { key: 'email', label: 'Kirim Email', hint: 'Kirim ulang atau teruskan laporan PDF ke email default / khusus tenant' },
   { key: 'stats', label: 'Statistik & Streak', hint: 'KPI personal, Burning Shield streak WIB & Leaderboard PP' },
   { key: 'wazuh', label: 'Wazuh Hit Counter', hint: 'Agregasi alert per tenant/grup, severity & Top Agent/Rule' },
-  { key: 'actors', label: 'Cari Actor / IP', hint: 'Analitik serangan IPv4/IPv6/CIDR, riwayat kasus & Neuropetra' },
+  { key: 'actors', label: 'Cari Actor / IP', hint: 'Analitik serangan IPv4/IPv6/CIDR, riwayat kasus & Neuroptera' },
   { key: 'studio', label: 'Pipeline Studio', hint: 'Alur stage/channel, 9 prompt modular, versi & preset GPU', adminOnly: true },
   { key: 'console', label: 'Konsol & Health', hint: 'Health Matrix, Inspeksi Step, Konsol SSE & Audit Trail' },
   { key: 'settings', label: 'Pengaturan', hint: 'Tenant, Wazuh, Google OAuth2 Vault, GPU Node & User', adminOnly: true },

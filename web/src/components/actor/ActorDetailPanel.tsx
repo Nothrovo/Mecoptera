@@ -83,15 +83,15 @@ export function ActorDetailPanel({
         </div>
 
         <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)] flex flex-col justify-between">
-          <div className="text-xs text-[var(--muted)]">Profil Neuropetra</div>
-          {data?.neuropetraUrl ? (
+          <div className="text-xs text-[var(--muted)]">Profil Neuroptera</div>
+          {data?.neuropteraUrl ? (
             <a
-              href={data.neuropetraUrl}
+              href={data.neuropteraUrl}
               target="_blank"
               rel="noreferrer"
               className="mt-2 h-[36px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
             >
-              Buka di Neuropetra
+              Buka di Neuroptera
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           ) : (

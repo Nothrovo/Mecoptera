@@ -169,7 +169,7 @@ func seedPipelineConfigs(ctx context.Context, pool *pgxpool.Pool, cfg config.Con
 			"rawAlertRetentionDays":    30,
 			"retentionSweepHours":      6,
 			"ipIntelUrl":               cfg.IPIntelURL,
-			"neuropetraBaseUrl":        cfg.NeuropetraURL,
+			"neuropteraBaseUrl":        cfg.NeuropteraURL,
 			"gotenbergUrl":             cfg.GotenbergURL,
 			"irisBaseUrl":              cfg.IRISBaseURL,
 			"irisVerifyTls":            cfg.IRISVerifyTLS,
