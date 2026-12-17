@@ -268,7 +268,7 @@ function NodeCard({
       type="button"
       data-flow-id={node.id}
       onClick={onClick}
-      className={`relative z-10 w-full text-left rounded-xl border p-2.5 transition-all cursor-pointer select-none ${cardTone} ${
+      className={`relative z-10 w-full text-left rounded-xl border px-3 py-2.5 transition-all cursor-pointer select-none ${cardTone} ${
         selected ? 'ring-2 ring-[var(--ws-accent)] ring-offset-1 ring-offset-[var(--surface-solid)] shadow-md' : 'shadow-xs'
       }`}
     >
@@ -431,7 +431,7 @@ export function PipelineFlowchart({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2.5">
+    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-4 space-y-3">
       <div className="space-y-1.5 text-xs">
         <div className="font-bold text-[var(--text)]">Alur Eksekusi Pipeline</div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono-tabular text-[var(--muted)]">
@@ -452,7 +452,7 @@ export function PipelineFlowchart({
 
       <div
         ref={containerRef}
-        className="relative w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 space-y-3.5"
+        className="relative w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-4 space-y-4"
         style={{
           backgroundImage: 'radial-gradient(var(--line) 1px, transparent 1px)',
           backgroundSize: '18px 18px',
@@ -516,7 +516,7 @@ export function PipelineFlowchart({
           </div>
         </div>
 
-        <div className="pl-6 pt-1.5 flex flex-col gap-2.5">
+        <div className="pl-7 pt-1.5 flex flex-col gap-2.5">
           {model.channels.map((ch) => (
             <NodeCard
               key={ch.id}

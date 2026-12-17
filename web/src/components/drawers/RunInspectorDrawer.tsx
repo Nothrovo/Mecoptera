@@ -554,13 +554,13 @@ export function RunInspectorDrawer({
           {/* Split Workspace: Vertical Flowchart (Left) + Scrollable Node Detail (Right) */}
           <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
             {/* Left Pane: Vertical Flowchart */}
-            <div className="w-full lg:w-[340px] xl:w-[375px] shrink-0 max-h-[38vh] lg:max-h-none border-b lg:border-b-0 lg:border-r border-[var(--line)] bg-[var(--surface-2)]/30 overflow-y-auto overscroll-contain p-3.5">
+            <div className="w-full lg:w-[400px] xl:w-[440px] shrink-0 max-h-[38vh] lg:max-h-none border-b lg:border-b-0 lg:border-r border-[var(--line)] bg-[var(--surface-2)]/30 overflow-y-auto overscroll-contain p-4">
               <PipelineFlowchart data={data} selectedNodeId={selectedNodeId} onSelectNode={handleSelectNode} />
             </div>
 
             {/* Right Pane: Node Detail (Output, Prompt, Input, Edit & Retry) */}
-            <div ref={detailScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:p-5">
-              <div className="rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] p-4 space-y-3">
+            <div ref={detailScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 lg:p-4">
+              <div className="rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] p-3.5 space-y-2.5">
             {selectedStep ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -997,17 +997,17 @@ export function RunInspectorDrawer({
                 </div>
 
                 {detailTab === 'output' && (
-                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs min-h-[260px] max-h-[62vh] overflow-auto whitespace-pre-wrap break-words">
+                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
                     {selectedStep.rawOutput || '(Belum ada output untuk tahap ini)'}
                   </pre>
                 )}
                 {detailTab === 'prompt' && (
-                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs min-h-[260px] max-h-[62vh] overflow-auto whitespace-pre-wrap break-words">
+                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
                     {selectedStep.promptSent || '(Tahap ini tidak mengirim prompt AI)'}
                   </pre>
                 )}
                 {detailTab === 'input' && (
-                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs min-h-[260px] max-h-[62vh] overflow-auto whitespace-pre-wrap break-words">
+                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
                     {selectedStep.input ? JSON.stringify(selectedStep.input, null, 2) : '(Tidak ada data input)'}
                   </pre>
                 )}

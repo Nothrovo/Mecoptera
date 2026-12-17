@@ -279,7 +279,7 @@ export function SlideDrawer({
 }) {
   const widthCls =
     size === 'full'
-      ? 'max-w-[calc(100vw-44px)] sm:max-w-[calc(100vw-68px)]'
+      ? 'max-w-[calc(100vw-48px)] md:max-w-[calc(100vw-228px)] lg:max-w-[calc(100vw-240px)]'
       : size === 'xl'
         ? 'max-w-5xl'
         : size === 'wide' || wide
