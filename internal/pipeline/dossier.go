@@ -577,26 +577,52 @@ func BuildCompactEvidenceDossier(
 	cappedEndpointSamples := capTruncatedList(rankedEndpointStrings(batch), 10, 180)
 
 	meta := map[string]any{
-		"organization":                      orgName,
-		"agent_name":                        ctx.Host,
-		"agent_ip":                          nonEmptyStr(strings.Join(batch.TargetIPs, ", "), "N/A"),
-		"trigger_time_wib":                  firstTS,
-		"last_triggered_time_wib":           lastTS,
-		"event_count_total":                 batch.EffectiveTotalEvents(),
-		"event_count_unique":                batch.UniqueCount,
-		"rule_ids":                          sliceCap(batch.RuleIDs, 15),
-		"rule_descriptions":                 sliceCap(batch.RuleDescriptions, 10),
-		"rule_groups":                       sliceCap(batch.RuleGroups, 15),
-		"max_wazuh_rule_level":              maxIntVal(ctx.MaxRuleLevel, batch.MaxRuleLevel),
-		"locked_wazuh_severity":             strings.ToUpper(nonEmptyStr(ctx.Severity, "MEDIUM")),
-		"preliminary_classification_signal": ctx.Classification,
-		"log_source":                        nonEmptyStr(strings.Join(batch.LogSources, ", "), "Wazuh SIEM"),
-		"endpoint_target":                   nonEmptyStr(topEndpointTarget, "N/A"),
-		"gateway_response":                  gatewayResp,
-		"correlation_overview":              ctx.CorrelationSummary,
-		"source_origin_scope":               origin.ScopeLabel,
-		"is_vulnerability_inventory_module": ctx.AlertCategory == "cve",
-		"is_ssh_authentication_incident":    ctx.IsSSHBruteForce,
+		"organization":                       orgName,
+		"agent_name":                         ctx.Host,
+		"agent_ip":                           nonEmptyStr(strings.Join(batch.TargetIPs, ", "), "N/A"),
+		"trigger_time_wib":                   firstTS,
+		"last_triggered_time_wib":            lastTS,
+		"event_count_total":                  batch.EffectiveTotalEvents(),
+		"event_count_unique":                 batch.UniqueCount,
+		"rule_ids":                           sliceCap(batch.RuleIDs, 15),
+		"rule_descriptions":                  sliceCap(batch.RuleDescriptions, 10),
+		"rule_groups":                        sliceCap(batch.RuleGroups, 15),
+		"max_wazuh_rule_level":               maxIntVal(ctx.MaxRuleLevel, batch.MaxRuleLevel),
+		"locked_wazuh_severity":              strings.ToUpper(nonEmptyStr(ctx.Severity, "MEDIUM")),
+		"preliminary_classification_signal":  ctx.Classification,
+		"log_source":                         nonEmptyStr(strings.Join(batch.LogSources, ", "), "Wazuh SIEM"),
+		"endpoint_target":                    nonEmptyStr(topEndpointTarget, "N/A"),
+		"gateway_response":                   gatewayResp,
+		"correlation_overview":               ctx.CorrelationSummary,
+		"source_origin_scope":                origin.ScopeLabel,
+		"source_origin_scope_code":           origin.Scope,
+		"is_vulnerability_inventory_module":  ctx.AlertCategory == "cve",
+		"is_ssh_authentication_incident":     ctx.IsSSHBruteForce,
+		"is_service_authentication_incident": ctx.IsServiceBruteForce,
+		"is_legitimate_http_volume":          ctx.IsLegitimateHTTPVolume,
+		"has_confirmed_success_evidence":     ctx.HasConfirmedSuccess,
+		"has_rejected_evidence":              ctx.HasRejectedEvidence,
+	}
+	if ctx.AttackSubtype != "" {
+		meta["attack_subtype"] = ctx.AttackSubtype
+	}
+	if len(ctx.MinoritySubtypes) > 0 {
+		meta["minority_subtypes"] = ctx.MinoritySubtypes
+	}
+	if ctx.ServiceProfileName != "" {
+		meta["service_profile"] = ctx.ServiceProfileName
+	}
+	if ctx.CorrelationMode != "" {
+		meta["correlation_mode"] = ctx.CorrelationMode
+	}
+	if ctx.CorrelationConfidence != "" {
+		meta["correlation_confidence"] = ctx.CorrelationConfidence
+	}
+	if ctx.DeterministicOutcome != "" {
+		meta["deterministic_outcome"] = ctx.DeterministicOutcome
+	}
+	if ctx.IsHTTP500 {
+		meta["dynamic_5xx_status"] = nonEmptyStr(ctx.Dynamic5xxStatus, "500")
 	}
 	if t1, ok1 := parseAlertTimestamp(batch.FirstTimestamp); ok1 {
 		if t2, ok2 := parseAlertTimestamp(batch.LastTimestamp); ok2 && t2.After(t1) {
@@ -635,6 +661,7 @@ func BuildCompactEvidenceDossier(
 		}
 		dossier["http_patterns"] = httpPatterns
 	}
+	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
 	if ctx.IsSSHBruteForce {
 		dossier["ssh_auth_patterns"] = map[string]any{
 			"service":         "sshd (TCP Port " + formatPortList(batch.DstPorts, 15, "22") + ")",
@@ -643,22 +670,99 @@ func BuildCompactEvidenceDossier(
 			"dst_ports":       batch.DstPorts,
 		}
 	}
-	if len(batch.CVEs) > 0 {
-		cveRows := make([]map[string]any, 0, min(10, len(batch.CVEs)))
-		for i, cve := range batch.CVEs {
-			if i >= 10 {
-				break
-			}
-			ci := cveIntel[cve]
-			cveRows = append(cveRows, map[string]any{
-				"cve_id":      cve,
-				"severity":    ci.Severity,
-				"description": truncateStr(ci.Description, 180),
-			})
+	if ctx.IsServiceBruteForce || ctx.AttackSubtype == "web_login_bruteforce" {
+		authSvcMap := map[string]any{
+			"service_key":     bfProf.Key,
+			"service_name":    bfProf.Name,
+			"service_display": bfProf.ServiceDisplay,
+			"transport":       bfProf.Transport,
+			"total_events":    batch.EffectiveTotalEvents(),
+			"attempted_users": sliceCap(batch.SrcUsers, 20),
+			"dst_ports":       batch.DstPorts,
 		}
-		dossier["cve_summary"] = map[string]any{
+		if len(ctx.AuthEventCounts) > 0 {
+			authSvcMap["event_counts"] = ctx.AuthEventCounts
+		}
+		dossier["auth_service_patterns"] = authSvcMap
+	}
+	if len(batch.CVEs) > 0 {
+		cveStats := summarizeCVEBatch(batch)
+		cveRows := make([]map[string]any, 0, min(10, len(batch.CVEs)))
+		if len(batch.VulnDetails) > 0 {
+			for i, v := range batch.VulnDetails {
+				if i >= 10 {
+					break
+				}
+				ci := cveIntel[v.CVEID]
+				cveRows = append(cveRows, map[string]any{
+					"cve_id":        v.CVEID,
+					"cvss":          v.CVSS,
+					"severity":      nonEmptyStr(v.Severity, ci.Severity),
+					"attack_vector": nonEmptyStr(v.Vector, "N/A"),
+					"description":   truncateStr(nonEmptyStr(v.Rationale, nonEmptyStr(v.Title, ci.Description)), 180),
+				})
+			}
+		} else {
+			for i, cve := range batch.CVEs {
+				if i >= 10 {
+					break
+				}
+				ci := cveIntel[cve]
+				cveRows = append(cveRows, map[string]any{
+					"cve_id":      cve,
+					"severity":    ci.Severity,
+					"description": truncateStr(ci.Description, 180),
+				})
+			}
+		}
+		cveSummary := map[string]any{
 			"total_unique_cves": len(batch.CVEs),
 			"top_cves":          cveRows,
+		}
+		if cveStats.PackageName != "" {
+			cveSummary["package_name"] = cveStats.PackageName
+		}
+		if cveStats.PackageVer != "" {
+			cveSummary["package_version"] = cveStats.PackageVer
+		}
+		if cveStats.PackageSource != "" {
+			cveSummary["package_source"] = cveStats.PackageSource
+		}
+		if cveStats.PackageCondition != "" {
+			cveSummary["fix_condition"] = cveStats.PackageCondition
+		}
+		if cveStats.MaxCVSS > 0 {
+			cveSummary["max_cvss"] = cveStats.MaxCVSS
+		}
+		if cveStats.TopCVEID != "" {
+			cveSummary["top_cve_id"] = cveStats.TopCVEID
+		}
+		if cveStats.TopScoreTieCount > 1 {
+			cveSummary["top_score_tie_count"] = cveStats.TopScoreTieCount
+		}
+		if cveStats.SeverityBreakdown != "" {
+			cveSummary["severity_breakdown"] = cveStats.SeverityBreakdown
+		}
+		if cveStats.ActiveCount > 0 || cveStats.ResolvedCount > 0 {
+			cveSummary["active_count"] = cveStats.ActiveCount
+			cveSummary["resolved_count"] = cveStats.ResolvedCount
+		}
+		if cveStats.HasCVSSImpact {
+			cveSummary["cvss_cia"] = map[string]string{
+				"confidentiality": cveStats.ConfLevel,
+				"integrity":       cveStats.IntegLevel,
+				"availability":    cveStats.AvailLevel,
+			}
+		}
+		dossier["cve_summary"] = cveSummary
+	}
+	if ctx.AttackSubtype != "" && ctx.AlertCategory != "cve" {
+		subProf := LookupAttackSubtypeProfile(ctx.AttackSubtype, bfProf, ctx.Dynamic5xxStatus)
+		dossier["subtype_guidance"] = map[string]any{
+			"category":           subProf.Category,
+			"mitre":              subProf.MitreLabel,
+			"verification_focus": truncateStr(subProf.Verification, 240),
+			"hardening_focus":    truncateStr(subProf.Hardening, 240),
 		}
 	}
 	if len(hashIntel) > 0 {
@@ -746,6 +850,7 @@ func BuildCompactEvidenceDossier(
 		if _, hasPhase1 := dossier["phase1_mapreduce_intent_analysis"]; hasPhase1 {
 			dossier["phase1_mapreduce_intent_analysis"] = truncateStr(phase1Intent, 1000)
 		}
+		delete(dossier, "subtype_guidance")
 		b, _ = json.Marshal(dossier)
 		serialized = string(b)
 	}
@@ -1151,18 +1256,69 @@ func BuildStage1BatchDigest(orgName string, ctx CaseContext, batch BatchParseRes
 
 // BuildModuleHint produces the exact n8n alert-module guidance string for Stage 2.
 func BuildModuleHint(ctx CaseContext, batch BatchParseResult) string {
-	if ctx.AlertCategory == "cve" {
-		return "\nCATATAN MODUL: Alert berasal dari modul inventarisasi kerentanan Wazuh (vulnerability-detector) — audit versi paket terhadap database CVE/NVD (passive finding), BUKAN log serangan jaringan real-time.\n"
-	}
-	if ctx.IsSSHBruteForce {
+	return BuildModuleHintWithOrigin(ctx, batch, SourceOriginInfo{})
+}
+
+// BuildModuleHintWithOrigin produces module-, subtype-, and source-origin-aware guidance for Stage 2.
+func BuildModuleHintWithOrigin(ctx CaseContext, batch BatchParseResult, origin SourceOriginInfo) string {
+	var parts []string
+	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
+
+	switch {
+	case ctx.AlertCategory == "cve":
+		parts = append(parts, "CATATAN MODUL CVE (WAJIB DIPATUHI):\n- Alert berasal dari modul inventarisasi kerentanan Wazuh (vulnerability-detector) — audit versi paket terhadap database CVE/NVD (passive finding), BUKAN log serangan jaringan real-time.\n- Bedakan status laporan L1 (Closed setelah eskalasi) dengan status teknis kerentanan pada host (Active sampai paket diperbarui dan rescan memverifikasi).\n- Jangan menyebut nama penyerang atau User-Agent.")
+	case ctx.IsSSHBruteForce:
 		users := strings.Join(sliceCap(batch.SrcUsers, 10), ", ")
 		if users == "" {
 			users = "invalid user"
 		}
-		return fmt.Sprintf("\nCATATAN MODUL SSH (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE SSH pada layanan daemon sshd (TCP Port %s).\n- DILARANG KERAS menyebut endpoint web, URL/URI \"/\", HTTP method (GET/POST), kode status HTTP (200/400/404), User-Agent, atau WAF.\n- Fokus analisis pada: akun SSH yang dicoba (%s), Fail2ban/firewall perimeter, PasswordAuthentication no, PermitRootLogin no, serta audit /var/log/auth.log.\n",
-			formatPortList(batch.DstPorts, 0, "22"), users)
+		parts = append(parts, fmt.Sprintf("CATATAN MODUL SSH (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE SSH pada layanan daemon sshd (TCP Port %s).\n- DILARANG KERAS menyebut endpoint web, URL/URI \"/\", HTTP method (GET/POST), kode status HTTP (200/400/404), User-Agent, atau WAF.\n- Fokus analisis pada: akun SSH yang dicoba (%s), Fail2ban/firewall perimeter, PasswordAuthentication no, PermitRootLogin no, serta audit /var/log/auth.log.",
+			formatPortList(batch.DstPorts, 0, "22"), users))
+	case ctx.IsServiceBruteForce:
+		users := strings.Join(sliceCap(batch.SrcUsers, 10), ", ")
+		if users == "" {
+			users = "akun target pada layanan terkait"
+		}
+		portHint := nonEmptyStr(formatPortList(batch.DstPorts, 0, bfProf.DefaultPort), "layanan terkait")
+		parts = append(parts, fmt.Sprintf("CATATAN MODUL AUTENTIKASI %s (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE pada layanan %s (Port %s).\n- DILARANG KERAS menyebut insiden ini sebagai SSH/sshd Port 22 atau serangan web/WAF/URL/URI HTTP.\n- Fokus analisis pada: akun yang dicoba (%s), rekomendasi hardening (%s), dan verifikasi (%s).",
+			strings.ToUpper(bfProf.Name), bfProf.ServiceDisplay, portHint, users, bfProf.Hardening, bfProf.Verification))
+	case ctx.AttackSubtype == "web_login_bruteforce":
+		parts = append(parts, fmt.Sprintf("CATATAN MODUL WEB LOGIN (%s):\n- Aktivitas menargetkan endpoint autentikasi %s (%s).\n- Fokus verifikasi: %s\n- Fokus hardening tenant: %s",
+			strings.ToUpper(bfProf.Name), bfProf.ServiceDisplay, bfProf.Category, bfProf.Verification, bfProf.Hardening))
+	case ctx.IsHTTP500 || ctx.AlertCategory == "app_error":
+		dyn5xx := nonEmptyStr(ctx.Dynamic5xxStatus, "500")
+		parts = append(parts, fmt.Sprintf("CATATAN MODUL APPLICATION ERROR (HTTP %s — FALSE POSITIVE):\n- Alert memantau lonjakan respons internal server error HTTP %s tanpa payload serangan atau indikator scanner.\n- Fokus pada debugging log aplikasi/database dan eskalasi ke tim developer backend tenant.\n- DILARANG menyarankan pemblokiran IP sumber/proxy atau mengarang klaim scanning/.env/.git.",
+			dyn5xx, dyn5xx))
+	case ctx.IsLegitimateHTTPVolume || ctx.AlertCategory == "traffic_legitimate":
+		parts = append(parts, "CATATAN OBSERVASI TRAFIK HTTP (FALSE POSITIVE):\n- Volume request tinggi didominasi status 2xx dari banyak IP klien tanpa payload eksploitasi.\n- Klasifikasikan sebagai False Positive (observasi lalu lintas); hindari menuduh penyerang atau menyarankan pemblokiran IP secara menyeluruh.")
 	}
-	return ""
+
+	if origin.Scope == "loopback" || origin.Scope == "internal" || origin.Scope == "same_subnet" || origin.Scope == "mixed" {
+		parts = append(parts, fmt.Sprintf("BATASAN ATRIBUSI SUMBER: Ruang lingkup IP sumber adalah \"%s\". %s DILARANG menyebut alamat loopback/internal/same-subnet sebagai \"penyerang eksternal\".",
+			origin.ScopeLabel, origin.Notes))
+	}
+
+	if len(ctx.MinoritySubtypes) > 0 {
+		parts = append(parts, fmt.Sprintf("KORELASI MULTI-VEKTOR: Vektor dominan adalah %s, disertai sinyal sekunder (%s). Narasikan keduanya secara proporsional tanpa melebih-lebihkan vektor minoritas.",
+			ctx.AttackSubtype, strings.Join(ctx.MinoritySubtypes, ", ")))
+	}
+
+	if ctx.AlertCategory == "attack" {
+		if !ctx.HasRejectedEvidence && !ctx.HasConfirmedSuccess {
+			parts = append(parts, "DISIPLIN OUTCOME: Log tidak memuat bukti penolakan eksplisit (4xx/failed) maupun bukti kompromi sukses — DILARANG mengklaim serangan \"berhasil diblokir\".")
+		} else if !ctx.HasConfirmedSuccess {
+			if ctx.IsServiceBruteForce {
+				parts = append(parts, "DISIPLIN OUTCOME: Kegagalan autentikasi pada log belum menjamin akun tidak terkompromi di sesi lain; pastikan audit login berhasil pada rentang waktu kejadian.")
+			} else {
+				parts = append(parts, "DISIPLIN OUTCOME: DILARANG mengklaim sistem \"aman\" hanya dari status HTTP 200 tanpa verifikasi backend/host; jelaskan bahwa penolakan pada log masih memerlukan audit integritas layanan.")
+			}
+		}
+	}
+
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\n" + strings.Join(parts, "\n\n") + "\n"
 }
 
 // FormatDisplayAgentHeader formats the plain header agent label matching n8n displayAgentHeader.
@@ -1259,6 +1415,7 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 		}
 		gatewayVal = strings.Join(parts, ", ")
 	}
+	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
 	if ctx.IsSSHBruteForce {
 		endpointLabel = "Layanan Target"
 		endpointVal = "sshd (TCP Port " + formatPortList(batch.DstPorts, 0, "22") + ")"
@@ -1267,6 +1424,22 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 			gatewayVal = "Percobaan akun: " + strings.Join(batch.SrcUsers, ", ")
 		} else {
 			gatewayVal = "Authentication Failure / Brute-Force Event"
+		}
+	} else if ctx.IsServiceBruteForce {
+		endpointLabel = "Layanan Target"
+		ports := formatPortList(batch.DstPorts, 0, bfProf.DefaultPort)
+		if ports != "" {
+			endpointVal = fmt.Sprintf("%s (Port %s)", bfProf.ServiceDisplay, ports)
+		} else {
+			endpointVal = bfProf.ServiceDisplay
+		}
+		gatewayLabel = "Event Autentikasi " + bfProf.Name
+		if len(batch.SrcUsers) > 0 {
+			gatewayVal = "Percobaan akun: " + strings.Join(batch.SrcUsers, ", ")
+		} else if len(ctx.AuthEventCounts) > 0 {
+			gatewayVal = formatAuthEventCounts(ctx.AuthEventCounts)
+		} else {
+			gatewayVal = bfProf.DefaultEvent
 		}
 	}
 
@@ -1372,8 +1545,17 @@ func inferPrimaryMitreLabel(ctx CaseContext, batch BatchParseResult) string {
 	if ctx.AlertCategory == "cve" {
 		return "N/A (Vulnerability Inventory / CVE)"
 	}
-	if ctx.IsSSHBruteForce {
+	if ctx.IsHTTP500 || ctx.AlertCategory == "app_error" {
+		return "N/A (Application Error / Non-Attack)"
+	}
+	if ctx.IsSSHBruteForce || ctx.IsServiceBruteForce {
 		return "T1110 - Brute Force"
+	}
+	if ctx.AttackSubtype != "" && ctx.AttackSubtype != "generic_attack" {
+		prof := LookupAttackSubtypeProfile(ctx.AttackSubtype, DetectBruteForceServiceProfile(batch.Alerts, batch.Primary), ctx.Dynamic5xxStatus)
+		if prof.MitreID != "" && prof.MitreID != "N/A" {
+			return strings.Split(prof.MitreLabel, " (Tactic:")[0]
+		}
 	}
 	vec := strings.ToLower(ctx.DominantVector + " " + strings.Join(batch.RuleDescriptions, " "))
 	switch {
@@ -1448,33 +1630,41 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		count int
 	}
 	type chronoStat struct {
-		src         string
-		status      string
-		count       int
-		hasFirst    bool
-		firstTime   time.Time
-		lastTime    time.Time
-		firstRaw    string
-		lastRaw     string
-		targets     []string
-		targetSet   map[string]struct{}
-		pathCounts  map[string]int
-		pathOrder   []string
-		isSSH       bool
-		sshUsers    map[string]int
-		sshRuleIDs  []string
-		sshRuleSet  map[string]struct{}
-		sshEvents   []string
-		sshEventSet map[string]struct{}
-		alerts      []ParsedAlert
+		src           string
+		status        string
+		count         int
+		hasFirst      bool
+		firstTime     time.Time
+		lastTime      time.Time
+		firstRaw      string
+		lastRaw       string
+		targets       []string
+		targetSet     map[string]struct{}
+		pathCounts    map[string]int
+		pathOrder     []string
+		isSSH         bool
+		isServiceAuth bool
+		serviceProf   BruteForceServiceProfile
+		sshUsers      map[string]int
+		sshRuleIDs    []string
+		sshRuleSet    map[string]struct{}
+		sshEvents     []string
+		sshEventSet   map[string]struct{}
+		alerts        []ParsedAlert
 	}
 
 	var statsOrder []*chronoStat
 	statsMap := map[string]*chronoStat{}
+	batchBFProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
 
 	for _, a := range batch.Alerts {
-		combined := strings.ToLower(strings.Join([]string{a.RuleDescription, a.Endpoint, a.FullLog, strings.Join(a.RuleGroups, " ")}, " "))
-		isSSHAlert := ctx.IsSSHBruteForce || sshBruteRe.MatchString(combined) || a.RuleID == "5763" || a.RuleID == "5712" || a.RuleID == "5503"
+		alertSvcKey := DetectBruteForceServiceForAlert(a, "")
+		alertSvcProf := BruteForceProfileCatalog[alertSvcKey]
+		if alertSvcProf.Key == "" {
+			alertSvcProf = batchBFProf
+		}
+		isSSHAlert := alertSvcKey == "ssh" || (ctx.IsSSHBruteForce && alertSvcProf.Transport == "service" && a.Endpoint == "" && a.HTTPStatus == 0)
+		isServiceAuthAlert := !isSSHAlert && ctx.IsServiceBruteForce && alertSvcProf.Transport == "service" && a.Endpoint == "" && a.HTTPStatus == 0
 
 		src := strings.TrimSpace(a.SrcIP)
 		if src == "" {
@@ -1496,13 +1686,22 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		if isSSHAlert {
 			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, "22"))
 			tgtDisplay = fmt.Sprintf("%s:%s (sshd)", tgtIP, p)
+		} else if isServiceAuthAlert {
+			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, alertSvcProf.DefaultPort))
+			if p != "" {
+				tgtDisplay = fmt.Sprintf("%s:%s (%s)", tgtIP, p, alertSvcProf.ShortTag)
+			} else {
+				tgtDisplay = fmt.Sprintf("%s (%s)", tgtIP, alertSvcProf.ShortTag)
+			}
 		} else if strings.TrimSpace(a.DstPort) != "" {
 			tgtDisplay = tgtIP + ":" + strings.TrimSpace(a.DstPort)
 		}
 
 		statusStr := "N/A"
 		if isSSHAlert {
-			statusStr = inferSSHStatus(a)
+			statusStr = ExtractAuthEventStatus(a, BruteForceProfileCatalog["ssh"])
+		} else if isServiceAuthAlert {
+			statusStr = ExtractAuthEventStatus(a, alertSvcProf)
 		} else if a.HTTPStatus > 0 {
 			statusStr = strconv.Itoa(a.HTTPStatus)
 		} else if ctx.AlertCategory == "cve" {
@@ -1513,13 +1712,14 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		st, ok := statsMap[statKey]
 		if !ok {
 			st = &chronoStat{
-				src:         src,
-				status:      statusStr,
-				targetSet:   map[string]struct{}{},
-				pathCounts:  map[string]int{},
-				sshUsers:    map[string]int{},
-				sshRuleSet:  map[string]struct{}{},
-				sshEventSet: map[string]struct{}{},
+				src:           src,
+				status:        statusStr,
+				serviceProf:   alertSvcProf,
+				targetSet:     map[string]struct{}{},
+				pathCounts:    map[string]int{},
+				sshUsers:      map[string]int{},
+				sshRuleSet:    map[string]struct{}{},
+				sshEventSet:   map[string]struct{}{},
 			}
 			statsMap[statKey] = st
 			statsOrder = append(statsOrder, st)
@@ -1528,6 +1728,8 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		st.alerts = append(st.alerts, a)
 		if isSSHAlert {
 			st.isSSH = true
+		} else if isServiceAuthAlert {
+			st.isServiceAuth = true
 		}
 
 		if tgtDisplay != "" && tgtDisplay != "N/A" {
@@ -1559,9 +1761,11 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			st.lastRaw = a.Timestamp
 		}
 
-		if isSSHAlert {
-			user := firstNonEmpty(a.SrcUser, "root")
-			st.sshUsers[user]++
+		if isSSHAlert || isServiceAuthAlert {
+			user := firstNonEmpty(a.SrcUser, terStr(isSSHAlert, "root", ""))
+			if user != "" {
+				st.sshUsers[user]++
+			}
 			if a.RuleID != "" {
 				if _, exists := st.sshRuleSet[a.RuleID]; !exists {
 					st.sshRuleSet[a.RuleID] = struct{}{}
@@ -1606,7 +1810,7 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		}
 
 		var detail string
-		if st.isSSH {
+		if st.isSSH || st.isServiceAuth {
 			type uc struct {
 				u string
 				c int
@@ -1625,7 +1829,7 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			for _, item := range users {
 				userParts = append(userParts, fmt.Sprintf("`%s` (%dx)", item.u, item.c))
 			}
-			userStr := "`root` / akun tidak valid"
+			userStr := terStr(st.isSSH, "`root` / akun tidak valid", "akun target tidak tercatat pada log")
 			if len(userParts) > 0 {
 				userStr = strings.Join(userParts, ", ")
 			}
@@ -1637,7 +1841,15 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			if len(st.sshRuleIDs) > 0 {
 				ruleSuffix = "; Rule " + strings.Join(st.sshRuleIDs, ", ")
 			}
-			detail = fmt.Sprintf("%d event percobaan autentikasi SSH (sshd) — akun: %s (%s%s).", st.count, userStr, evLabel, ruleSuffix)
+			if st.isSSH {
+				detail = fmt.Sprintf("%d event percobaan autentikasi SSH (sshd) — akun: %s (%s%s).", st.count, userStr, evLabel, ruleSuffix)
+			} else {
+				sp := st.serviceProf
+				if sp.Key == "" {
+					sp = batchBFProf
+				}
+				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s) — akun: %s (%s%s).", st.count, sp.Name, sp.ShortTag, userStr, evLabel, ruleSuffix)
+			}
 		} else if ctx.AlertCategory == "cve" {
 			var pkgs []string
 			for _, p := range st.pathOrder {
@@ -1694,47 +1906,60 @@ func isSystemOnlyAlert(a ParsedAlert) bool {
 	return a.HTTPMethod == "" && a.Endpoint == "" && a.HTTPStatus == 0 && a.SrcIP == ""
 }
 
-func inferSSHStatus(a ParsedAlert) string {
-	low := strings.ToLower(a.RuleDescription + " " + a.FullLog)
-	switch {
-	case strings.Contains(low, "invalid user"):
-		return "Invalid User"
-	case strings.Contains(low, "maximum authentication"):
-		return "Max Auth Attempts"
-	case strings.Contains(low, "failed password"):
-		return "Failed Password"
-	default:
-		return "SSH Auth Failure"
-	}
-}
-
 func classifyPerIPActivityLabel(ctx CaseContext, alerts []ParsedAlert) string {
 	if ctx.IsHTTP500 {
-		return "anomali aplikasi web (HTTP 500)"
+		return fmt.Sprintf("anomali aplikasi web (HTTP %s)", nonEmptyStr(ctx.Dynamic5xxStatus, "500"))
 	}
-	var hasSQLi, hasXSS, hasTraversal, hasCmdInj, hasRCE, hasScanner, hasWebScan bool
+	if ctx.IsLegitimateHTTPVolume {
+		return "request HTTP POST (interaksi aplikasi/AJAX)"
+	}
+	var hasShellshock, hasSQLi, hasXSS, hasTraversal, hasCmdInj, hasRCE, hasWebLogin, hasPortScan, hasBufOverflow, hasHTTPFlood, hasScanner, hasWebScan bool
+	var bfSvc BruteForceServiceProfile
 	for _, a := range alerts {
-		blob := strings.ToLower(strings.Join([]string{a.RuleDescription, a.Endpoint, a.UserAgent, a.FullLog}, " "))
-		switch {
-		case strings.Contains(blob, "sql injection") || strings.Contains(blob, "union select") || strings.Contains(blob, "or 1=1"):
-			hasSQLi = true
-		case strings.Contains(blob, "<script") || strings.Contains(blob, "xss") || strings.Contains(blob, "onerror="):
-			hasXSS = true
-		case strings.Contains(blob, "../") || strings.Contains(blob, "/etc/passwd") || strings.Contains(blob, "traversal"):
-			hasTraversal = true
-		case strings.Contains(blob, "cmd.exe") || strings.Contains(blob, "/bin/sh") || strings.Contains(blob, "xp_cmdshell"):
-			hasCmdInj = true
-		case strings.Contains(blob, "${jndi:") || strings.Contains(blob, "rce") || strings.Contains(blob, "remote code execution"):
+		blob := DecodeEvidence(strings.Join([]string{a.RuleDescription, a.Endpoint, a.UserAgent, a.Payload, a.FullLog}, " "))
+		if DetectShellshock(blob) {
+			hasShellshock = true
+		} else if DetectRCEGeneric(blob) || strings.Contains(strings.ToLower(blob), "${jndi:") {
 			hasRCE = true
+		}
+		if sqliRe.MatchString(blob) {
+			hasSQLi = true
+		}
+		if xssRe.MatchString(blob) {
+			hasXSS = true
+		}
+		if pathTraversalRe.MatchString(blob) {
+			hasTraversal = true
+		}
+		if cmdInjectionRe.MatchString(blob) {
+			hasCmdInj = true
+		}
+		if portScanRe.MatchString(blob) {
+			hasPortScan = true
+		}
+		if bufferOverflowRe.MatchString(blob) {
+			hasBufOverflow = true
+		}
+		if httpFloodRe.MatchString(blob) || a.RuleID == "31533" {
+			hasHTTPFlood = true
+		}
+		svcKey := DetectBruteForceServiceForAlert(a, blob)
+		if prof, ok := BruteForceProfileCatalog[svcKey]; ok && prof.Transport == "web" {
+			if webLoginBruteMarker.MatchString(blob) || (svcKey != "web_login" && webLoginActionRe.MatchString(blob)) || (svcKey == "web_login" && webLoginGenericRe.MatchString(blob)) {
+				hasWebLogin = true
+				bfSvc = prof
+			}
 		}
 		if scannerUARe.MatchString(a.UserAgent) || scannerUARe.MatchString(a.FullLog) {
 			hasScanner = true
 		}
-		if a.HTTPStatus == 400 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || webScanRe.MatchString(blob) || strings.TrimSpace(a.Endpoint) != "" {
+		if a.HTTPStatus == 400 || a.HTTPStatus == 403 || a.HTTPStatus == 404 || webScanRe.MatchString(strings.ToLower(blob)) || strings.TrimSpace(a.Endpoint) != "" {
 			hasWebScan = true
 		}
 	}
 	switch {
+	case hasShellshock:
+		return "percobaan Shellshock"
 	case hasRCE:
 		return "percobaan Remote Code Execution / exploit probe"
 	case hasSQLi:
@@ -1745,6 +1970,14 @@ func classifyPerIPActivityLabel(ctx CaseContext, alerts []ParsedAlert) string {
 		return "percobaan Cross-Site Scripting (XSS)"
 	case hasTraversal:
 		return "percobaan Directory Traversal"
+	case hasBufOverflow:
+		return "percobaan buffer overflow"
+	case hasWebLogin:
+		return nonEmptyStr(bfSvc.ChronologyLabel, "percobaan brute force login web")
+	case hasPortScan:
+		return "pemindaian port"
+	case hasHTTPFlood:
+		return "anomali volume request HTTP (likely bot)"
 	case hasScanner || hasWebScan:
 		return "pemindaian endpoint web"
 	default:
@@ -1810,6 +2043,31 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		}, "\n")
 	}
 
+	if ctx.IsServiceBruteForce {
+		bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
+		ports := formatPortList(batch.DstPorts, 0, bfProf.DefaultPort)
+		users := noIndicatorText
+		userNote := "N/A"
+		if len(batch.SrcUsers) > 0 {
+			users = "`" + escapeTableCellMD(strings.Join(batch.SrcUsers, ", ")) + "`"
+			userNote = fmt.Sprintf("Percobaan autentikasi berulang pada layanan %s", bfProf.Name)
+		}
+		svcPayloadNote := "N/A"
+		if len(batch.Payloads) > 0 {
+			svcPayloadNote = fmt.Sprintf("Pola percobaan autentikasi atau payload pada layanan %s", bfProf.Name)
+		}
+		targetDisplay := bfProf.ServiceDisplay
+		if ports != "" {
+			targetDisplay = fmt.Sprintf("TCP %s (%s)", escapeTableCellMD(ports), bfProf.ServiceDisplay)
+		}
+		return strings.Join([]string{
+			fmt.Sprintf("| Layanan Target | %s | Layanan autentikasi yang menjadi target percobaan akses |", targetDisplay),
+			fmt.Sprintf("| Akun Target / Pola %s | %s | %s |", bfProf.Name, users, userNote),
+			fmt.Sprintf("| Payload | %s | %s |", terStr(payloadVal == noIndicatorText, noIndicatorText, "`"+escapeTableCellMD(payloadVal)+"`"), svcPayloadNote),
+			fmt.Sprintf("| Hash | %s | %s |", escapeTableCellMD(hashVal), hashNote),
+		}, "\n")
+	}
+
 	if ctx.AlertCategory == "system" && len(batch.Endpoints) == 0 && len(batch.SourceIPs) == 0 {
 		sysEvt := nonEmptyStr(batch.Primary.RuleDescription, ctx.DominantVector)
 		sysCell := noIndicatorText
@@ -1831,7 +2089,7 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		urlCell = nonEmptyStr(formatBacktickListCell(batch.Endpoints, ", "), noIndicatorText)
 		uriNote = "Endpoint aplikasi yang menjadi target aktivitas serangan"
 		if ctx.IsHTTP500 {
-			uriNote = "Endpoint aplikasi yang mengalami kendala pemrosesan backend (HTTP 500)"
+			uriNote = fmt.Sprintf("Endpoint aplikasi yang mengalami kendala pemrosesan backend (HTTP %s)", nonEmptyStr(ctx.Dynamic5xxStatus, "500"))
 		} else if isFP {
 			uriNote = "Endpoint aplikasi yang diakses oleh request; tidak ditemukan payload eksploitasi"
 		}
@@ -2188,19 +2446,186 @@ func BuildCVEAppendix(batch BatchParseResult) string {
 			if v.CVSS > 0 {
 				cvssStr = fmt.Sprintf("%.1f", v.CVSS)
 			}
-			comp := nonEmptyStr(v.Title, "-")
+			desc := CompactCVEDescription(nonEmptyStr(v.Rationale, v.Title))
 			if v.PackageName != "" {
-				comp = fmt.Sprintf("`%s` %s — %s", v.PackageName, v.PackageVer, comp)
+				desc = fmt.Sprintf("`%s` %s — %s", v.PackageName, v.PackageVer, desc)
 			}
 			b.WriteString(fmt.Sprintf("| %d | `%s` | %s | %s | %s | %s |\n",
-				i+1, v.CVEID, cvssStr, nonEmptyStr(v.Severity, "N/A"), nonEmptyStr(v.Vector, "N/A"), escapeTableCellMD(comp)))
+				i+1, v.CVEID, cvssStr, nonEmptyStr(v.Severity, "N/A"), nonEmptyStr(v.Vector, "N/A"), escapeTableCellMD(desc)))
 		}
 	} else {
 		for i, cve := range batch.CVEs {
 			b.WriteString(fmt.Sprintf("| %d | `%s` | - | N/A | N/A | Terdeteksi pada alert Wazuh |\n", i+1, cve))
 		}
 	}
+	stats := summarizeCVEBatch(batch)
+	sevSummary := nonEmptyStr(stats.SeverityBreakdown, "tidak tersedia")
+	b.WriteString(fmt.Sprintf("|  | *Total %d CVE terdeteksi; Severity %s.* |  |  |  | Seluruh %d CVE terdeteksi telah ditampilkan. |\n", count, sevSummary, count))
 	return strings.TrimSpace(b.String())
+}
+
+type cveBatchStats struct {
+	PackageName       string
+	PackageVer        string
+	PackageSource     string
+	PackageCondition  string
+	MaxCVSS           float64
+	TopCVEID          string
+	TopScoreTieCount  int
+	SeverityBreakdown string
+	ActiveCount       int
+	ResolvedCount     int
+	HasCVSSImpact     bool
+	ConfLevel         string
+	IntegLevel        string
+	AvailLevel        string
+}
+
+func summarizeCVEBatch(batch BatchParseResult) cveBatchStats {
+	var st cveBatchStats
+	st.ConfLevel = "LOW"
+	st.IntegLevel = "LOW"
+	st.AvailLevel = "LOW"
+
+	sevCounts := map[string]int{}
+	for _, a := range batch.Alerts {
+		if a.PackageName != "" && st.PackageName == "" {
+			st.PackageName = a.PackageName
+		}
+		if a.PackageVersion != "" && st.PackageVer == "" {
+			st.PackageVer = a.PackageVersion
+		}
+		if a.PackageSource != "" && st.PackageSource == "" {
+			st.PackageSource = a.PackageSource
+		}
+		if a.PackageCondition != "" && st.PackageCondition == "" {
+			st.PackageCondition = a.PackageCondition
+		}
+		status := strings.ToLower(strings.TrimSpace(a.VulnStatus))
+		switch status {
+		case "active", "affected", "open", "detected", "pending", "unresolved":
+			st.ActiveCount++
+		case "resolved", "fixed", "patched", "remediated", "closed":
+			st.ResolvedCount++
+		}
+		if c := NormalizeCVSSImpact(a.CVSSConf); c != "" {
+			st.HasCVSSImpact = true
+			st.ConfLevel = MaxImpactLevel(st.ConfLevel, c)
+		}
+		if i := NormalizeCVSSImpact(a.CVSSInteg); i != "" {
+			st.HasCVSSImpact = true
+			st.IntegLevel = MaxImpactLevel(st.IntegLevel, i)
+		}
+		if av := NormalizeCVSSImpact(a.CVSSAvail); av != "" {
+			st.HasCVSSImpact = true
+			st.AvailLevel = MaxImpactLevel(st.AvailLevel, av)
+		}
+	}
+
+	for _, v := range batch.VulnDetails {
+		if v.PackageName != "" && st.PackageName == "" {
+			st.PackageName = v.PackageName
+		}
+		if v.PackageVer != "" && st.PackageVer == "" {
+			st.PackageVer = v.PackageVer
+		}
+		if v.PackageSource != "" && st.PackageSource == "" {
+			st.PackageSource = v.PackageSource
+		}
+		if v.PackageCondition != "" && st.PackageCondition == "" {
+			st.PackageCondition = v.PackageCondition
+		}
+		if v.CVSS > st.MaxCVSS {
+			st.MaxCVSS = v.CVSS
+			st.TopCVEID = v.CVEID
+		}
+		if st.TopCVEID == "" {
+			st.TopCVEID = v.CVEID
+		}
+		if c := NormalizeCVSSImpact(v.ConfidentialityImpact); c != "" {
+			st.HasCVSSImpact = true
+			st.ConfLevel = MaxImpactLevel(st.ConfLevel, c)
+		}
+		if i := NormalizeCVSSImpact(v.IntegrityImpact); i != "" {
+			st.HasCVSSImpact = true
+			st.IntegLevel = MaxImpactLevel(st.IntegLevel, i)
+		}
+		if av := NormalizeCVSSImpact(v.AvailabilityImpact); av != "" {
+			st.HasCVSSImpact = true
+			st.AvailLevel = MaxImpactLevel(st.AvailLevel, av)
+		}
+		sev := strings.TrimSpace(v.Severity)
+		if sev == "" {
+			if v.CVSS >= 9.0 {
+				sev = "Critical"
+			} else if v.CVSS >= 7.0 {
+				sev = "High"
+			} else if v.CVSS > 0 {
+				sev = "Medium"
+			} else {
+				sev = "Unknown"
+			}
+		} else {
+			sev = strings.ToUpper(sev[:1]) + strings.ToLower(sev[1:])
+		}
+		sevCounts[sev]++
+	}
+	if st.MaxCVSS > 0 {
+		for _, v := range batch.VulnDetails {
+			if v.CVSS == st.MaxCVSS {
+				st.TopScoreTieCount++
+			}
+		}
+	}
+	if st.TopCVEID == "" && len(batch.CVEs) > 0 {
+		st.TopCVEID = batch.CVEs[0]
+	}
+
+	if len(sevCounts) > 0 {
+		order := []string{"Critical", "High", "Medium", "Low", "Unknown"}
+		var parts []string
+		for _, k := range order {
+			if c := sevCounts[k]; c > 0 {
+				parts = append(parts, fmt.Sprintf("%s %d", k, c))
+			}
+		}
+		for k, c := range sevCounts {
+			known := false
+			for _, okKey := range order {
+				if k == okKey {
+					known = true
+					break
+				}
+			}
+			if !known && c > 0 {
+				parts = append(parts, fmt.Sprintf("%s %d", k, c))
+			}
+		}
+		st.SeverityBreakdown = strings.Join(parts, ", ")
+	}
+	return st
+}
+
+func formatAuthEventCounts(counts map[string]int) string {
+	type kv struct {
+		k string
+		v int
+	}
+	var list []kv
+	for k, v := range counts {
+		list = append(list, kv{k: k, v: v})
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].v != list[j].v {
+			return list[i].v > list[j].v
+		}
+		return list[i].k < list[j].k
+	})
+	parts := make([]string, 0, len(list))
+	for _, it := range list {
+		parts = append(parts, fmt.Sprintf("%s (%dx)", it.k, it.v))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func escapeTableCellMD(v string) string {

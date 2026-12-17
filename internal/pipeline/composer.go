@@ -343,88 +343,264 @@ func mergeNarrativeWithFallbacks(primary, secondary *AIReportNarrative, fb AIRep
 	}
 }
 
+var cveLessThanVerRe = regexp.MustCompile(`(?i)less than\s*([0-9.\-_a-zA-Z]+)`)
+
 // BuildFallbackNarrative builds deterministic Indonesian CSIRT fields when running in dry-run or when AI JSON is unavailable.
 func BuildFallbackNarrative(ctx CaseContext, batch BatchParseResult, origin SourceOriginInfo, orgName string) AIReportNarrative {
 	lastWIB := FormatWIB(batch.LastTimestamp)
 	sevUp := strings.ToUpper(nonEmptyStr(ctx.Severity, "MEDIUM"))
-
-	var summary string
-	if ctx.IsHTTP500 {
-		summary = fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %s event terkait anomali aplikasi (HTTP 500 Internal Server Error) yang memicu Rule `%s` pada host `%s` endpoint `%s`. Aktivitas ini diklasifikasikan sebagai **False Positive** karena berasal dari kegagalan pemrosesan internal layanan aplikasi tanpa indikasi payload eksploitasi maupun pemindaian berbahaya.",
-			lastWIB, orgName, batch.FormatTotalEvents(), nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, nonEmptyStr(ctx.Endpoint, "/"))
-	} else if ctx.AlertCategory == "cve" {
-		summary = fmt.Sprintf("Pada %s, modul Wazuh Vulnerability Detection pada organisasi %s mencatat sebanyak %s temuan kerentanan (%d CVE unik) pada paket perangkat lunak di host `%s`. Temuan ini berasal dari audit inventaris pasif dan diklasifikasikan sebagai **True Positive** yang memerlukan tindak lanjut pembaruan paket oleh tim tenant.",
-			lastWIB, orgName, batch.FormatTotalEvents(), len(batch.CVEs), ctx.Host)
-	} else {
-		summary = fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %s event (%d unik) terkait %s yang memicu Rule `%s` pada host `%s` dari %s. Aktivitas ini telah dianalisis berdasarkan telemetri log dan diklasifikasikan sebagai **%s**.",
-			lastWIB, orgName, batch.FormatTotalEvents(), batch.UniqueCount, ctx.DominantVector, nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, origin.ScopeLabel, ctx.Classification)
-	}
-
-	var tech []string
-	if ctx.IsHTTP500 {
-		tech = []string{
-			fmt.Sprintf("Berdasarkan %d event pada log layanan host `%s`, respons HTTP 500 dipicu pada endpoint `%s` tanpa adanya payload eksploitasi SQLi, XSS, maupun traversal path.", batch.UniqueCount, ctx.Host, nonEmptyStr(ctx.Endpoint, "/")),
-			"Tim pengembang tenant disarankan memeriksa stack trace aplikasi dan konektivitas layanan backend/database pada rentang waktu kejadian.",
-		}
-	} else if ctx.AlertCategory == "cve" {
-		tech = []string{
-			fmt.Sprintf("Audit inventaris paket pada host `%s` mengidentifikasi %d kerentanan CVE unik dengan tingkat keparahan tertinggi %s.", ctx.Host, len(batch.CVEs), sevUp),
-			"Temuan ini merupakan hasil pencocokan versi paket terhadap basis data kerentanan (passive finding) dan belum menunjukkan indikasi eksploitasi aktif; pembaruan paket serta rescan verifikasi tetap diperlukan.",
-		}
-	} else {
-		tech = []string{
-			fmt.Sprintf("Korelasi %d event unik pada host `%s` menunjukkan pola %s yang memicu Rule `%s` (%s).", batch.UniqueCount, ctx.Host, ctx.DominantVector, nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), nonEmptyStr(batch.Primary.RuleDescription, ctx.DominantVector)),
-			fmt.Sprintf("Sumber trafik teridentifikasi sebagai %s (%s). Tim IT tenant disarankan memverifikasi log lokal layanan terdampak untuk memastikan tidak ada eksekusi atau perubahan konfigurasi tidak sah.", origin.ScopeLabel, nonEmptyStr(strings.Join(origin.All, ", "), "internal")),
-		}
-	}
-
-	cLvl, iLvl, aLvl := "MEDIUM", "MEDIUM", "LOW"
-	if ctx.Classification == "False Positive" {
-		cLvl, iLvl, aLvl = "LOW", "LOW", "LOW"
-	} else if sevUp == "CRITICAL" || sevUp == "HIGH" {
-		cLvl, iLvl, aLvl = "HIGH", "HIGH", "MEDIUM"
-	}
-
-	recs := []string{
-		"Periksa log aplikasi dan layanan lokal pada host terdampak pada rentang waktu insiden guna memastikan integritas sistem.",
-		"Terapkan pembatasan akses, hardening konfigurasi WAF/firewall, atau pembaruan keamanan pada komponen terkait di sisi infrastruktur tenant.",
-	}
-	if ctx.IsHTTP500 {
-		recs = []string{
-			"Eskalasi ke tim pengembang backend tenant untuk memeriksa stack trace error HTTP 500 dan koneksi database pada endpoint terkait.",
-			"Jangan melakukan pemblokiran IP sumber secara otomatis karena tidak ditemukan pola serangan atau payload berbahaya.",
-		}
-	}
-
 	priorityMap := map[string]string{
 		"CRITICAL": "P1 - Critical (Penanganan dan mitigasi segera)",
 		"HIGH":     "P2 - High (Penanganan prioritas tinggi)",
 		"MEDIUM":   "P3 - Medium (Investigasi dan perbaikan terjadwal)",
 		"LOW":      "P4 - Low (Pemantauan dan tuning berkala)",
 	}
+	outcomeImpact := nonEmptyStr(ctx.DeterministicOutcome, "Tercatat pada telemetri log Wazuh; diperlukan verifikasi tindak lanjut sesuai rekomendasi tenant.")
+	totalEvents := batch.FormatTotalEvents()
 
-	impactScenario := "Potensi paparan data, modifikasi tidak sah terhadap konfigurasi/layanan, atau gangguan ketersediaan sistem target apabila celah tidak segera dimitigasi."
+	if ctx.IsHTTP500 {
+		dyn5xx := nonEmptyStr(ctx.Dynamic5xxStatus, "500")
+		ep := nonEmptyStr(ctx.Endpoint, "/")
+		summary := fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %s event terkait anomali aplikasi (HTTP %s Internal/Gateway Error) yang memicu Rule `%s` pada host `%s` endpoint `%s`. Aktivitas ini diklasifikasikan sebagai **False Positive** karena berasal dari kegagalan pemrosesan internal layanan aplikasi tanpa indikasi payload eksploitasi maupun pemindaian berbahaya.",
+			lastWIB, orgName, totalEvents, dyn5xx, nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, ep)
+		tech := []string{
+			fmt.Sprintf("Berdasarkan %d event pada log layanan host `%s`, respons HTTP %s dipicu pada endpoint `%s` tanpa adanya payload eksploitasi SQLi, XSS, maupun traversal path.", batch.UniqueCount, ctx.Host, dyn5xx, ep),
+			fmt.Sprintf("Sumber permintaan tercatat dari %s (%s). Tim pengembang tenant disarankan memeriksa stack trace aplikasi, error log web server, dan konektivitas layanan backend/database pada rentang waktu kejadian.", nonEmptyStr(origin.ScopeLabel, "alamat sumber yang tercatat"), nonEmptyStr(strings.Join(origin.All, ", "), "internal")),
+		}
+		return AIReportNarrative{
+			Verdict: AIReportVerdict{
+				Classification:   "False Positive",
+				Severity:         sevUp,
+				IncidentCategory: fmt.Sprintf("Web Application Anomaly / Application Error (HTTP %s)", dyn5xx),
+				OutcomeImpact:    outcomeImpact,
+				Correlation:      ctx.CorrelationSummary,
+			},
+			CaseTitle:         ctx.CaseName,
+			IncidentSummary:   summary,
+			TechnicalAnalysis: tech,
+			CIAAssessment: CIAAssessment{
+				Confidentiality:        CIAPillar{Level: "LOW", Reason: "Kegagalan pemrosesan internal server tidak mengindikasikan kebocoran data terarah maupun eksfiltrasi data sensitif."},
+				Integrity:              CIAPillar{Level: "LOW", Reason: fmt.Sprintf("Respons kesalahan server (HTTP %s) bersumber dari exception aplikasi backend tanpa indikasi modifikasi data tidak sah.", dyn5xx)},
+				Availability:           CIAPillar{Level: "MEDIUM", Reason: fmt.Sprintf("Kendala server internal (HTTP %s) berpotensi menurunkan ketersediaan endpoint aplikasi bagi pengguna akhir apabila tidak segera diperbaiki.", dyn5xx)},
+				BusinessImpactScenario: fmt.Sprintf("Tidak terdapat indikasi kompromi keamanan aktif; dampak terbatas pada kegagalan pemrosesan permintaan pengguna (HTTP %s) di endpoint `%s`.", dyn5xx, ep),
+				RemediationPriority:    nonEmptyStr(priorityMap["MEDIUM"], "P3 - Medium (Investigasi dan perbaikan terjadwal)"),
+			},
+			Recommendations: []string{
+				fmt.Sprintf("Eskalasi ke tim pengembang backend tenant untuk memeriksa stack trace error HTTP %s, timeout gateway, dan koneksi database pada endpoint terkait.", dyn5xx),
+				"Jangan melakukan pemblokiran IP sumber secara otomatis karena tidak ditemukan pola serangan atau payload berbahaya.",
+			},
+		}
+	}
+
+	if ctx.AlertCategory == "cve" {
+		cveStats := summarizeCVEBatch(batch)
+		pkgName := nonEmptyStr(cveStats.PackageName, "paket perangkat lunak")
+		pkgVer := nonEmptyStr(cveStats.PackageVer, "terpasang")
+		pkgSrc := cveStats.PackageSource
+		topCVE := nonEmptyStr(cveStats.TopCVEID, nonEmptyStr(strings.Join(batch.CVEs, ", "), "CVE terkait"))
+		cvssStr := "tidak tersedia pada alert"
+		if cveStats.MaxCVSS > 0 {
+			cvssStr = fmt.Sprintf("%.1f", cveStats.MaxCVSS)
+		}
+		tieNote := ""
+		if cveStats.TopScoreTieCount > 1 {
+			tieNote = fmt.Sprintf("; %d CVE memiliki skor maksimum yang sama", cveStats.TopScoreTieCount)
+		}
+		targetVersionFix := "versi patch aman terbaru"
+		if m := cveLessThanVerRe.FindStringSubmatch(cveStats.PackageCondition); len(m) == 2 {
+			targetVersionFix = fmt.Sprintf("minimal `>= %s`", m[1])
+		}
+		updateCmd := "ikuti advisory vendor dan package manager resmi yang digunakan pada host"
+		srcLow := strings.ToLower(pkgSrc)
+		switch {
+		case strings.Contains(srcLow, "snap"):
+			updateCmd = fmt.Sprintf("`sudo snap refresh %s` menggunakan channel yang disetujui organisasi", pkgName)
+		case strings.Contains(srcLow, "apt") || strings.Contains(srcLow, "dpkg") || strings.Contains(srcLow, "debian") || strings.Contains(srcLow, "ubuntu"):
+			updateCmd = fmt.Sprintf("`sudo apt update && sudo apt --only-upgrade install %s`", pkgName)
+		case strings.Contains(srcLow, "rpm") || strings.Contains(srcLow, "yum") || strings.Contains(srcLow, "dnf") || strings.Contains(srcLow, "centos") || strings.Contains(srcLow, "fedora") || strings.Contains(srcLow, "red hat"):
+			updateCmd = fmt.Sprintf("`sudo dnf upgrade %s` atau perintah ekuivalen sesuai distribusi", pkgName)
+		}
+		isKernelPkg := strings.Contains(strings.ToLower(pkgName), "linux-image") || strings.Contains(strings.ToLower(pkgName), "kernel") || strings.Contains(strings.ToLower(pkgName), "linux-headers")
+		rebootNote := ""
+		if isKernelPkg {
+			rebootNote = " Setelah patch kernel, jadwalkan reboot pada maintenance window dan pastikan host memakai kernel baru."
+		}
+		topVec := "Tidak tersedia"
+		if len(batch.VulnDetails) > 0 && batch.VulnDetails[0].Vector != "" {
+			topVec = batch.VulnDetails[0].Vector
+		}
+		allResolved := cveStats.ResolvedCount > 0 && cveStats.ActiveCount == 0
+		cveStatusText := "Active"
+		if allResolved {
+			cveStatusText = "Resolved pada sumber alert"
+		} else if cveStats.ActiveCount == 0 {
+			cveStatusText = "Memerlukan verifikasi tenant"
+		}
+
+		cLvl, iLvl, aLvl := cveStats.ConfLevel, cveStats.IntegLevel, cveStats.AvailLevel
+		if !cveStats.HasCVSSImpact {
+			fallbackLvl := "LOW"
+			if cveStats.MaxCVSS >= 9.0 {
+				fallbackLvl = "HIGH"
+			} else if cveStats.MaxCVSS >= 7.0 {
+				fallbackLvl = "MEDIUM"
+			}
+			cLvl, iLvl, aLvl = fallbackLvl, fallbackLvl, fallbackLvl
+		}
+
+		summary := fmt.Sprintf("Pada %s, modul Wazuh Vulnerability Detection pada organisasi %s mencatat sebanyak %s temuan kerentanan (%d CVE unik) pada paket `%s` (versi `%s`) di host `%s`, dengan temuan tertinggi `%s` (CVSS: %s%s). Temuan ini berasal dari audit inventaris pasif (bukan bukti eksploitasi real-time) dan diklasifikasikan sebagai **True Positive** yang tetap memerlukan tindak lanjut pembaruan serta rescan terverifikasi oleh tim tenant.",
+			lastWIB, orgName, totalEvents, len(batch.CVEs), pkgName, pkgVer, ctx.Host, topCVE, cvssStr, tieNote)
+
+		tech := []string{
+			fmt.Sprintf("Wazuh Vulnerability Detection mencocokkan inventaris paket `%s` (versi `%s`) pada host `%s` dengan basis data kerentanan resmi (NVD dan security advisory vendor OS). Sebanyak %d CVE unik terdeteksi dengan skor tertinggi `%s` (CVSS %s, attack vector %s%s).",
+				pkgName, pkgVer, ctx.Host, len(batch.CVEs), topCVE, cvssStr, topVec, tieNote),
+			fmt.Sprintf("Alert ini merupakan hasil assessment berkala terhadap inventaris software terpasang dan bukan rekaman eksploitasi real-time. Status kerentanan pada sumber alert tercatat %s, sedangkan status Closed pada laporan L1 menandakan selesainya pelaporan dan eskalasi analisis ke tim pengelola sistem tenant sampai pembaruan ke %s diterapkan serta diverifikasi via rescan.",
+				cveStatusText, targetVersionFix),
+		}
+
+		rec1 := fmt.Sprintf("Perbarui paket `%s` dari versi `%s` ke %s; %s.%s", pkgName, pkgVer, targetVersionFix, updateCmd, rebootNote)
+		if allResolved {
+			rec1 = fmt.Sprintf("Dokumentasikan bukti versi paket aktif `%s`, hasil rescan Wazuh, dan waktu verifikasi yang menyatakan temuan tidak lagi aktif.%s", pkgName, rebootNote)
+		}
+		rec2 := fmt.Sprintf("Jalankan pemindaian ulang (rescan) inventaris paket pada host `%s` setelah pembaruan diterapkan untuk memastikan seluruh %d CVE unik tidak lagi terdeteksi.", ctx.Host, len(batch.CVEs))
+		rec3 := "Tinjau attack vector pada advisory vendor dan terapkan kontrol kompensasi (pembatasan akses jaringan atau hak akses lokal) sesuai eksposur aktual komponen sampai patch terverifikasi."
+		if strings.Contains(strings.ToUpper(topVec), "NETWORK") {
+			rec3 = "Validasi eksposur jaringan komponen terdampak dan batasi akses pada firewall/security group sesuai kebutuhan bisnis sampai patch terverifikasi."
+		} else if strings.Contains(strings.ToUpper(topVec), "LOCAL") || strings.Contains(strings.ToUpper(topVec), "PHYSICAL") || strings.Contains(strings.ToUpper(topVec), "ADJACENT") {
+			rec3 = "Batasi akun, hak akses lokal, dan jalur eksekusi ke komponen terdampak sesuai prinsip least privilege sampai patch terverifikasi."
+		}
+
+		return AIReportNarrative{
+			Verdict: AIReportVerdict{
+				Classification:   "True Positive",
+				Severity:         sevUp,
+				IncidentCategory: "Software Vulnerability Finding",
+				OutcomeImpact:    outcomeImpact,
+				Correlation:      ctx.CorrelationSummary,
+			},
+			CaseTitle:         ctx.CaseName,
+			IncidentSummary:   summary,
+			TechnicalAnalysis: tech,
+			CIAAssessment: CIAAssessment{
+				Confidentiality:        CIAPillar{Level: cLvl, Reason: fmt.Sprintf("Audit inventaris paket `%s` (`%s`) tidak mencatat eksfiltrasi data atau pembacaan memori sensitif aktif; level %s mengikuti metrik CVSS temuan.", pkgName, pkgVer, cLvl)},
+				Integrity:              CIAPillar{Level: iLvl, Reason: fmt.Sprintf("Biner sistem dan konfigurasi OS pada host `%s` belum menunjukkan indikasi modifikasi tidak sah; risiko potensial apabila dieksploitasi bernilai %s.", ctx.Host, iLvl)},
+				Availability:           CIAPillar{Level: aLvl, Reason: fmt.Sprintf("Layanan pada host berjalan normal tanpa crash akibat kerentanan `%s`; dampak ketersediaan potensial berdasarkan CVSS bernilai %s.", topCVE, aLvl)},
+				BusinessImpactScenario: fmt.Sprintf("Apabila celah keamanan pada `%s` berhasil dieksploitasi, berpotensi menimbulkan kompromi kerahasiaan, integritas, maupun ketersediaan layanan sesuai profil CVSS advisory vendor.", pkgName),
+				RemediationPriority:    nonEmptyStr(priorityMap[sevUp], priorityMap["HIGH"]),
+			},
+			Recommendations: []string{rec1, rec2, rec3},
+		}
+	}
+
+	if ctx.IsLegitimateHTTPVolume || ctx.AlertCategory == "traffic_legitimate" {
+		summary := fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mencatat sebanyak %s event observasi lalu lintas HTTP (%d unik) pada host `%s` dari %s. Mayoritas permintaan berstatus HTTP 2xx tanpa payload eksploitasi maupun indikator serangan aktif, sehingga diklasifikasikan sebagai **False Positive**.",
+			lastWIB, orgName, totalEvents, batch.UniqueCount, ctx.Host, nonEmptyStr(origin.ScopeLabel, "alamat sumber"))
+		tech := []string{
+			fmt.Sprintf("Korelasi %d event pada host `%s` menunjukkan pola lalu lintas HTTP normal atau interaksi aplikasi berfrekuensi tinggi (misalnya AJAX/API) tanpa signature serangan injeksi maupun pemindaian agresif.", batch.UniqueCount, ctx.Host),
+			fmt.Sprintf("Sumber permintaan tercatat dari %s. Verifikasi access log dan kapasitas worker aplikasi disarankan untuk memastikan stabilitas layanan tanpa memblokir klien pengguna sah secara menyeluruh.", nonEmptyStr(origin.ScopeLabel, "alamat sumber yang tercatat")),
+		}
+		return AIReportNarrative{
+			Verdict: AIReportVerdict{
+				Classification:   "False Positive",
+				Severity:         sevUp,
+				IncidentCategory: ctx.DominantVector,
+				OutcomeImpact:    outcomeImpact,
+				Correlation:      ctx.CorrelationSummary,
+			},
+			CaseTitle:         ctx.CaseName,
+			IncidentSummary:   summary,
+			TechnicalAnalysis: tech,
+			CIAAssessment: CIAAssessment{
+				Confidentiality:        CIAPillar{Level: "LOW", Reason: "Access log merekam transaksi HTTP tanpa indikasi kebocoran data sensitif maupun payload eksfiltrasi."},
+				Integrity:              CIAPillar{Level: "LOW", Reason: "Tidak terdapat indikasi perubahan data, konfigurasi, maupun modifikasi sesi tidak sah."},
+				Availability:           CIAPillar{Level: "LOW", Reason: "Lalu lintas berada dalam batas operasional; pemantauan metrik latensi dan kapasitas worker tetap disarankan pada jam sibuk."},
+				BusinessImpactScenario: "Tidak terdapat indikasi kompromi keamanan aktif; dampak terbatas pada peningkatan volume request atau kebisingan alert observasi lalu lintas.",
+				RemediationPriority:    nonEmptyStr(priorityMap["LOW"], "P4 - Low (Pemantauan dan tuning berkala)"),
+			},
+			Recommendations: []string{
+				"Validasi endpoint terkait dengan tim pengembang aplikasi untuk memastikan lonjakan request merupakan perilaku normal fitur aplikasi/AJAX.",
+				"Terapkan rate limiting adaptif per sesi/API jika diperlukan untuk menjaga kapasitas server tanpa melakukan pemblokiran IP pengguna sah secara menyeluruh.",
+			},
+		}
+	}
+
+	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
+	subProf := LookupAttackSubtypeProfile(nonEmptyStr(ctx.AttackSubtype, "generic_attack"), bfProf, ctx.Dynamic5xxStatus)
+
+	originContext := nonEmptyStr(origin.ScopeLabel, "alamat sumber tercatat")
+	originList := nonEmptyStr(strings.Join(origin.All, ", "), "internal")
+	originNoteSuffix := ""
+	if strings.TrimSpace(origin.Notes) != "" {
+		originNoteSuffix = " " + origin.Notes
+	}
+	minorityNote := ""
+	if len(ctx.MinoritySubtypes) > 0 {
+		minorityNote = fmt.Sprintf(" Selain vektor dominan, terdeteksi pula sinyal sekunder (%s) pada sebagian kecil batch alert.", strings.Join(ctx.MinoritySubtypes, ", "))
+	}
+
+	summary := fmt.Sprintf("Pada %s, sistem pemantauan Wazuh SIEM pada organisasi %s mendeteksi sebanyak %s event (%d unik) terkait %s yang memicu Rule `%s` pada host `%s` dari %s. Aktivitas ini telah dianalisis berdasarkan telemetri log dan diklasifikasikan sebagai **%s**.",
+		lastWIB, orgName, totalEvents, batch.UniqueCount, nonEmptyStr(subProf.Activity, ctx.DominantVector), nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), ctx.Host, originContext, ctx.Classification)
+
+	tech := []string{
+		fmt.Sprintf("Korelasi %d event unik pada host `%s` menunjukkan pola %s yang memicu Rule `%s` (%s), yang mengindikasikan upaya %s.%s",
+			batch.UniqueCount, ctx.Host, nonEmptyStr(subProf.Category, ctx.DominantVector), nonEmptyStr(strings.Join(batch.RuleIDs, ", "), "-"), nonEmptyStr(batch.Primary.RuleDescription, ctx.DominantVector), subProf.Objective, minorityNote),
+		fmt.Sprintf("Sumber aktivitas teridentifikasi berasal dari %s (%s).%s %s",
+			originContext, originList, originNoteSuffix, subProf.Verification),
+	}
+
+	cLvl, iLvl, aLvl := subProf.CIA.Confidentiality, subProf.CIA.Integrity, subProf.CIA.Availability
+	if cLvl == "" {
+		cLvl, iLvl, aLvl = "MEDIUM", "MEDIUM", "LOW"
+	}
+	cReason := nonEmptyStr(subProf.ConfidentialityReason, "Dampak kerahasiaan dievaluasi berdasarkan cakupan endpoint dan payload pada telemetri yang tercatat.")
+	iReason := nonEmptyStr(subProf.IntegrityReason, "Dampak integritas dinilai berdasarkan ada atau tidaknya indikasi modifikasi file, konfigurasi, maupun basis data.")
+	aReason := nonEmptyStr(subProf.AvailabilityReason, "Dampak ketersediaan dievaluasi terhadap stabilitas layanan pada host terdampak selama rentang kejadian.")
+	impactScenario := nonEmptyStr(subProf.BusinessImpact, "Potensi paparan data, modifikasi tidak sah terhadap konfigurasi/layanan, atau gangguan ketersediaan sistem target apabila celah tidak segera dimitigasi.")
+	if ctx.AttackSubtype == "web_scan" {
+		cReason = "Dampak kerahasiaan dievaluasi terhadap potensi terbukanya endpoint atau berkas sensitif; verifikasi respons memastikan kredensial internal tidak terekspos."
+		impactScenario = "Potensi paparan data atau serangan lanjutan akibat terpetakannya struktur direktori dan artefak web apabila artefak sensitif terbuka."
+	}
+
 	if ctx.Classification == "False Positive" {
-		impactScenario = "Tidak terdapat indikasi kompromi keamanan aktif; dampak terbatas pada anomali operasional aplikasi atau kebisingan alert yang perlu diverifikasi."
+		cLvl, iLvl, aLvl = "LOW", "LOW", "LOW"
+		impactScenario = "Tidak terdapat indikasi kompromi keamanan aktif; dampak terbatas pada anomali operasional atau kebisingan alert yang perlu diverifikasi."
+	} else if sevUp == "CRITICAL" && cLvl == "MEDIUM" {
+		cLvl, iLvl = "HIGH", "HIGH"
+	}
+
+	var recs []string
+	if origin.Scope == "internal" || origin.Scope == "loopback" || origin.Scope == "same_subnet" {
+		recs = append(recs, fmt.Sprintf("Audit host atau sumber internal terkait (%s) dan verifikasi apakah aktivitas berasal dari layanan/reverse proxy sah sebelum menerapkan isolasi internal.", originList))
+	} else if strings.TrimSpace(subProf.InitialResponse) != "" {
+		recs = append(recs, subProf.InitialResponse)
+	}
+	if strings.TrimSpace(subProf.Hardening) != "" {
+		recs = append(recs, subProf.Hardening)
+	}
+	if strings.TrimSpace(subProf.Verification) != "" {
+		recs = append(recs, subProf.Verification)
+	}
+	if len(recs) < 2 {
+		recs = append(recs, "Periksa log aplikasi dan layanan lokal pada host terdampak pada rentang waktu insiden guna memastikan integritas sistem.")
 	}
 
 	return AIReportNarrative{
 		Verdict: AIReportVerdict{
 			Classification:   ctx.Classification,
 			Severity:         sevUp,
-			IncidentCategory: ctx.DominantVector,
-			OutcomeImpact:    "Tercatat pada telemetri log Wazuh; diperlukan verifikasi tindak lanjut sesuai rekomendasi tenant.",
+			IncidentCategory: nonEmptyStr(subProf.Category, ctx.DominantVector),
+			OutcomeImpact:    outcomeImpact,
 			Correlation:      ctx.CorrelationSummary,
 		},
 		CaseTitle:         ctx.CaseName,
 		IncidentSummary:   summary,
 		TechnicalAnalysis: tech,
 		CIAAssessment: CIAAssessment{
-			Confidentiality:        CIAPillar{Level: cLvl, Reason: "Dampak kerahasiaan dievaluasi berdasarkan cakupan endpoint dan payload pada telemetri yang tercatat."},
-			Integrity:              CIAPillar{Level: iLvl, Reason: "Dampak integritas dinilai berdasarkan ada atau tidaknya indikasi modifikasi file, konfigurasi, maupun basis data."},
-			Availability:           CIAPillar{Level: aLvl, Reason: "Dampak ketersediaan dievaluasi terhadap stabilitas layanan pada host terdampak selama rentang kejadian."},
+			Confidentiality:        CIAPillar{Level: cLvl, Reason: cReason},
+			Integrity:              CIAPillar{Level: iLvl, Reason: iReason},
+			Availability:           CIAPillar{Level: aLvl, Reason: aReason},
 			BusinessImpactScenario: impactScenario,
-			RemediationPriority:    nonEmptyStr(priorityMap[sevUp], priorityMap["MEDIUM"]),
+			RemediationPriority:    nonEmptyStr(priorityMap[sevUp], nonEmptyStr(subProf.Priority, priorityMap["MEDIUM"])),
 		},
 		Recommendations: recs,
 	}
@@ -482,8 +658,8 @@ func ComposeACADReport(vars ComposeVars, stage3Raw, stage2Raw string) ComposeRes
 	lockedSevID := MapSeverityToIRISID(lockedSevLabel)
 
 	classification := normalizeBinaryClass(active.Verdict.Classification, vars.CaseContext.Classification)
-	if vars.CaseContext.IsHTTP500 {
-		// Rule 31162 pure HTTP 500 stays False Positive unless exploit indicators exist
+	if vars.CaseContext.IsHTTP500 || vars.CaseContext.IsLegitimateHTTPVolume {
+		// Pure HTTP 5xx app errors & verified legitimate high-volume 2xx observations stay False Positive
 		classification = "False Positive"
 	}
 	isFP := classification == "False Positive"

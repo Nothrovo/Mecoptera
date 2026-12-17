@@ -15,50 +15,72 @@ import (
 
 // ParsedVuln captures normalized CVE metadata from Wazuh vulnerability-detector alerts.
 type ParsedVuln struct {
-	CVEID       string  `json:"cveId"`
-	CVSS        float64 `json:"cvss"`
-	Severity    string  `json:"severity"`
-	PackageName string  `json:"packageName"`
-	PackageVer  string  `json:"packageVersion"`
-	Vector      string  `json:"attackVector"`
-	Title       string  `json:"title"`
+	CVEID                 string  `json:"cveId"`
+	CVSS                  float64 `json:"cvss"`
+	Severity              string  `json:"severity"`
+	PackageName           string  `json:"packageName"`
+	PackageVer            string  `json:"packageVersion"`
+	PackageSource         string  `json:"packageSource,omitempty"`
+	PackageCondition      string  `json:"packageCondition,omitempty"`
+	Status                string  `json:"status,omitempty"`
+	CWE                   string  `json:"cwe,omitempty"`
+	Vector                string  `json:"attackVector"`
+	Title                 string  `json:"title"`
+	Rationale             string  `json:"rationale,omitempty"`
+	VectorString          string  `json:"vectorString,omitempty"`
+	ConfidentialityImpact string  `json:"confidentialityImpact,omitempty"`
+	IntegrityImpact       string  `json:"integrityImpact,omitempty"`
+	AvailabilityImpact    string  `json:"availabilityImpact,omitempty"`
+	OccurrenceCount       int     `json:"occurrenceCount,omitempty"`
 }
 
 // ParsedAlert holds normalized fields extracted from a single Wazuh / OpenSearch alert event.
 type ParsedAlert struct {
-	ID              string         `json:"id"`
-	Timestamp       string         `json:"timestamp"`
-	RuleID          string         `json:"ruleId"`
-	RuleLevel       int            `json:"ruleLevel"`
-	RuleDescription string         `json:"ruleDescription"`
-	RuleGroups      []string       `json:"ruleGroups"`
-	MitreIDs        []string       `json:"mitreIds,omitempty"`
-	MitreTechniques []string       `json:"mitreTechniques,omitempty"`
-	MitreTactics    []string       `json:"mitreTactics,omitempty"`
-	AgentName       string         `json:"agentName"`
-	AgentIP         string         `json:"agentIp"`
-	PredecoderHost  string         `json:"predecoderHost"`
-	ManagerName     string         `json:"managerName"`
-	Location        string         `json:"location"`
-	SrcIP           string         `json:"srcIp"`
-	SrcPort         string         `json:"srcPort"`
-	DstIP           string         `json:"dstIp,omitempty"`
-	DstPort         string         `json:"dstPort,omitempty"`
-	SrcUser         string         `json:"srcUser,omitempty"`
-	HTTPMethod      string         `json:"httpMethod"`
-	Endpoint        string         `json:"endpoint"`
-	HTTPStatus      int            `json:"httpStatus"`
-	UserAgent       string         `json:"userAgent"`
-	Payload         string         `json:"payload,omitempty"`
-	FullLog         string         `json:"fullLog"`
-	CVEs            []string       `json:"cves"`
-	PackageName     string         `json:"packageName,omitempty"`
-	PackageVersion  string         `json:"packageVersion,omitempty"`
-	CVSS            float64        `json:"cvss,omitempty"`
-	VulnSeverity    string         `json:"vulnSeverity,omitempty"`
-	VulnTitle       string         `json:"vulnTitle,omitempty"`
-	VulnVector      string         `json:"vulnVector,omitempty"`
-	RawMap          map[string]any `json:"-"`
+	ID                string         `json:"id"`
+	Timestamp         string         `json:"timestamp"`
+	RuleID            string         `json:"ruleId"`
+	RuleLevel         int            `json:"ruleLevel"`
+	RuleDescription   string         `json:"ruleDescription"`
+	RuleGroups        []string       `json:"ruleGroups"`
+	DecoderName       string         `json:"decoderName,omitempty"`
+	MitreIDs          []string       `json:"mitreIds,omitempty"`
+	MitreTechniques   []string       `json:"mitreTechniques,omitempty"`
+	MitreTactics      []string       `json:"mitreTactics,omitempty"`
+	AgentName         string         `json:"agentName"`
+	AgentIP           string         `json:"agentIp"`
+	PredecoderHost    string         `json:"predecoderHost"`
+	ManagerName       string         `json:"managerName"`
+	Location          string         `json:"location"`
+	SrcIP             string         `json:"srcIp"`
+	SrcPort           string         `json:"srcPort"`
+	DstIP             string         `json:"dstIp,omitempty"`
+	DstPort           string         `json:"dstPort,omitempty"`
+	SrcUser           string         `json:"srcUser,omitempty"`
+	HTTPMethod        string         `json:"httpMethod"`
+	Endpoint          string         `json:"endpoint"`
+	HTTPStatus        int            `json:"httpStatus"`
+	UserAgent         string         `json:"userAgent"`
+	Payload           string         `json:"payload,omitempty"`
+	FullLog           string         `json:"fullLog"`
+	PreviousOutput    string         `json:"previousOutput,omitempty"`
+	CVEs              []string       `json:"cves"`
+	PackageName       string         `json:"packageName,omitempty"`
+	PackageVersion    string         `json:"packageVersion,omitempty"`
+	PackageSource     string         `json:"packageSource,omitempty"`
+	PackageCondition  string         `json:"packageCondition,omitempty"`
+	CVSS              float64        `json:"cvss,omitempty"`
+	VulnSeverity      string         `json:"vulnSeverity,omitempty"`
+	VulnTitle         string         `json:"vulnTitle,omitempty"`
+	VulnVector        string         `json:"vulnVector,omitempty"`
+	VulnStatus        string         `json:"vulnStatus,omitempty"`
+	VulnCWE           string         `json:"vulnCwe,omitempty"`
+	VulnRationale     string         `json:"vulnRationale,omitempty"`
+	CVSSVectorString  string         `json:"cvssVectorString,omitempty"`
+	CVSSConf          string         `json:"cvssConf,omitempty"`
+	CVSSInteg         string         `json:"cvssInteg,omitempty"`
+	CVSSAvail         string         `json:"cvssAvail,omitempty"`
+	HasStructuredVuln bool           `json:"hasStructuredVuln,omitempty"`
+	RawMap            map[string]any `json:"-"`
 }
 
 // HAProxyClient holds parsed identity and HTTP fields from an HAProxy log line.
@@ -112,8 +134,27 @@ var (
 	cveRe          = regexp.MustCompile(`(?i)\bCVE-\d{4}-\d{4,7}\b`)
 	uaHeaderRe     = regexp.MustCompile(`(?i)user-agent[:=]\s*([^\r\n"]+)`)
 	sshUserRe      = regexp.MustCompile(`(?i)(?:invalid user|for (?:invalid user )?)\s*([A-Za-z0-9._@-]+)\s+from\b`)
-	sshPortRe      = regexp.MustCompile(`(?i)\bport\s+(\d{1,5})\b`)
-	hexHashRe      = regexp.MustCompile(`^[0-9a-fA-F]{32,64}$`)
+	authUserRes    = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)invalid user\s+([^\s\]\[]+?)(?:\s+from|\s+port|$)`),
+		regexp.MustCompile(`(?i)Failed\s+(?:password|none)\s+for\s+(?:invalid user\s+)?([^\s\]\[]+?)\s+from`),
+		regexp.MustCompile(`(?i)(?:Accepted\s+(?:password|publickey)|session opened)\s+for\s+([^\s\]\[]+?)(?:\s+from|\s+by|$)`),
+		regexp.MustCompile(`(?i)(?:authenticating|invalid)\s+user\s+([^\s\]\[]+?)\s+(?:\d{1,3}\.|from)`),
+		regexp.MustCompile(`(?i)\b(?:user|username|ruser|sasl_username)\s*[=:]\s*["']?([^\s;,"'<>]+)`),
+		regexp.MustCompile(`(?i)\buser\s+['"]([^'"]+)['"]`),
+	}
+	authNoiseUserRe  = regexp.MustCompile(`(?i)^(?:from|port|ssh2|preauth|invalid|unknown|-)$`)
+	fallbackLogIPRes = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})(?:\s+port\s+(\d{1,5}))?`),
+		regexp.MustCompile(`(?i)\brhost=(\d{1,3}(?:\.\d{1,3}){3})\b`),
+	}
+	httpStatus3DigitRe = regexp.MustCompile(`^[1-5]\d\d$`)
+	cvssMetricRe       = map[string]*regexp.Regexp{
+		"C": regexp.MustCompile(`(?i)(?:^|/)C:([HLN])(?:/|$)`),
+		"I": regexp.MustCompile(`(?i)(?:^|/)I:([HLN])(?:/|$)`),
+		"A": regexp.MustCompile(`(?i)(?:^|/)A:([HLN])(?:/|$)`),
+	}
+	sshPortRe = regexp.MustCompile(`(?i)\bport\s+(\d{1,5})\b`)
+	hexHashRe = regexp.MustCompile(`^[0-9a-fA-F]{32,64}$`)
 )
 
 // ParseHAProxyClient extracts client IP (IPv4 or bracketed IPv6), port, status, method, and endpoint.
@@ -272,16 +313,54 @@ func ParseRawAlerts(raw string) (BatchParseResult, error) {
 		for _, cve := range p.CVEs {
 			appendUnique(&res.CVEs, cveSet, cve)
 			prev, exists := vulnMap[cve]
+			occ := prev.OccurrenceCount + 1
 			if !exists || p.CVSS > prev.CVSS {
 				vulnMap[cve] = ParsedVuln{
-					CVEID:       cve,
-					CVSS:        p.CVSS,
-					Severity:    nonEmptyStr(p.VulnSeverity, prev.Severity),
-					PackageName: nonEmptyStr(p.PackageName, prev.PackageName),
-					PackageVer:  nonEmptyStr(p.PackageVersion, prev.PackageVer),
-					Vector:      nonEmptyStr(p.VulnVector, prev.Vector),
-					Title:       nonEmptyStr(p.VulnTitle, prev.Title),
+					CVEID:                 cve,
+					CVSS:                  p.CVSS,
+					Severity:              nonEmptyStr(p.VulnSeverity, prev.Severity),
+					PackageName:           nonEmptyStr(p.PackageName, prev.PackageName),
+					PackageVer:            nonEmptyStr(p.PackageVersion, prev.PackageVer),
+					PackageSource:         nonEmptyStr(p.PackageSource, prev.PackageSource),
+					PackageCondition:      nonEmptyStr(p.PackageCondition, prev.PackageCondition),
+					Status:                nonEmptyStr(p.VulnStatus, prev.Status),
+					CWE:                   nonEmptyStr(p.VulnCWE, prev.CWE),
+					Vector:                nonEmptyStr(p.VulnVector, prev.Vector),
+					Title:                 nonEmptyStr(p.VulnTitle, prev.Title),
+					Rationale:             nonEmptyStr(p.VulnRationale, prev.Rationale),
+					VectorString:          nonEmptyStr(p.CVSSVectorString, prev.VectorString),
+					ConfidentialityImpact: nonEmptyStr(p.CVSSConf, prev.ConfidentialityImpact),
+					IntegrityImpact:       nonEmptyStr(p.CVSSInteg, prev.IntegrityImpact),
+					AvailabilityImpact:    nonEmptyStr(p.CVSSAvail, prev.AvailabilityImpact),
+					OccurrenceCount:       occ,
 				}
+			} else {
+				prev.OccurrenceCount = occ
+				if prev.Status == "" && p.VulnStatus != "" {
+					prev.Status = p.VulnStatus
+				}
+				if prev.CWE == "" && p.VulnCWE != "" {
+					prev.CWE = p.VulnCWE
+				}
+				if prev.Rationale == "" && p.VulnRationale != "" {
+					prev.Rationale = p.VulnRationale
+				}
+				if prev.PackageSource == "" && p.PackageSource != "" {
+					prev.PackageSource = p.PackageSource
+				}
+				if prev.PackageCondition == "" && p.PackageCondition != "" {
+					prev.PackageCondition = p.PackageCondition
+				}
+				if prev.ConfidentialityImpact == "" && p.CVSSConf != "" {
+					prev.ConfidentialityImpact = p.CVSSConf
+				}
+				if prev.IntegrityImpact == "" && p.CVSSInteg != "" {
+					prev.IntegrityImpact = p.CVSSInteg
+				}
+				if prev.AvailabilityImpact == "" && p.CVSSAvail != "" {
+					prev.AvailabilityImpact = p.CVSSAvail
+				}
+				vulnMap[cve] = prev
 			}
 		}
 		if p.AgentName != "" {
@@ -463,6 +542,9 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 	destMap := mapVal(m, "destination")
 	predecMap := mapVal(m, "predecoder")
 	mgrMap := mapVal(m, "manager")
+	decoderMap := mapVal(m, "decoder")
+	decoderName := firstNonEmpty(strVal(decoderMap, "name"), strVal(m, "decoder"))
+
 	vulMap := mapVal(dataMap, "vulnerability")
 	topVulMap := mapVal(m, "vulnerability")
 	if vulMap == nil {
@@ -474,6 +556,7 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 	}
 
 	fullLog := firstNonEmpty(strVal(m, "full_log"), strVal(m, "fullLog"), strVal(dataMap, "full_log"))
+	previousOutput := firstNonEmpty(strVal(m, "previous_output"), strVal(m, "previousOutput"))
 	// Strip previous_output section if present so HAProxy canonical IP comes only from current event
 	currentLogEvidence := fullLog
 	if idx := strings.Index(strings.ToLower(fullLog), "previous output:"); idx > 0 {
@@ -490,15 +573,31 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 		strVal(m, "src_ip"),
 	)
 	srcIP := ""
+	fallbackLogPort := ""
 	if addr, err := netip.ParseAddr(strings.TrimSpace(structuredIP)); err == nil {
 		srcIP = addr.String()
 	} else if haproxy != nil {
 		srcIP = haproxy.SrcIP
+	} else {
+		for _, re := range fallbackLogIPRes {
+			if lm := re.FindStringSubmatch(currentLogEvidence); len(lm) >= 2 {
+				if addr, err := netip.ParseAddr(strings.TrimSpace(lm[1])); err == nil {
+					srcIP = addr.String()
+					if len(lm) >= 3 && strings.TrimSpace(lm[2]) != "" {
+						fallbackLogPort = strings.TrimSpace(lm[2])
+					}
+					break
+				}
+			}
+		}
 	}
 
 	srcPort := firstNonEmpty(strVal(dataMap, "srcport"), strVal(dataMap, "src_port"), strVal(m, "srcport"))
 	if srcPort == "" && haproxy != nil {
 		srcPort = haproxy.SrcPort
+	}
+	if srcPort == "" {
+		srcPort = fallbackLogPort
 	}
 	if srcPort == "" {
 		if pm := sshPortRe.FindStringSubmatch(currentLogEvidence); len(pm) == 2 {
@@ -513,6 +612,20 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 			srcUser = strings.TrimSpace(um[1])
 		}
 	}
+	if srcUser == "" {
+		for _, re := range authUserRes {
+			if um := re.FindStringSubmatch(currentLogEvidence); len(um) == 2 {
+				cand := strings.TrimSpace(um[1])
+				if cand != "" && !authNoiseUserRe.MatchString(cand) {
+					srcUser = cand
+					break
+				}
+			}
+		}
+	}
+	if authNoiseUserRe.MatchString(srcUser) {
+		srcUser = ""
+	}
 
 	mitreMap := mapVal(ruleMap, "mitre")
 	mitreIDs := strSliceVal(mitreMap, "id")
@@ -521,7 +634,11 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 
 	pkgName := firstNonEmpty(strVal(pkgMap, "name"), strVal(vulMap, "package_name"))
 	pkgVer := firstNonEmpty(strVal(pkgMap, "version"), strVal(vulMap, "package_version"))
-	cvssScore := floatVal(mapVal(mapVal(vulMap, "cvss"), "cvss3"), "base_score")
+	pkgSource := firstNonEmpty(strVal(pkgMap, "source"), strVal(vulMap, "package_source"))
+	pkgCond := firstNonEmpty(strVal(pkgMap, "condition"), strVal(vulMap, "package_condition"))
+	cvssMap := mapVal(vulMap, "cvss")
+	cvss3Map := mapVal(cvssMap, "cvss3")
+	cvssScore := floatVal(cvss3Map, "base_score")
 	if cvssScore == 0 {
 		cvssScore = floatVal(mapVal(vulMap, "score"), "base")
 	}
@@ -529,17 +646,54 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 		cvssScore = floatVal(vulMap, "cvss")
 	}
 	vulnSev := firstNonEmpty(strVal(vulMap, "severity"), strVal(topVulMap, "severity"))
-	vulnTitle := firstNonEmpty(strVal(vulMap, "title"), strVal(vulMap, "rationale"), strVal(topVulMap, "description"))
+	vulnRationale := firstNonEmpty(strVal(vulMap, "rationale"), strVal(topVulMap, "rationale"))
+	vulnTitle := firstNonEmpty(strVal(vulMap, "title"), vulnRationale, strVal(topVulMap, "description"))
+	vulnStatus := firstNonEmpty(strVal(vulMap, "status"), strVal(vulMap, "state"), strVal(topVulMap, "status"), strVal(topVulMap, "state"))
+	cweMap := mapVal(vulMap, "cwe")
+	vulnCWE := firstNonEmpty(strVal(vulMap, "cwe_reference"), strVal(cweMap, "id"), strVal(vulMap, "cwe"))
+
+	vectorMap := mapVal(cvss3Map, "vector")
+	vectorStr := firstNonEmpty(strVal(cvss3Map, "vector"), strVal(cvss3Map, "vector_string"), strVal(cvss3Map, "vectorString"))
 	vulnVec := firstNonEmpty(
-		strVal(mapVal(mapVal(mapVal(vulMap, "cvss"), "cvss3"), "vector"), "attack_vector"),
+		strVal(vectorMap, "attack_vector"),
 		strVal(vulMap, "attack_vector"),
 	)
+	cvssConf := firstNonEmpty(strVal(vectorMap, "confidentiality_impact"), strVal(vectorMap, "confidentialityImpact"), strVal(vectorMap, "confidentiality"))
+	cvssInteg := firstNonEmpty(strVal(vectorMap, "integrity_impact"), strVal(vectorMap, "integrityImpact"), strVal(vectorMap, "integrity"))
+	cvssAvail := firstNonEmpty(strVal(vectorMap, "availability_impact"), strVal(vectorMap, "availabilityImpact"), strVal(vectorMap, "availability"))
+	if vectorStr != "" {
+		if cvssConf == "" {
+			if cm := cvssMetricRe["C"].FindStringSubmatch(vectorStr); len(cm) == 2 {
+				cvssConf = strings.ToUpper(cm[1])
+			}
+		}
+		if cvssInteg == "" {
+			if im := cvssMetricRe["I"].FindStringSubmatch(vectorStr); len(im) == 2 {
+				cvssInteg = strings.ToUpper(im[1])
+			}
+		}
+		if cvssAvail == "" {
+			if am := cvssMetricRe["A"].FindStringSubmatch(vectorStr); len(am) == 2 {
+				cvssAvail = strings.ToUpper(am[1])
+			}
+		}
+	}
+	structuredCVE := firstNonEmpty(strVal(vulMap, "cve"), strVal(vulMap, "cve_id"), strVal(topVulMap, "cve"), strVal(topVulMap, "id"))
+	hasStructuredVuln := structuredCVE != "" && cveRe.MatchString(structuredCVE)
 
 	method := firstNonEmpty(strVal(dataMap, "protocol"), strVal(m, "method"))
 	endpoint := firstNonEmpty(strVal(dataMap, "url"), strVal(dataMap, "uri"), strVal(m, "url"))
 	httpStatus := intVal(dataMap, "status")
 	if httpStatus == 0 {
+		httpStatus = intVal(dataMap, "response")
+	}
+	if httpStatus == 0 {
 		httpStatus = intVal(dataMap, "http_status_code")
+	}
+	if httpStatus == 0 {
+		if idStr := strVal(dataMap, "id"); httpStatus3DigitRe.MatchString(idStr) {
+			httpStatus, _ = strconv.Atoi(idStr)
+		}
 	}
 	userAgent := firstNonEmpty(
 		strVal(dataMap, "userAgent"),
@@ -582,7 +736,7 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 	// Collect CVEs
 	cveSet := map[string]struct{}{}
 	var cves []string
-	for _, candidate := range []string{strVal(vulMap, "cve"), strVal(topVulMap, "cve"), strVal(topVulMap, "id"), strVal(ruleMap, "description"), fullLog} {
+	for _, candidate := range []string{strVal(vulMap, "cve"), strVal(vulMap, "cve_id"), strVal(topVulMap, "cve"), strVal(topVulMap, "id"), strVal(ruleMap, "description"), fullLog} {
 		for _, hit := range cveRe.FindAllString(candidate, -1) {
 			up := strings.ToUpper(hit)
 			if _, ok := cveSet[up]; !ok {
@@ -604,39 +758,51 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 	payloadList := extractAlertPayloads(m, dataMap, endpoint, currentLogEvidence)
 
 	return ParsedAlert{
-		ID:              firstNonEmpty(strVal(m, "_id"), strVal(m, "id")),
-		Timestamp:       firstNonEmpty(strVal(m, "timestamp"), strVal(m, "@timestamp")),
-		RuleID:          firstNonEmpty(strVal(ruleMap, "id"), strVal(m, "rule_id")),
-		RuleLevel:       intVal(ruleMap, "level"),
-		RuleDescription: firstNonEmpty(strVal(ruleMap, "description"), strVal(m, "rule_description")),
-		RuleGroups:      groups,
-		MitreIDs:        mitreIDs,
-		MitreTechniques: mitreTechs,
-		MitreTactics:    mitreTactics,
-		AgentName:       firstNonEmpty(strVal(agentMap, "name"), strVal(m, "agent"), strVal(m, "agent_name"), strVal(hostMap, "name"), strVal(m, "hostname")),
-		AgentIP:         strVal(agentMap, "ip"),
-		PredecoderHost:  strVal(predecMap, "hostname"),
-		ManagerName:     strVal(mgrMap, "name"),
-		Location:        strVal(m, "location"),
-		SrcIP:           srcIP,
-		SrcPort:         srcPort,
-		DstIP:           dstIP,
-		DstPort:         dstPort,
-		SrcUser:         srcUser,
-		HTTPMethod:      method,
-		Endpoint:        endpoint,
-		HTTPStatus:      httpStatus,
-		UserAgent:       userAgent,
-		Payload:         strings.Join(payloadList, "; "),
-		FullLog:         fullLog,
-		CVEs:            cves,
-		PackageName:     pkgName,
-		PackageVersion:  pkgVer,
-		CVSS:            cvssScore,
-		VulnSeverity:    vulnSev,
-		VulnTitle:       vulnTitle,
-		VulnVector:      vulnVec,
-		RawMap:          m,
+		ID:                firstNonEmpty(strVal(m, "_id"), strVal(m, "id")),
+		Timestamp:         firstNonEmpty(strVal(m, "timestamp"), strVal(m, "@timestamp")),
+		RuleID:            firstNonEmpty(strVal(ruleMap, "id"), strVal(m, "rule_id")),
+		RuleLevel:         intVal(ruleMap, "level"),
+		RuleDescription:   firstNonEmpty(strVal(ruleMap, "description"), strVal(m, "rule_description")),
+		RuleGroups:        groups,
+		DecoderName:       decoderName,
+		MitreIDs:          mitreIDs,
+		MitreTechniques:   mitreTechs,
+		MitreTactics:      mitreTactics,
+		AgentName:         firstNonEmpty(strVal(agentMap, "name"), strVal(m, "agent"), strVal(m, "agent_name"), strVal(hostMap, "name"), strVal(m, "hostname")),
+		AgentIP:           strVal(agentMap, "ip"),
+		PredecoderHost:    strVal(predecMap, "hostname"),
+		ManagerName:       strVal(mgrMap, "name"),
+		Location:          strVal(m, "location"),
+		SrcIP:             srcIP,
+		SrcPort:           srcPort,
+		DstIP:             dstIP,
+		DstPort:           dstPort,
+		SrcUser:           srcUser,
+		HTTPMethod:        method,
+		Endpoint:          endpoint,
+		HTTPStatus:        httpStatus,
+		UserAgent:         userAgent,
+		Payload:           strings.Join(payloadList, "; "),
+		FullLog:           fullLog,
+		PreviousOutput:    previousOutput,
+		CVEs:              cves,
+		PackageName:       pkgName,
+		PackageVersion:    pkgVer,
+		PackageSource:     pkgSource,
+		PackageCondition:  pkgCond,
+		CVSS:              cvssScore,
+		VulnSeverity:      vulnSev,
+		VulnTitle:         vulnTitle,
+		VulnVector:        vulnVec,
+		VulnStatus:        vulnStatus,
+		VulnCWE:           vulnCWE,
+		VulnRationale:     vulnRationale,
+		CVSSVectorString:  vectorStr,
+		CVSSConf:          cvssConf,
+		CVSSInteg:         cvssInteg,
+		CVSSAvail:         cvssAvail,
+		HasStructuredVuln: hasStructuredVuln,
+		RawMap:            m,
 	}
 }
 

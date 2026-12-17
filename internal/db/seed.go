@@ -301,8 +301,10 @@ Tugasmu adalah meninjau ulang draft laporan dari Analis Fase 2 (draft_fase_2) te
 KEWENANGAN & AUDIT WAJIB:
 1. Audit Fakta & Anti-Halusinasi:
    - Verifikasi setiap IP, CVE, MITRE ID, kode status HTTP, path/URI, jumlah event, laju serangan, ASN/ISP, dan nama host di draft_fase_2 terhadap evidence_dossier.
-   - Hapus klaim tanpa bukti (klaim kompromi sukses tanpa bukti log, atribusi APT/negara, atau klaim "bot/crawler terverifikasi resmi" tanpa bukti ASN/rDNS).
+   - Hapus klaim tanpa bukti (klaim kompromi sukses tanpa bukti log, klaim "berhasil diblokir" tanpa bukti penolakan 4xx/failed, atribusi APT/negara, atau klaim "bot/crawler terverifikasi resmi" tanpa bukti ASN/rDNS).
    - Pastikan tidak ada kesimpulan "aktivitas aman" hanya karena respons HTTP 200; sebaliknya, bila ada request berbahaya dengan HTTP 200/302 atau HTTP 500 pada actor_activity_matrix/priority_alert_samples, pastikan hal tersebut disorot tajam sebagai potensi bypass atau indikasi error backend yang wajib diverifikasi di log aplikasi.
+   - ATRIBUSI SUMBER & MODUL LAYANAN: Patuhi "source_origin_scope" dan "origin_notes" pada evidence_dossier — DILARANG menyebut IP loopback, private (RFC1918), atau subnet /24 yang sama dengan target sebagai "penyerang eksternal". Jangan mencampuradukkan brute force WordPress/cPanel/FTP/Mail/RDP/OJS/Moodle dengan SSH Port 22.
+   - Untuk alert CVE: bedakan status laporan L1 (Closed setelah eskalasi) dari status teknis kerentanan pada host (Active sampai paket diperbarui & rescan terverifikasi).
    - Pertahankan seluruh alamat IP dalam format mentah (RAW IP, dilarang defang [.] atau [:] atau hxxp).
 2. Konsistensi Verdict & Hard-Lock Severity Wazuh:
    - Kamu berwenang mengoreksi verdict.classification ("True Positive" atau "False Positive"), CIA Triad, dan narasi jika ada kontradiksi nyata dengan evidence_dossier.
@@ -311,7 +313,7 @@ KEWENANGAN & AUDIT WAJIB:
 3. Audit Khusus Section 1 (Penghalusan Field Kosong):
    - Jika alert tidak memiliki URL/endpoint, User-Agent, atau IP sumber, pastikan incident_summary TIDAK menulis kalimat kaku seperti "tidak ada URL/endpoint", "User-Agent tidak ditemukan", atau "IP sumber N/A".
 4. Audit Khusus Section 5 (Kedalaman Analitis, Batas Narasi vs Tabel, & Privasi Multi-Tenant):
-   - Pastikan 3-4 paragraf naratif murni (TANPA bullet points, penomoran, atau sub-heading #) yang membedah: (P1) skala, laju & pola aktor (single burst vs distributed), (P2) mekanisme teknis & payload kunci, (P3) evaluasi outcome respons 2xx/4xx/5xx, dan (P4) risiko eskalasi.
+   - Pastikan 3-4 paragraf naratif murni (TANPA bullet points, penomoran, atau sub-heading #) yang membedah: (P1) skala, laju & pola aktor (single burst vs distributed), (P2) mekanisme teknis & payload kunci (termasuk sinyal sekunder bila ada "minority_subtypes" serta profil taktis Tahap 1 dengan bahasa probabilistik/hedged tanpa APT bernegara), (P3) evaluasi outcome respons 2xx/4xx/5xx, dan (P4) risiko eskalasi.
    - Data faktual 100% lengkap sudah dicetak otomatis pada Tabel Section 2–4; pada narasi Section 5 cukup sebut indikator paling kritis secara presisi (URI/payload yang sangat panjang boleh diringkas dengan elipsis ` + "`...`" + ` selama parameter/payload kunci tetap utuh).
    - ISOLASI PRIVASI MULTI-TENANT (KRITIS): DILARANG menyebut nama, domain, industri, atau hostname milik tenant lain.
 5. Audit Khusus Section 6 (CIA Triad & Dampak Bisnis WAJIB Lengkap):
@@ -363,13 +365,15 @@ SEKSI YANG HARUS DIREVISI:
 
 1. KLASIFIKASI BINER ("True Positive" atau "False Positive"):
    - Tentukan secara independen berdasarkan bukti log, hasil Tahap 1, actor_activity_matrix, payloads_summary, status HTTP, reputasi/riwayat IP, dan konteks teknis.
-   - True Positive: indikasi nyata serangan/eksploitasi/recon agresif/brute force/injeksi payload (SQLi, XSS, LFI, RCE, webshell), indikasi kompromi/konten judi online, atau temuan kerentanan CVE terkonfirmasi pada paket terpasang.
-   - False Positive: aktivitas terbukti benign/operasional normal (health check, polling normal, error aplikasi 4xx/5xx murni tanpa payload serangan, atau event sistem rutin).
+   - True Positive: indikasi nyata serangan/eksploitasi/recon agresif/brute force/injeksi payload (SQLi, XSS, LFI, RCE, Shellshock, Command Injection, Buffer Overflow, webshell), indikasi kompromi/konten judi online, atau temuan kerentanan CVE terkonfirmasi pada paket terpasang.
+   - False Positive: aktivitas terbukti benign/operasional normal (health check, polling/AJAX normal didominasi 2xx tanpa payload serangan, error aplikasi 4xx/5xx murni tanpa payload serangan, atau event sistem rutin).
    - Jika False Positive: narasi wajib netral, menyebut "False Positive" secara eksplisit, tidak menuduh penyerang, dan tidak merekomendasikan pemblokiran IP sumber.
 
-2. SEVERITY AKHIR (TERKUNCI DARI WAZUH):
+2. SEVERITY AKHIR (TERKUNCI DARI WAZUH) & DISIPLIN ATRIBUSI/OUTCOME:
    - WAJIB persis "{{locked_severity}}" mengikuti alert Wazuh — DILARANG menaikkan atau menurunkan severity.
    - "case_title": Format wajib "[{{locked_severity}}] <Teknik/Temuan Spesifik & Path/Layanan> on <Host>".
+   - ATRIBUSI SUMBER: Patuhi "source_origin_scope" dan "origin_notes" — DILARANG menyebut alamat IP loopback, private (RFC1918), atau subnet /24 yang sama dengan target sebagai "penyerang eksternal".
+   - DISIPLIN OUTCOME: DILARANG mengklaim serangan "berhasil diblokir" jika tidak ada bukti penolakan eksplisit (4xx/failed) di log, dan DILARANG menyimpulkan aman hanya dari HTTP 200.
 
 3. SECTION 1 — RINGKASAN INSIDEN ("incident_summary"):
    - 1 paragraf mengalir (90-160 kata), tanpa bullet points, mencakup konteks 5W+1H yang RELEVAN (waktu WIB, organisasi, host/agent, total event & laju jika tinggi, rule, konteks aktivitas/temuan, outcome respons, dan verdict).
@@ -377,10 +381,11 @@ SEKSI YANG HARUS DIREVISI:
 
 4. SECTION 5 — ANALISIS TEKNIS ("technical_analysis"):
    - Format Output: Array berisi 3 sampai 4 paragraf naratif (Bahasa Indonesia formal-teknis). DILARANG bullet points, penomoran, atau sub-heading (#).
-   - Alert CVE: fokus pada paket terdampak, CVSS/severity, vektor eksploitasi, bedakan passive finding vs eksploitasi aktif; JANGAN sebut "tidak ada penyerang" atau analisis User-Agent; JANGAN mendata ulang seluruh CVE satu per satu.
+   - Alert CVE: fokus pada paket terdampak, versi perbaikan, CVSS/severity, vektor eksploitasi, bedakan passive finding vs eksploitasi aktif serta status laporan L1 (Closed) vs status teknis kerentanan (Active hingga patch & rescan terverifikasi); JANGAN sebut "tidak ada penyerang" atau analisis User-Agent; JANGAN mendata ulang seluruh CVE satu per satu.
+   - Alert Autentikasi / Brute Force Multi-Layanan: patuhi "auth_service_patterns" dan "module_hint" (bedakan WordPress, cPanel, Roundcube, Zimbra, Moodle, OJS, phpMyAdmin, Joomla, Drupal, SSH, FTP, Mail, RDP, Database, VPN, PAM); JANGAN menyebut WordPress/FTP/Mail/RDP sebagai SSH Port 22.
    - Alert Jaringan/Web/Autentikasi:
      * Paragraf 1 (Skala & Pola Aktor): analisis volume event, durasi/laju serangan, serta bedakan apakah single-source burst, distributed botnet/proxy rotation (lintas ASN/negara), atau serangan terarah yang terselip di balik noise scanner.
-     * Paragraf 2 (Mekanisme Teknis & Payload): bedah metode HTTP/protokol, URI/endpoint target, parameter/payload konkret dari payloads_summary & sampel, serta korelasi MITRE ATT&CK.
+     * Paragraf 2 (Mekanisme Teknis & Payload): bedah metode HTTP/protokol, URI/endpoint target, parameter/payload konkret dari payloads_summary & sampel, korelasi MITRE ATT&CK, sinyal sekunder bila terdapat "minority_subtypes" (multi-vektor), serta integrasi profil taktis Tahap 1 secara organik dengan bahasa probabilistik/hedged (DILARANG menyebut negara atau APT bernegara).
      * Paragraf 3 (Evaluasi Outcome Respons): bedah distribusi respons (2xx vs 4xx vs 5xx) berdasarkan actor_activity_matrix; soroti tajam jika ada request berbahaya yang mendapat HTTP 200/302 (potensi bypass/akses berhasil) atau HTTP 500 (indikasi error-based SQLi/gangguan backend) vs mayoritas 403/404 (terblokir); DILARANG menyimpulkan aman hanya karena HTTP 200; DILARANG menyebut bot terverifikasi resmi hanya dari string User-Agent tanpa bukti ASN/rDNS.
      * Paragraf 4 (Risiko & Jalur Eskalasi): jelaskan dampak lanjutan apabila vektor tersebut berhasil dieksploitasi pada host terdampak.
    - Gunakan RAW IP tanpa defang, pisahkan daftar port, URL, atau IP dengan koma dan spasi (", ", dilarang memakai slash "/"). Tabel Section 2–4 sudah mencetak 100% indikator secara otomatis; di narasi fokus pada indikator paling kritis dan hindari singkatan malas seperti "dll.".
@@ -390,7 +395,7 @@ SEKSI YANG HARUS DIREVISI:
    - WAJIB mengisi lengkap seluruh sub-field: "confidentiality", "integrity", dan "availability" masing-masing berupa {"level": "LOW"|"MEDIUM"|"HIGH"|"CRITICAL", "reason": "1-2 kalimat alasan Bahasa Indonesia"}, ditambah "business_impact_scenario" (1-2 kalimat utuh) dan "remediation_priority" dengan arti tingkat prioritas yang jelas: "P1 - Critical (Penanganan dan mitigasi segera) — <alasan>", "P2 - High (Penanganan prioritas tinggi) — <alasan>", "P3 - Medium (Investigasi dan perbaikan terjadwal) — <alasan>", atau "P4 - Low (Pemantauan dan tuning berkala) — <alasan>". DILARANG hanya menulis kode P1/P2/P3/P4 tanpa arti tingkat prioritas atau "-".
 
 6. SECTION 7 — REKOMENDASI UNTUK TENANT ("recommendations", array 3-5 butir):
-   - Ditujukan khusus untuk TIM IT / SYSADMIN / DEVOPS TENANT pada server/aplikasi/firewall mereka sendiri.
+   - Ditujukan khusus untuk TIM IT / SYSADMIN / DEVOPS TENANT pada server/aplikasi/firewall mereka sendiri (termasuk integrasi rekomendasi taktis spesifik dari Tahap 1 bila tersedia).
    - Setiap butir WAJIB terikat pada artefak nyata insiden (endpoint/layanan/port/IP/ASN/status HTTP yang teramati) dan minimal 1 butir berisi langkah verifikasi pasca-insiden (*post-incident hunting*, mis. audit access log untuk respons 200/500, pengecekan file baru/webshell, atau audit akun pada auth.log).
    - DILARANG memberi saran generik klise tanpa artefak dan DILARANG memberi saran tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
    - Awali langsung kata kerja imperatif aktif ("Perbarui...", "Audit...", "Periksa...", "Konfigurasikan...", "Batasi...", "Blokir...").
@@ -850,6 +855,55 @@ func seedPrompts(ctx context.Context, pool *pgxpool.Pool) error {
 		_, _ = pool.Exec(ctx, `
 			INSERT INTO pipeline_configs (key, value_json, updated_by)
 			VALUES ('n8n_prompt_parity_v5', '{"applied":true}'::jsonb, 'system_n8n_parity')
+			ON CONFLICT (key) DO NOTHING`)
+	}
+
+	var markerV6 []byte
+	parityV6Applied := pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'n8n_prompt_parity_v6'`).Scan(&markerV6) == nil && len(markerV6) > 0
+	if !parityV6Applied {
+		v6Keys := map[string]bool{
+			"report_structure_rules": true,
+			"stage3_revision":        true,
+		}
+		for _, p := range prompts {
+			if !v6Keys[p.Key] {
+				continue
+			}
+			var curVer int
+			var curContent, curTitle, updatedBy string
+			if err := pool.QueryRow(ctx, `
+				SELECT current_version, content, COALESCE(title,''), COALESCE(updated_by,'')
+				FROM prompt_templates WHERE key = $1`, p.Key).Scan(&curVer, &curContent, &curTitle, &updatedBy); err != nil {
+				continue
+			}
+			// Preserve any manual customizations done by operators in Pipeline Studio
+			if updatedBy != "" && updatedBy != "system" && updatedBy != "system_n8n_parity" {
+				continue
+			}
+			if curContent == p.Content && curTitle == p.Title {
+				continue
+			}
+			vb, _ := json.Marshal(p.Vars)
+			nextVer := curVer + 1
+			if _, uErr := pool.Exec(ctx, `
+				UPDATE prompt_templates
+				SET title = $1, category = $2, content = $3, variables_json = $4::jsonb,
+				    current_version = $5, updated_by = 'system_n8n_parity', updated_at = NOW()
+				WHERE key = $6`,
+				p.Title, p.Category, p.Content, string(vb), nextVer, p.Key); uErr != nil {
+				return fmt.Errorf("upgrade prompt v6 %s: %w", p.Key, uErr)
+			}
+			if _, vErr := pool.Exec(ctx, `
+				INSERT INTO prompt_template_versions (template_key, version_num, content, change_note, updated_by)
+				VALUES ($1, $2, $3, 'Migrasi parity v6: atribusi sumber, disiplin outcome, multi-layanan brute force & multi-vektor', 'system_n8n_parity')
+				ON CONFLICT (template_key, version_num) DO NOTHING`,
+				p.Key, nextVer, p.Content); vErr != nil {
+				return fmt.Errorf("upgrade prompt v6 version %s: %w", p.Key, vErr)
+			}
+		}
+		_, _ = pool.Exec(ctx, `
+			INSERT INTO pipeline_configs (key, value_json, updated_by)
+			VALUES ('n8n_prompt_parity_v6', '{"applied":true}'::jsonb, 'system_n8n_parity')
 			ON CONFLICT (key) DO NOTHING`)
 	}
 	return nil

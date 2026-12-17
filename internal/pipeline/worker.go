@@ -511,7 +511,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		"locked_severity":       lockedSevUpper,
 		"locked_classification": caseCtx.Classification,
 	})
-	moduleHint := BuildModuleHint(caseCtx, batch)
+	moduleHint := BuildModuleHintWithOrigin(caseCtx, batch, originInfo)
 
 	stage1Tpl := nonEmptyStr(prompts["stage1_threat_intent"], prompts["stage1_red_sage"])
 	prompt1 := RenderTemplate(stage1Tpl, map[string]string{
@@ -592,12 +592,16 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		OverrideStage3Prompt: ovPrompt3,
 		Stage2Builder: func(threatIntent string) string {
 			stage2Tpl := prompts["stage2_report_synthesis"]
-			dossierIntent := threatIntent
+			formattedIntent := ""
+			if caseCtx.AlertCategory == "attack" && strings.TrimSpace(threatIntent) != "" {
+				formattedIntent = FormatStage1IntentBlock(threatIntent)
+			}
+			dossierIntent := formattedIntent
 			if strings.Contains(stage2Tpl, "{{stage1_intent}}") || strings.Contains(stage2Tpl, "{{red_sage_intent}}") {
 				dossierIntent = ""
 			}
 			_, dossierStr = BuildCompactEvidenceDossier(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, dossierIntent)
-			intentStr := truncateStr(nonEmptyStr(threatIntent, "Tidak ada profil intent tambahan."), 2200)
+			intentStr := nonEmptyStr(formattedIntent, "Tidak ada profil intent tambahan.")
 			return RenderTemplate(stage2Tpl, map[string]string{
 				"report_structure_rules": reportRules,
 				"module_hint":            moduleHint,
