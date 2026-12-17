@@ -383,20 +383,117 @@ func TestSSHEphemeralClientPortDoesNotPolluteDstPort(t *testing.T) {
 	if len(batch.DstPorts) != 0 {
 		t.Fatalf("expected empty batch.DstPorts without ephemeral client ports, got %v", batch.DstPorts)
 	}
+	if len(batch.SrcPorts) != 1 || batch.SrcPorts[0] != "34064" {
+		t.Fatalf("expected batch.SrcPorts=[34064], got %v", batch.SrcPorts)
+	}
 
 	ctx := ClassifyBatch("prasetiyamulya", batch, 0)
 	origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
 
 	chrono := BuildChronologyRows(ctx, batch)
-	if !strings.Contains(chrono, "172.31.133.108:22 (sshd)") || strings.Contains(chrono, "34064") {
-		t.Fatalf("expected clean 172.31.133.108:22 (sshd) in chronology without 34064, got:\n%s", chrono)
+	if !strings.Contains(chrono, "| 159.65.125.39:34064 | 172.31.133.108:22 (sshd) |") {
+		t.Fatalf("expected source IP:port and clean target 172.31.133.108:22 (sshd) in chronology, got:\n%s", chrono)
 	}
 	detail := BuildDetailAlertRows(ctx, batch, origin)
-	if !strings.Contains(detail, "sshd (TCP Port 22)") || strings.Contains(detail, "34064") {
-		t.Fatalf("expected clean sshd (TCP Port 22) in detail without 34064, got:\n%s", detail)
+	if !strings.Contains(detail, "| Layanan Target | sshd (TCP Port 22) |") || !strings.Contains(detail, "| Port Sumber | 34064 |") {
+		t.Fatalf("expected clean Layanan Target sshd (TCP Port 22) and Port Sumber 34064 in detail, got:\n%s", detail)
 	}
 	ioa := BuildIOARows(ctx, batch, "True Positive")
-	if !strings.Contains(ioa, "| Layanan Target | TCP 22 (OpenSSH Daemon / sshd) |") || strings.Contains(ioa, "34064") {
-		t.Fatalf("expected clean Layanan Target TCP 22 in IoA without 34064, got:\n%s", ioa)
+	if !strings.Contains(ioa, "| Layanan Target | TCP 22 (OpenSSH Daemon / sshd) |") || !strings.Contains(ioa, "| Port Sumber | TCP 34064 |") {
+		t.Fatalf("expected clean Layanan Target TCP 22 and Port Sumber TCP 34064 in IoA, got:\n%s", ioa)
+	}
+}
+
+func TestSSHMultiAlertRecordsSourcePortsPAMAndDisconnectedInvalidUser(t *testing.T) {
+	payload := `[
+		{"_id":"ssh1","@timestamp":"2026-12-17T03:00:18.437Z","agent":{"name":"koha-latest","ip":"10.10.10.50"},"rule":{"id":"5760","level":5,"description":"sshd: authentication failed.","groups":["syslog","sshd","authentication_failed"]},"data":{"srcip":"220.80.103.232","srcport":"44200","dstuser":"root"},"full_log":"Dec 17 03:00:16 koha-latest sshd[2381649]: Failed password for root from 220.80.103.232 port 44200 ssh2"},
+		{"_id":"ssh2","@timestamp":"2026-12-17T03:00:16.433Z","agent":{"name":"koha-latest","ip":"10.10.10.50"},"rule":{"id":"5503","level":5,"description":"PAM: User login failed.","groups":["pam","syslog","authentication_failed"]},"data":{"srcip":"220.80.103.232"},"full_log":"Dec 17 03:00:14 koha-latest sshd[2381649]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=220.80.103.232  user=root"},
+		{"_id":"ssh3","@timestamp":"2026-12-17T03:00:08.426Z","agent":{"name":"koha-latest","ip":"10.10.10.50"},"rule":{"id":"5760","level":5,"description":"sshd: authentication failed.","groups":["syslog","sshd","authentication_failed"]},"data":{"srcip":"162.215.223.91","srcport":"59372","dstuser":"root"},"full_log":"Dec 17 03:00:06 koha-latest sshd[2381632]: Failed password for root from 162.215.223.91 port 59372 ssh2"},
+		{"_id":"ssh4","@timestamp":"2026-12-17T03:00:06.424Z","agent":{"name":"koha-latest","ip":"10.10.10.50"},"rule":{"id":"5503","level":5,"description":"PAM: User login failed.","groups":["pam","syslog","authentication_failed"]},"data":{"srcip":"162.215.223.91"},"full_log":"Dec 17 03:00:04 koha-latest sshd[2381632]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=162.215.223.91  user=root"},
+		{"_id":"ssh5","@timestamp":"2026-12-17T03:00:06.424Z","agent":{"name":"koha-latest","ip":"10.10.10.50"},"rule":{"id":"5710","level":5,"description":"sshd: Attempt to login using a non-existent user","groups":["syslog","sshd","invalid_login"]},"full_log":"Dec 17 03:00:04 koha-latest sshd[2381588]: Disconnected from invalid user ubuntu 41.222.233.249 port 51682 [preauth]"}
+	]`
+
+	batch, err := ParseRawAlerts(payload)
+	if err != nil {
+		t.Fatalf("ParseRawAlerts failed: %v", err)
+	}
+	if len(batch.Alerts) != 5 {
+		t.Fatalf("expected 5 alerts, got %d", len(batch.Alerts))
+	}
+	for _, wantIP := range []string{"220.80.103.232", "162.215.223.91", "41.222.233.249"} {
+		found := false
+		for _, ip := range batch.SourceIPs {
+			if ip == wantIP {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected SourceIP %q in %v", wantIP, batch.SourceIPs)
+		}
+	}
+	for _, wantPort := range []string{"44200", "59372", "51682"} {
+		found := false
+		for _, p := range batch.SrcPorts {
+			if p == wantPort {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected SrcPort %q in %v", wantPort, batch.SrcPorts)
+		}
+	}
+	if len(batch.DstPorts) != 0 {
+		t.Fatalf("expected empty batch.DstPorts, got %v", batch.DstPorts)
+	}
+	userJoined := strings.Join(batch.SrcUsers, ",")
+	if !strings.Contains(userJoined, "root") || !strings.Contains(userJoined, "ubuntu") || strings.Contains(userJoined, "rhost=") {
+		t.Fatalf("expected SrcUsers containing root and ubuntu without rhost=, got %v", batch.SrcUsers)
+	}
+
+	ctx := ClassifyBatch("koha", batch, 0)
+	origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
+
+	detail := BuildDetailAlertRows(ctx, batch, origin)
+	for _, want := range []string{
+		"| Layanan Target | sshd (TCP Port 22) |",
+		"| Port Sumber | 44200, 59372, 51682 |",
+		"| Event Autentikasi SSH |",
+		"Failed Password (2x)",
+		"PAM Auth Failure (2x)",
+		"Invalid User (1x)",
+		"Percobaan akun: root, ubuntu",
+	} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("expected %q in Detail Alert rows, got:\n%s", want, detail)
+		}
+	}
+
+	chrono := BuildChronologyRows(ctx, batch)
+	for _, want := range []string{
+		"| 220.80.103.232:44200 | 10.10.10.50:22 (sshd) | Failed Password |",
+		"| 220.80.103.232 | 10.10.10.50:22 (sshd) | PAM Auth Failure |",
+		"| 162.215.223.91:59372 | 10.10.10.50:22 (sshd) | Failed Password |",
+		"| 162.215.223.91 | 10.10.10.50:22 (sshd) | PAM Auth Failure |",
+		"| 41.222.233.249:51682 | 10.10.10.50:22 (sshd) | Invalid User |",
+	} {
+		if !strings.Contains(chrono, want) {
+			t.Fatalf("expected %q in Chronology rows, got:\n%s", want, chrono)
+		}
+	}
+
+	ioa := BuildIOARows(ctx, batch, "True Positive")
+	for _, want := range []string{
+		"| Layanan Target | TCP 22 (OpenSSH Daemon / sshd) |",
+		"| Port Sumber | TCP 44200, 59372, 51682 |",
+		"| Akun Target / Pola SSH | `root, ubuntu` |",
+		"Failed Password (2x)",
+		"PAM Auth Failure (2x)",
+		"Invalid User (1x)",
+	} {
+		if !strings.Contains(ioa, want) {
+			t.Fatalf("expected %q in IoA rows, got:\n%s", want, ioa)
+		}
 	}
 }

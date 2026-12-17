@@ -104,6 +104,7 @@ type BatchParseResult struct {
 	SourceIPs        []string          `json:"sourceIps"`
 	SourceIPCounts   map[string]int    `json:"sourceIpCounts,omitempty"`
 	TargetIPs        []string          `json:"targetIps,omitempty"`
+	SrcPorts         []string          `json:"srcPorts,omitempty"`
 	DstPorts         []string          `json:"dstPorts,omitempty"`
 	SrcUsers         []string          `json:"srcUsers,omitempty"`
 	Endpoints        []string          `json:"endpoints"`
@@ -139,13 +140,16 @@ var (
 		regexp.MustCompile(`(?i)Failed\s+(?:password|none)\s+for\s+(?:invalid user\s+)?([^\s\]\[]+?)\s+from`),
 		regexp.MustCompile(`(?i)(?:Accepted\s+(?:password|publickey)|session opened)\s+for\s+([^\s\]\[]+?)(?:\s+from|\s+by|$)`),
 		regexp.MustCompile(`(?i)(?:authenticating|invalid)\s+user\s+([^\s\]\[]+?)\s+(?:\d{1,3}\.|from)`),
-		regexp.MustCompile(`(?i)\b(?:user|username|ruser|sasl_username)\s*[=:]\s*["']?([^\s;,"'<>]+)`),
+		regexp.MustCompile(`(?i)\b(?:user|username|ruser|sasl_username)=["']?([^\s;,"'<>=]+)`),
+		regexp.MustCompile(`(?i)\b(?:user|username|ruser|sasl_username):\s*["']?([^\s;,"'<>=]+)`),
 		regexp.MustCompile(`(?i)\buser\s+['"]([^'"]+)['"]`),
 	}
 	authNoiseUserRe  = regexp.MustCompile(`(?i)^(?:from|port|ssh2|preauth|invalid|unknown|-)$`)
 	fallbackLogIPRes = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})(?:\s+port\s+(\d{1,5}))?`),
+		regexp.MustCompile(`(?i)\b(?:invalid|authenticating)?\s*user\s+\S+\s+(\d{1,3}(?:\.\d{1,3}){3})(?:\s+port\s+(\d{1,5}))?`),
 		regexp.MustCompile(`(?i)\brhost=(\d{1,3}(?:\.\d{1,3}){3})\b`),
+		regexp.MustCompile(`(?i)\b(\d{1,3}(?:\.\d{1,3}){3})\s+port\s+(\d{1,5})\b`),
 	}
 	httpStatus3DigitRe = regexp.MustCompile(`^[1-5]\d\d$`)
 	cvssMetricRe       = map[string]*regexp.Regexp{
@@ -218,6 +222,7 @@ func ParseRawAlerts(raw string) (BatchParseResult, error) {
 	alerts := make([]ParsedAlert, 0, len(rawObjects))
 	ipSet := map[string]struct{}{}
 	targetIPSet := map[string]struct{}{}
+	srcPortSet := map[string]struct{}{}
 	dstPortSet := map[string]struct{}{}
 	srcUserSet := map[string]struct{}{}
 	endpointSet := map[string]struct{}{}
@@ -283,6 +288,7 @@ func ParseRawAlerts(raw string) (BatchParseResult, error) {
 		appendUnique(&res.SourceIPs, ipSet, p.SrcIP)
 		appendUnique(&res.TargetIPs, targetIPSet, p.DstIP)
 		appendUnique(&res.TargetIPs, targetIPSet, p.AgentIP)
+		appendUnique(&res.SrcPorts, srcPortSet, p.SrcPort)
 		appendUnique(&res.DstPorts, dstPortSet, p.DstPort)
 		appendUnique(&res.SrcUsers, srcUserSet, p.SrcUser)
 		appendUnique(&res.Endpoints, endpointSet, p.Endpoint)
@@ -592,7 +598,7 @@ func normalizeSingleAlert(m map[string]any) ParsedAlert {
 		}
 	}
 
-	srcPort := firstNonEmpty(strVal(dataMap, "srcport"), strVal(dataMap, "src_port"), strVal(m, "srcport"))
+	srcPort := firstNonEmpty(strVal(dataMap, "srcport"), strVal(dataMap, "src_port"), strVal(sourceMap, "port"), strVal(m, "srcport"))
 	if srcPort == "" && haproxy != nil {
 		srcPort = haproxy.SrcPort
 	}

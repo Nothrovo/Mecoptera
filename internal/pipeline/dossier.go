@@ -663,12 +663,19 @@ func BuildCompactEvidenceDossier(
 	}
 	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
 	if ctx.IsSSHBruteForce {
-		dossier["ssh_auth_patterns"] = map[string]any{
+		sshAuth := map[string]any{
 			"service":         "sshd (TCP Port " + formatPortList(batch.DstPorts, 15, "22") + ")",
 			"total_events":    batch.EffectiveTotalEvents(),
 			"attempted_users": sliceCap(batch.SrcUsers, 20),
 			"dst_ports":       batch.DstPorts,
 		}
+		if len(batch.SrcPorts) > 0 {
+			sshAuth["src_ports"] = sliceCap(batch.SrcPorts, 30)
+		}
+		if len(ctx.AuthEventCounts) > 0 {
+			sshAuth["event_counts"] = ctx.AuthEventCounts
+		}
+		dossier["ssh_auth_patterns"] = sshAuth
 	}
 	if ctx.IsServiceBruteForce || ctx.AttackSubtype == "web_login_bruteforce" {
 		authSvcMap := map[string]any{
@@ -679,6 +686,9 @@ func BuildCompactEvidenceDossier(
 			"total_events":    batch.EffectiveTotalEvents(),
 			"attempted_users": sliceCap(batch.SrcUsers, 20),
 			"dst_ports":       batch.DstPorts,
+		}
+		if len(batch.SrcPorts) > 0 {
+			authSvcMap["src_ports"] = sliceCap(batch.SrcPorts, 30)
 		}
 		if len(ctx.AuthEventCounts) > 0 {
 			authSvcMap["event_counts"] = ctx.AuthEventCounts
@@ -1272,8 +1282,16 @@ func BuildModuleHintWithOrigin(ctx CaseContext, batch BatchParseResult, origin S
 		if users == "" {
 			users = "invalid user"
 		}
-		parts = append(parts, fmt.Sprintf("CATATAN MODUL SSH (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE SSH pada layanan daemon sshd (TCP Port %s).\n- DILARANG KERAS menyebut endpoint web, URL/URI \"/\", HTTP method (GET/POST), kode status HTTP (200/400/404), User-Agent, atau WAF.\n- Fokus analisis pada: akun SSH yang dicoba (%s), Fail2ban/firewall perimeter, PasswordAuthentication no, PermitRootLogin no, serta audit /var/log/auth.log.",
-			formatPortList(batch.DstPorts, 0, "22"), users))
+		sshExtra := ""
+		if len(batch.SrcPorts) > 0 {
+			sshExtra += fmt.Sprintf("\n- Port sumber (ephemeral) klien yang tercatat: %s (JANGAN disamakan dengan Port Tujuan layanan sshd TCP %s).",
+				formatPortList(batch.SrcPorts, 20, ""), formatPortList(batch.DstPorts, 0, "22"))
+		}
+		if len(ctx.AuthEventCounts) > 0 {
+			sshExtra += fmt.Sprintf("\n- Rincian event autentikasi yang terdeteksi: %s.", formatAuthEventCounts(ctx.AuthEventCounts))
+		}
+		parts = append(parts, fmt.Sprintf("CATATAN MODUL SSH (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE SSH pada layanan daemon sshd (TCP Port %s).\n- DILARANG KERAS menyebut endpoint web, URL/URI \"/\", HTTP method (GET/POST), kode status HTTP (200/400/404), User-Agent, atau WAF.\n- Fokus analisis pada: akun SSH yang dicoba (%s), Fail2ban/firewall perimeter, PasswordAuthentication no, PermitRootLogin no, serta audit /var/log/auth.log.%s",
+			formatPortList(batch.DstPorts, 0, "22"), users, sshExtra))
 	case ctx.IsServiceBruteForce:
 		users := strings.Join(sliceCap(batch.SrcUsers, 10), ", ")
 		if users == "" {
@@ -1420,8 +1438,15 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 		endpointLabel = "Layanan Target"
 		endpointVal = "sshd (TCP Port " + formatPortList(batch.DstPorts, 0, "22") + ")"
 		gatewayLabel = "Event Autentikasi SSH"
+		var sshParts []string
+		if len(ctx.AuthEventCounts) > 0 {
+			sshParts = append(sshParts, formatAuthEventCounts(ctx.AuthEventCounts))
+		}
 		if len(batch.SrcUsers) > 0 {
-			gatewayVal = "Percobaan akun: " + strings.Join(batch.SrcUsers, ", ")
+			sshParts = append(sshParts, "Percobaan akun: "+strings.Join(batch.SrcUsers, ", "))
+		}
+		if len(sshParts) > 0 {
+			gatewayVal = strings.Join(sshParts, "; ")
 		} else {
 			gatewayVal = "Authentication Failure / Brute-Force Event"
 		}
@@ -1434,10 +1459,15 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 			endpointVal = bfProf.ServiceDisplay
 		}
 		gatewayLabel = "Event Autentikasi " + bfProf.Name
+		var svcParts []string
+		if len(ctx.AuthEventCounts) > 0 {
+			svcParts = append(svcParts, formatAuthEventCounts(ctx.AuthEventCounts))
+		}
 		if len(batch.SrcUsers) > 0 {
-			gatewayVal = "Percobaan akun: " + strings.Join(batch.SrcUsers, ", ")
-		} else if len(ctx.AuthEventCounts) > 0 {
-			gatewayVal = formatAuthEventCounts(ctx.AuthEventCounts)
+			svcParts = append(svcParts, "Percobaan akun: "+strings.Join(batch.SrcUsers, ", "))
+		}
+		if len(svcParts) > 0 {
+			gatewayVal = strings.Join(svcParts, "; ")
 		} else {
 			gatewayVal = bfProf.DefaultEvent
 		}
@@ -1460,13 +1490,18 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 		{"Agent Terdampak", agentDetails},
 		{"Timestamp Terpicu (terakhir)", lastWIB},
 		{"IP Sumber", srcIPs},
-		{"IP Tujuan", dstIPs},
-		{endpointLabel, endpointVal},
-		{gatewayLabel, gatewayVal},
-		{"Atribusi Sumber", attrVal},
-		{"Sumber Log", logSrc},
-		{"Mitre Attack", mitreStr},
 	}
+	if ctx.AlertCategory != "cve" && len(batch.SrcPorts) > 0 {
+		rows = append(rows, []string{"Port Sumber", formatPortList(batch.SrcPorts, 0, "")})
+	}
+	rows = append(rows,
+		[]string{"IP Tujuan", dstIPs},
+		[]string{endpointLabel, endpointVal},
+		[]string{gatewayLabel, gatewayVal},
+		[]string{"Atribusi Sumber", attrVal},
+		[]string{"Sumber Log", logSrc},
+		[]string{"Mitre Attack", mitreStr},
+	)
 
 	var b strings.Builder
 	for _, r := range rows {
@@ -1631,6 +1666,8 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 	}
 	type chronoStat struct {
 		src           string
+		srcPorts      []string
+		srcPortSet    map[string]struct{}
 		status        string
 		count         int
 		hasFirst      bool
@@ -1712,20 +1749,27 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		st, ok := statsMap[statKey]
 		if !ok {
 			st = &chronoStat{
-				src:           src,
-				status:        statusStr,
-				serviceProf:   alertSvcProf,
-				targetSet:     map[string]struct{}{},
-				pathCounts:    map[string]int{},
-				sshUsers:      map[string]int{},
-				sshRuleSet:    map[string]struct{}{},
-				sshEventSet:   map[string]struct{}{},
+				src:         src,
+				srcPortSet:  map[string]struct{}{},
+				status:      statusStr,
+				serviceProf: alertSvcProf,
+				targetSet:   map[string]struct{}{},
+				pathCounts:  map[string]int{},
+				sshUsers:    map[string]int{},
+				sshRuleSet:  map[string]struct{}{},
+				sshEventSet: map[string]struct{}{},
 			}
 			statsMap[statKey] = st
 			statsOrder = append(statsOrder, st)
 		}
 		st.count++
 		st.alerts = append(st.alerts, a)
+		if sp := strings.TrimSpace(a.SrcPort); sp != "" {
+			if _, exists := st.srcPortSet[sp]; !exists {
+				st.srcPortSet[sp] = struct{}{}
+				st.srcPorts = append(st.srcPorts, sp)
+			}
+		}
 		if isSSHAlert {
 			st.isSSH = true
 		} else if isServiceAuthAlert {
@@ -1880,13 +1924,31 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 
 		b.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s |\n",
 			escapeTableCellMD(timeStr),
-			escapeTableCellMD(st.src),
+			escapeTableCellMD(formatChronoSource(st.src, st.srcPorts)),
 			escapeTableCellMD(rowTarget),
 			escapeTableCellMD(st.status),
 			escapeTableCellMD(detail),
 		))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func formatChronoSource(src string, srcPorts []string) string {
+	s := strings.TrimSpace(src)
+	if s == "" || len(srcPorts) == 0 {
+		return src
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return src
+	}
+	if len(srcPorts) == 1 {
+		if addr.Is6() {
+			return fmt.Sprintf("[%s]:%s", s, srcPorts[0])
+		}
+		return fmt.Sprintf("%s:%s", s, srcPorts[0])
+	}
+	return fmt.Sprintf("%s (port %s)", s, formatPortList(srcPorts, 0, ""))
 }
 
 func parseAlertTimestamp(ts string) (time.Time, bool) {
@@ -2030,17 +2092,29 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		if len(batch.SrcUsers) > 0 {
 			users = "`" + escapeTableCellMD(strings.Join(batch.SrcUsers, ", ")) + "`"
 			userNote = "Percobaan autentikasi berulang pada layanan SSH"
+			if len(ctx.AuthEventCounts) > 0 {
+				userNote += " (" + formatAuthEventCounts(ctx.AuthEventCounts) + ")"
+			}
+		} else if len(ctx.AuthEventCounts) > 0 {
+			users = "`" + escapeTableCellMD(formatAuthEventCounts(ctx.AuthEventCounts)) + "`"
+			userNote = "Pola event autentikasi pada layanan SSH"
 		}
 		sshPayloadNote := "N/A"
 		if len(batch.Payloads) > 0 {
 			sshPayloadNote = "Pola/muatan percobaan autentikasi atau eksploitasi SSH yang tercatat pada log"
 		}
-		return strings.Join([]string{
+		ioaRows := []string{
 			fmt.Sprintf("| Layanan Target | TCP %s (OpenSSH Daemon / sshd) | Layanan autentikasi remote SSH yang menjadi target percobaan akses |", escapeTableCellMD(ports)),
-			fmt.Sprintf("| Akun Target / Pola SSH | %s | %s |", users, userNote),
+		}
+		if len(batch.SrcPorts) > 0 {
+			ioaRows = append(ioaRows, fmt.Sprintf("| Port Sumber | TCP %s | Port sumber (ephemeral) klien/pengirim yang tercatat pada log koneksi SSH |", escapeTableCellMD(formatPortList(batch.SrcPorts, 0, ""))))
+		}
+		ioaRows = append(ioaRows,
+			fmt.Sprintf("| Akun Target / Pola SSH | %s | %s |", users, escapeTableCellMD(userNote)),
 			fmt.Sprintf("| Payload | %s | %s |", terStr(payloadVal == noIndicatorText, noIndicatorText, "`"+escapeTableCellMD(payloadVal)+"`"), sshPayloadNote),
 			fmt.Sprintf("| Hash | %s | %s |", escapeTableCellMD(hashVal), hashNote),
-		}, "\n")
+		)
+		return strings.Join(ioaRows, "\n")
 	}
 
 	if ctx.IsServiceBruteForce {
@@ -2051,6 +2125,12 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		if len(batch.SrcUsers) > 0 {
 			users = "`" + escapeTableCellMD(strings.Join(batch.SrcUsers, ", ")) + "`"
 			userNote = fmt.Sprintf("Percobaan autentikasi berulang pada layanan %s", bfProf.Name)
+			if len(ctx.AuthEventCounts) > 0 {
+				userNote += " (" + formatAuthEventCounts(ctx.AuthEventCounts) + ")"
+			}
+		} else if len(ctx.AuthEventCounts) > 0 {
+			users = "`" + escapeTableCellMD(formatAuthEventCounts(ctx.AuthEventCounts)) + "`"
+			userNote = fmt.Sprintf("Pola event autentikasi pada layanan %s", bfProf.Name)
 		}
 		svcPayloadNote := "N/A"
 		if len(batch.Payloads) > 0 {
@@ -2060,12 +2140,18 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		if ports != "" {
 			targetDisplay = fmt.Sprintf("TCP %s (%s)", escapeTableCellMD(ports), bfProf.ServiceDisplay)
 		}
-		return strings.Join([]string{
+		ioaRows := []string{
 			fmt.Sprintf("| Layanan Target | %s | Layanan autentikasi yang menjadi target percobaan akses |", targetDisplay),
-			fmt.Sprintf("| Akun Target / Pola %s | %s | %s |", bfProf.Name, users, userNote),
+		}
+		if len(batch.SrcPorts) > 0 {
+			ioaRows = append(ioaRows, fmt.Sprintf("| Port Sumber | TCP %s | Port sumber (ephemeral) klien/pengirim yang tercatat pada log autentikasi |", escapeTableCellMD(formatPortList(batch.SrcPorts, 0, ""))))
+		}
+		ioaRows = append(ioaRows,
+			fmt.Sprintf("| Akun Target / Pola %s | %s | %s |", bfProf.Name, users, escapeTableCellMD(userNote)),
 			fmt.Sprintf("| Payload | %s | %s |", terStr(payloadVal == noIndicatorText, noIndicatorText, "`"+escapeTableCellMD(payloadVal)+"`"), svcPayloadNote),
 			fmt.Sprintf("| Hash | %s | %s |", escapeTableCellMD(hashVal), hashNote),
-		}, "\n")
+		)
+		return strings.Join(ioaRows, "\n")
 	}
 
 	if ctx.AlertCategory == "system" && len(batch.Endpoints) == 0 && len(batch.SourceIPs) == 0 {
