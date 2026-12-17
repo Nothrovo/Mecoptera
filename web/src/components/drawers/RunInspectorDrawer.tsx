@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { copyToClipboard } from '../../lib/clipboard';
 import {
   discoverGPUModels,
@@ -60,6 +60,7 @@ export function RunInspectorDrawer({
   const [detailTab, setDetailTab] = useState<'output' | 'prompt' | 'input'>('output');
   const [pdfOpen, setPdfOpen] = useState(false);
   const [retryWatch, setRetryWatch] = useState<RetryWatchState | null>(null);
+  const detailScrollRef = useRef<HTMLDivElement>(null);
 
   // Edit & Retry inline state
   const [editOpen, setEditOpen] = useState(false);
@@ -91,6 +92,11 @@ export function RunInspectorDrawer({
     setRetryWatch(null);
     setEditOpen(false);
   }, [runId]);
+
+  // Always scroll detail pane back to top when switching flowchart nodes or runs
+  useEffect(() => {
+    detailScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [selectedNodeId, runId]);
 
   const data = detailQuery.data;
 
@@ -269,6 +275,7 @@ export function RunInspectorDrawer({
     setUserPickedNode(true);
     setDetailTab('output');
     setEditOpen(false);
+    detailScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   // Resolve currently inspected node data from latest fetched payload
@@ -367,21 +374,24 @@ export function RunInspectorDrawer({
     <SlideDrawer
       open={Boolean(runId)}
       onClose={onClose}
-      size="xl"
+      size="full"
+      bodyClassName="flex-1 min-h-0 flex flex-col overflow-hidden"
       title={`Flowchart Inspector · ${data?.run.ticketNumber || runId || ''}`}
       subtitle={runId ?? ''}
     >
-      {detailQuery.isLoading && <div className="text-xs text-[var(--muted)]">Memuat detail eksekusi...</div>}
+      {detailQuery.isLoading && <div className="p-5 text-xs text-[var(--muted)]">Memuat detail eksekusi...</div>}
       {detailQuery.isError && (
-        <div className="rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose)]">
+        <div className="m-5 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose)]">
           {detailQuery.error instanceof Error ? detailQuery.error.message : 'Gagal memuat run'}
         </div>
       )}
 
       {data && (
-        <div className="space-y-4">
-          {/* Summary Bar */}
-          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3.5 space-y-2">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Pinned Top Summary & Status Banners */}
+          <div className="shrink-0 px-4 lg:px-5 py-3 border-b border-[var(--line)] bg-[var(--surface-2)]/70 space-y-2 max-h-[34vh] overflow-y-auto">
+            {/* Summary Bar */}
+            <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5 space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-[var(--text)]">
                 {data.run.caseName || data.run.ticketNumber || data.run.id}
@@ -539,11 +549,18 @@ export function RunInspectorDrawer({
             );
           })()}
 
-          {/* Interactive Flowchart Canvas */}
-          <PipelineFlowchart data={data} selectedNodeId={selectedNodeId} onSelectNode={handleSelectNode} />
+          </div>
 
-          {/* Node Detail Panel */}
-          <div className="rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] p-4 space-y-3">
+          {/* Split Workspace: Vertical Flowchart (Left) + Scrollable Node Detail (Right) */}
+          <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+            {/* Left Pane: Vertical Flowchart */}
+            <div className="w-full lg:w-[340px] xl:w-[375px] shrink-0 max-h-[38vh] lg:max-h-none border-b lg:border-b-0 lg:border-r border-[var(--line)] bg-[var(--surface-2)]/30 overflow-y-auto overscroll-contain p-3.5">
+              <PipelineFlowchart data={data} selectedNodeId={selectedNodeId} onSelectNode={handleSelectNode} />
+            </div>
+
+            {/* Right Pane: Node Detail (Output, Prompt, Input, Edit & Retry) */}
+            <div ref={detailScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:p-5">
+              <div className="rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] p-4 space-y-3">
             {selectedStep ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -980,17 +997,17 @@ export function RunInspectorDrawer({
                 </div>
 
                 {detailTab === 'output' && (
-                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-64 overflow-auto whitespace-pre-wrap break-words">
+                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs min-h-[260px] max-h-[62vh] overflow-auto whitespace-pre-wrap break-words">
                     {selectedStep.rawOutput || '(Belum ada output untuk tahap ini)'}
                   </pre>
                 )}
                 {detailTab === 'prompt' && (
-                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-64 overflow-auto whitespace-pre-wrap break-words">
+                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs min-h-[260px] max-h-[62vh] overflow-auto whitespace-pre-wrap break-words">
                     {selectedStep.promptSent || '(Tahap ini tidak mengirim prompt AI)'}
                   </pre>
                 )}
                 {detailTab === 'input' && (
-                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-64 overflow-auto whitespace-pre-wrap break-words">
+                  <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs min-h-[260px] max-h-[62vh] overflow-auto whitespace-pre-wrap break-words">
                     {selectedStep.input ? JSON.stringify(selectedStep.input, null, 2) : '(Tidak ada data input)'}
                   </pre>
                 )}
@@ -1085,10 +1102,12 @@ export function RunInspectorDrawer({
                 </div>
               </div>
             ) : (
-              <div className="text-xs text-[var(--muted)] text-center py-3">
-                Klik salah satu node pada flowchart di atas untuk melihat detail, error log, prompt, dan output tahap tersebut.
+              <div className="text-xs text-[var(--muted)] text-center py-6">
+                Klik salah satu node pada flowchart di sebelah kiri untuk melihat detail, error log, prompt, dan output tahap tersebut.
               </div>
             )}
+              </div>
+            </div>
           </div>
         </div>
       )}

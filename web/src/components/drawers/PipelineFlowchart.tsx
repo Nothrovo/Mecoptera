@@ -39,7 +39,7 @@ interface EdgeSpec {
   from: string;
   to: string;
   status: string;
-  kind: 'seq' | 'fanout';
+  kind: 'seq' | 'tree';
 }
 
 interface ComputedPath {
@@ -314,29 +314,27 @@ export function PipelineFlowchart({
   const [svgSize, setSvgSize] = useState<{ w: number; h: number }>({ w: 800, h: 420 });
   const [paths, setPaths] = useState<ComputedPath[]>([]);
 
+  const orderedSteps = useMemo(() => [...model.phase1, ...model.phase2], [model]);
+
   const edges = useMemo<EdgeSpec[]>(() => {
     const out: EdgeSpec[] = [];
-    for (let i = 0; i < model.phase1.length - 1; i++) {
-      out.push({ from: model.phase1[i].id, to: model.phase1[i + 1].id, status: model.phase1[i + 1].status, kind: 'seq' });
+    for (let i = 0; i < orderedSteps.length - 1; i++) {
+      out.push({
+        from: orderedSteps[i].id,
+        to: orderedSteps[i + 1].id,
+        status: orderedSteps[i + 1].status,
+        kind: 'seq',
+      });
     }
-    // Phase 1 last -> Phase 2 first
-    out.push({
-      from: model.phase1[model.phase1.length - 1].id,
-      to: model.phase2[0].id,
-      status: model.phase2[0].status,
-      kind: 'fanout',
-    });
-    for (let i = 0; i < model.phase2.length - 1; i++) {
-      out.push({ from: model.phase2[i].id, to: model.phase2[i + 1].id, status: model.phase2[i + 1].status, kind: 'seq' });
+    if (orderedSteps.length > 0) {
+      out.push({
+        from: orderedSteps[orderedSteps.length - 1].id,
+        to: model.approvalNode.id,
+        status: model.approvalNode.status,
+        kind: 'seq',
+      });
     }
-    // Phase 2 last -> Approval gate
-    out.push({
-      from: model.phase2[model.phase2.length - 1].id,
-      to: model.approvalNode.id,
-      status: model.approvalNode.status,
-      kind: 'fanout',
-    });
-    // Approval gate -> Delivery Hub -> Channels
+    // Approval gate -> Delivery Hub -> Channels (vertical tree trunk)
     const anyDeliveryActive = model.channels.some((c) => {
       const v = normalizeVisualStatus(c.status);
       return v === 'ok' || v === 'running' || v === 'failed';
@@ -345,13 +343,13 @@ export function PipelineFlowchart({
       from: model.approvalNode.id,
       to: 'hub:delivery',
       status: anyDeliveryActive ? 'running' : model.approvalNode.status,
-      kind: 'fanout',
+      kind: 'seq',
     });
     for (const ch of model.channels) {
-      out.push({ from: 'hub:delivery', to: ch.id, status: ch.status, kind: 'fanout' });
+      out.push({ from: 'hub:delivery', to: ch.id, status: ch.status, kind: 'tree' });
     }
     return out;
-  }, [model]);
+  }, [model, orderedSteps]);
 
   const computePaths = useCallback(() => {
     const root = containerRef.current;
@@ -380,21 +378,23 @@ export function PipelineFlowchart({
       if (!a || !b) continue;
 
       let d = '';
-      if (e.kind === 'seq' && Math.abs(a.cy - b.cy) < 40) {
-        // Horizontal card-to-card connector
-        const x1 = a.right;
-        const y1 = a.cy;
-        const x2 = b.left;
-        const y2 = b.cy;
-        const dx = Math.max(12, (x2 - x1) * 0.5);
-        d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      if (e.kind === 'tree') {
+        const trunkX = Math.max(10, b.left - 14);
+        const r = 7;
+        const dropY = a.bottom + 7;
+        const turnY = dropY + r;
+        if (b.cy > turnY + r && a.cx > trunkX + r) {
+          d = `M ${a.cx} ${a.bottom} L ${a.cx} ${dropY} Q ${a.cx} ${turnY} ${a.cx - r} ${turnY} L ${trunkX + r} ${turnY} Q ${trunkX} ${turnY} ${trunkX} ${turnY + r} L ${trunkX} ${b.cy - r} Q ${trunkX} ${b.cy} ${trunkX + r} ${b.cy} L ${b.left} ${b.cy}`;
+        } else {
+          const dy = Math.max(12, (b.top - a.bottom) * 0.5);
+          d = `M ${a.cx} ${a.bottom} C ${a.cx} ${a.bottom + dy}, ${b.cx} ${b.top - dy}, ${b.cx} ${b.top}`;
+        }
       } else {
-        // Vertical S-curve / fan-out Bézier curve (Gambar 3 hub aesthetic)
         const x1 = a.cx;
         const y1 = a.bottom;
         const x2 = b.cx;
         const y2 = b.top;
-        const dy = Math.max(18, (y2 - y1) * 0.55);
+        const dy = Math.max(10, (y2 - y1) * 0.5);
         d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
       }
       nextPaths.push({ key: `${e.from}->${e.to}`, d, status: e.status });
@@ -431,10 +431,10 @@ export function PipelineFlowchart({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3.5 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="font-bold text-[var(--text)]">Alur Eksekusi Pipeline (Klik node untuk detail)</div>
-        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono-tabular text-[var(--muted)]">
+    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2.5">
+      <div className="space-y-1.5 text-xs">
+        <div className="font-bold text-[var(--text)]">Alur Eksekusi Pipeline</div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-mono-tabular text-[var(--muted)]">
           <span className="inline-flex items-center gap-1">
             <span className="w-2 h-2 rounded-full bg-[var(--green)]" /> Selesai
           </span>
@@ -450,99 +450,82 @@ export function PipelineFlowchart({
         </div>
       </div>
 
-      <div className="overflow-x-auto pb-1">
-        <div
-          ref={containerRef}
-          className="relative min-w-[740px] rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 space-y-7"
-          style={{
-            backgroundImage: 'radial-gradient(var(--line) 1px, transparent 1px)',
-            backgroundSize: '18px 18px',
-          }}
+      <div
+        ref={containerRef}
+        className="relative w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 space-y-3.5"
+        style={{
+          backgroundImage: 'radial-gradient(var(--line) 1px, transparent 1px)',
+          backgroundSize: '18px 18px',
+        }}
+      >
+        <svg
+          width={svgSize.w}
+          height={svgSize.h}
+          viewBox={`0 0 ${svgSize.w} ${svgSize.h}`}
+          className="absolute inset-0 pointer-events-none z-0"
         >
-          <svg
-            width={svgSize.w}
-            height={svgSize.h}
-            viewBox={`0 0 ${svgSize.w} ${svgSize.h}`}
-            className="absolute inset-0 pointer-events-none z-0"
+          {paths.map((p) => {
+            const vis = normalizeVisualStatus(p.status);
+            const stroke = strokeColorFor(p.status);
+            return (
+              <path
+                key={p.key}
+                d={p.d}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={vis === 'running' ? 2.4 : 1.75}
+                strokeDasharray={vis === 'running' ? '6 4' : vis === 'skipped' ? '4 4' : undefined}
+                strokeOpacity={vis === 'pending' ? 0.55 : 0.9}
+              >
+                {vis === 'running' && (
+                  <animate attributeName="stroke-dashoffset" from="20" to="0" dur="0.9s" repeatCount="indefinite" />
+                )}
+              </path>
+            );
+          })}
+        </svg>
+
+        {/* Sequential Pipeline Steps 1..9 */}
+        <div className="flex flex-col gap-3.5">
+          {orderedSteps.map((n) => (
+            <NodeCard
+              key={n.id}
+              node={n}
+              selected={selectedNodeId === n.id}
+              onClick={() => onSelectNode(n)}
+              icon={iconById.get(n.id) || Database}
+            />
+          ))}
+        </div>
+
+        {/* Step 10: Approval Gate */}
+        <NodeCard
+          node={model.approvalNode}
+          selected={selectedNodeId === model.approvalNode.id}
+          onClick={() => onSelectNode(model.approvalNode)}
+          icon={GitBranch}
+        />
+
+        {/* Delivery Fan-Out Hub & Vertical Branch */}
+        <div className="flex flex-col items-center pt-0.5">
+          <div
+            data-flow-id="hub:delivery"
+            className="relative z-10 px-3.5 py-1 rounded-full border border-[var(--ws-accent-line)] bg-[var(--surface)] text-[10px] font-bold tracking-wider uppercase text-[var(--ws-accent-text)] shadow-xs"
           >
-            {paths.map((p) => {
-              const vis = normalizeVisualStatus(p.status);
-              const stroke = strokeColorFor(p.status);
-              return (
-                <path
-                  key={p.key}
-                  d={p.d}
-                  fill="none"
-                  stroke={stroke}
-                  strokeWidth={vis === 'running' ? 2.4 : 1.75}
-                  strokeDasharray={vis === 'running' ? '6 4' : vis === 'skipped' ? '4 4' : undefined}
-                  strokeOpacity={vis === 'pending' ? 0.55 : 0.9}
-                >
-                  {vis === 'running' && (
-                    <animate attributeName="stroke-dashoffset" from="20" to="0" dur="0.9s" repeatCount="indefinite" />
-                  )}
-                </path>
-              );
-            })}
-          </svg>
-
-          {/* Row 1: Ingest, Enrich, Classify, Create IRIS */}
-          <div className="grid grid-cols-4 gap-3.5">
-            {model.phase1.map((n) => (
-              <NodeCard
-                key={n.id}
-                node={n}
-                selected={selectedNodeId === n.id}
-                onClick={() => onSelectNode(n)}
-                icon={iconById.get(n.id) || Database}
-              />
-            ))}
+            DELIVERY FAN-OUT
           </div>
+        </div>
 
-          {/* Row 2: AI Stage 1..3, Guardrail, Update IRIS */}
-          <div className="grid grid-cols-5 gap-3">
-            {model.phase2.map((n) => (
-              <NodeCard
-                key={n.id}
-                node={n}
-                selected={selectedNodeId === n.id}
-                onClick={() => onSelectNode(n)}
-                icon={iconById.get(n.id) || Bot}
-              />
-            ))}
-          </div>
-
-          {/* Row 3: Approval Gate -> DELIVERY Fan-Out Hub */}
-          <div className="flex flex-col items-center gap-4">
-            <div className="w-[240px]">
-              <NodeCard
-                node={model.approvalNode}
-                selected={selectedNodeId === model.approvalNode.id}
-                onClick={() => onSelectNode(model.approvalNode)}
-                icon={GitBranch}
-              />
-            </div>
-
-            <div
-              data-flow-id="hub:delivery"
-              className="relative z-10 px-3.5 py-1 rounded-full border border-[var(--ws-accent-line)] bg-[var(--surface)] text-[10px] font-bold tracking-wider uppercase text-[var(--ws-accent-text)] shadow-xs"
-            >
-              DELIVERY FAN-OUT
-            </div>
-          </div>
-
-          {/* Row 4: 5 Parallel Delivery Channels */}
-          <div className="grid grid-cols-5 gap-3">
-            {model.channels.map((ch) => (
-              <NodeCard
-                key={ch.id}
-                node={ch}
-                selected={selectedNodeId === ch.id}
-                onClick={() => onSelectNode(ch)}
-                icon={iconById.get(ch.id) || Send}
-              />
-            ))}
-          </div>
+        <div className="pl-6 pt-1.5 flex flex-col gap-2.5">
+          {model.channels.map((ch) => (
+            <NodeCard
+              key={ch.id}
+              node={ch}
+              selected={selectedNodeId === ch.id}
+              onClick={() => onSelectNode(ch)}
+              icon={iconById.get(ch.id) || Send}
+            />
+          ))}
         </div>
       </div>
     </div>

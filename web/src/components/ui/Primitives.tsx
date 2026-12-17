@@ -265,6 +265,7 @@ export function SlideDrawer({
   subtitle,
   wide = false,
   size,
+  bodyClassName = 'flex-1 overflow-y-auto p-5 space-y-4',
   children,
 }: {
   open: boolean;
@@ -272,10 +273,18 @@ export function SlideDrawer({
   title: string;
   subtitle?: string;
   wide?: boolean;
-  size?: 'default' | 'wide' | 'xl';
+  size?: 'default' | 'wide' | 'xl' | 'full';
+  bodyClassName?: string;
   children: ReactNode;
 }) {
-  const widthCls = size === 'xl' ? 'max-w-5xl' : size === 'wide' || wide ? 'max-w-3xl' : 'max-w-xl';
+  const widthCls =
+    size === 'full'
+      ? 'max-w-[calc(100vw-44px)] sm:max-w-[calc(100vw-68px)]'
+      : size === 'xl'
+        ? 'max-w-5xl'
+        : size === 'wide' || wide
+          ? 'max-w-3xl'
+          : 'max-w-xl';
 
   return (
     <NativeDialog
@@ -285,7 +294,7 @@ export function SlideDrawer({
       variant="drawer"
       panelClassName={`h-full w-full ${widthCls} bg-[var(--surface-solid)] backdrop-blur-2xl border-l border-[var(--line)] shadow-2xl`}
     >
-      <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-start justify-between gap-3">
+      <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-start justify-between gap-3 shrink-0">
         <div>
           <h3 className="text-sm font-bold text-[var(--text)] font-display">{title}</h3>
           {subtitle && <p className="text-xs font-mono-tabular text-[var(--muted)] mt-0.5">{subtitle}</p>}
@@ -299,7 +308,7 @@ export function SlideDrawer({
           <X className="w-4 h-4" />
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto p-5 space-y-4">{children}</div>
+      <div className={bodyClassName}>{children}</div>
     </NativeDialog>
   );
 }
