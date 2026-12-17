@@ -231,15 +231,6 @@ func (o *Orchestrator) DeliverRunChannels(ctx context.Context, runID string) ([]
 		res := o.executeChannel(ctx, snap, wsp, ch.Key, sandbox, &cachedPDF)
 		if res.Status == "failed" {
 			anyFailed = true
-			if o.console != nil {
-				o.console.Log("error", "delivery", fmt.Sprintf("Delivery channel %s gagal untuk %s", ch.Key, snap.ID), map[string]any{
-					"runId":   snap.ID,
-					"channel": ch.Key,
-					"ticket":  snap.TicketNumber,
-					"tenant":  snap.Tenant,
-					"cause":   res.Error,
-				})
-			}
 		}
 		results = append(results, res)
 	}
@@ -264,13 +255,20 @@ func (o *Orchestrator) DeliverRunChannels(ctx context.Context, runID string) ([]
 
 // RetryChannel safely retries a failed or pending delivery channel without re-sending an already sent email.
 func (o *Orchestrator) RetryChannel(ctx context.Context, runID, channel string) (ChannelResult, error) {
+	return o.RetryChannelWithOptions(ctx, runID, channel, false)
+}
+
+// RetryChannelWithOptions retries a single delivery channel; force=true bypasses idempotency guards to re-execute even previously succeeded/skipped channels.
+func (o *Orchestrator) RetryChannelWithOptions(ctx context.Context, runID, channel string, force bool) (ChannelResult, error) {
 	if o == nil || o.pool == nil {
 		return ChannelResult{}, fmt.Errorf("delivery orchestrator not initialized")
 	}
 	existing := o.loadExistingStates(ctx, runID)
-	if prev, ok := existing[channel]; ok {
-		if channel == "email_smtp" && (prev.Status == "sent" || prev.Status == "sandbox_simulated") {
-			return ChannelResult{}, ErrAlreadySent
+	if !force {
+		if prev, ok := existing[channel]; ok {
+			if channel == "email_smtp" && (prev.Status == "sent" || prev.Status == "sandbox_simulated") {
+				return ChannelResult{}, ErrAlreadySent
+			}
 		}
 	}
 
@@ -280,6 +278,16 @@ func (o *Orchestrator) RetryChannel(ctx context.Context, runID, channel string) 
 	}
 	wsp := o.loadWorkspaceProfile(ctx, snap.Workspace)
 	sandbox := o.isSandbox() || snap.IsDryRun
+	if o.console != nil {
+		o.console.Log("info", "delivery", fmt.Sprintf("Memulai retry channel %s untuk %s", channel, snap.ID), map[string]any{
+			"runId":   snap.ID,
+			"ticket":  snap.TicketNumber,
+			"tenant":  snap.Tenant,
+			"channel": channel,
+			"force":   force,
+			"sandbox": sandbox,
+		})
+	}
 	var cachedPDF []byte
 	res := o.executeChannel(ctx, snap, wsp, channel, sandbox, &cachedPDF)
 
@@ -304,6 +312,81 @@ func (o *Orchestrator) RetryChannel(ctx context.Context, runID, channel string) 
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
 	}
 	return res, nil
+}
+
+// RetryAllChannels re-executes delivery fan-out for a run; when force=true, even previously succeeded/skipped channels are re-run.
+func (o *Orchestrator) RetryAllChannels(ctx context.Context, runID string, force bool) ([]ChannelResult, error) {
+	if o == nil || o.pool == nil {
+		return nil, fmt.Errorf("delivery orchestrator not initialized")
+	}
+	snap, err := o.loadRunSnapshot(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	wsp := o.loadWorkspaceProfile(ctx, snap.Workspace)
+	channels := o.orderedChannels(ctx)
+	existing := o.loadExistingStates(ctx, runID)
+	sandbox := o.isSandbox() || snap.IsDryRun
+	if o.console != nil {
+		o.console.Log("info", "delivery", fmt.Sprintf("Memulai retry fan-out delivery untuk %s", snap.ID), map[string]any{
+			"runId":   snap.ID,
+			"ticket":  snap.TicketNumber,
+			"tenant":  snap.Tenant,
+			"force":   force,
+			"sandbox": sandbox,
+		})
+	}
+
+	var cachedPDF []byte
+	results := make([]ChannelResult, 0, len(channels))
+	for _, ch := range channels {
+		if !ch.Enabled {
+			res := o.saveChannelSkip(ctx, snap, ch.Key, "Dinonaktifkan di Pipeline Studio")
+			results = append(results, res)
+			continue
+		}
+		if !force {
+			if prev, ok := existing[ch.Key]; ok && (prev.Status == "sent" || prev.Status == "sandbox_simulated" || prev.Status == "skipped") &&
+				!(ch.Key == "telegram_notif" && strings.Contains(prev.ExternalRef, "failed_notice")) {
+				results = append(results, ChannelResult{
+					Channel:        ch.Key,
+					Status:         prev.Status,
+					IdempotencyKey: prev.IdempotencyKey,
+					ExternalRef:    prev.ExternalRef,
+				})
+				continue
+			}
+		}
+		res := o.executeChannel(ctx, snap, wsp, ch.Key, sandbox, &cachedPDF)
+		results = append(results, res)
+	}
+
+	states, _ := o.ListChannelStates(ctx, runID)
+	allOK, _, _ := SummarizeDeliveryOutcome(states)
+	finalStatus := "completed"
+	if !allOK {
+		finalStatus = "delivery_partial_failed"
+	}
+	_, _ = o.pool.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	_, _ = o.pool.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
+	if o.sseHub != nil {
+		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
+	}
+	if o.console != nil {
+		lvl := "info"
+		if !allOK {
+			lvl = "warn"
+		}
+		o.console.Log(lvl, "delivery", fmt.Sprintf("Retry fan-out delivery selesai (%s) untuk %s", finalStatus, snap.ID), map[string]any{
+			"runId":   snap.ID,
+			"ticket":  snap.TicketNumber,
+			"tenant":  snap.Tenant,
+			"force":   force,
+			"status":  finalStatus,
+			"sandbox": sandbox,
+		})
+	}
+	return results, nil
 }
 
 // ListChannelStates returns persisted delivery states for a given run.
@@ -355,11 +438,21 @@ func (o *Orchestrator) executeChannel(
 
 	var status, ref, errMsg string
 	skipReason := ""
+	diag := map[string]any{
+		"runId":     snap.ID,
+		"ticket":    snap.TicketNumber,
+		"tenant":    snap.Tenant,
+		"workspace": snap.Workspace,
+		"channel":   channel,
+		"sandbox":   sandbox,
+		"dryRun":    snap.IsDryRun,
+	}
 
 	irisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, sandbox), snap.Workspace)
 
 	switch channel {
 	case "iris_closed":
+		diag["irisCaseId"] = snap.IRISCaseID
 		if snap.IRISCaseID == "" {
 			skipReason = "IRIS Case ID kosong"
 		} else {
@@ -367,6 +460,7 @@ func (o *Orchestrator) executeChannel(
 			if strings.EqualFold(strings.TrimSpace(snap.Classification), "False Positive") {
 				statusID = 1
 			}
+			diag["statusId"] = statusID
 			if err := o.iris.CloseCase(irisCtx, snap.IRISCaseID, statusID); err != nil {
 				status, errMsg = "failed", err.Error()
 			} else {
@@ -385,6 +479,7 @@ func (o *Orchestrator) executeChannel(
 			skipReason = "PDF tidak diaktifkan pada mode ini"
 		} else {
 			pdfBytes, sim, err := o.ensurePDF(ctx, snap, sandbox, cachedPDF)
+			diag["pdfBytes"] = len(pdfBytes)
 			if err != nil {
 				status, errMsg = "failed", err.Error()
 			} else if sim {
@@ -402,11 +497,15 @@ func (o *Orchestrator) executeChannel(
 			skipReason = "Non-TP alert: email klien dilewati, notifikasi Telegram"
 		} else {
 			pdfBytes, _, pdfErr := o.ensurePDF(ctx, snap, sandbox, cachedPDF)
+			diag["pdfBytes"] = len(pdfBytes)
 			if pdfErr != nil {
 				status, errMsg = "failed", "gagal render lampiran PDF: "+pdfErr.Error()
 			} else {
 				smtpCfg := o.loadSMTPConfig(ctx, snap.Workspace)
 				recipients, _, _ := o.resolveTenantEmailsWithProfile(ctx, snap.Workspace, snap.Tenant, snap.IRISCaseID, sandbox, wsp, smtpCfg)
+				diag["recipients"] = recipients
+				diag["recipientCount"] = len(recipients)
+				diag["smtpHost"] = smtpCfg.Host
 				tpl := o.loadPromptContent(ctx, "email_html")
 				host, dateRange := ExtractHeaderMetaFromMarkdown(snap.ReportMarkdown)
 				sec1 := ExtractExecutiveSummary(snap.ReportMarkdown)
@@ -452,6 +551,9 @@ func (o *Orchestrator) executeChannel(
 			if format == "" {
 				format = "gdoc"
 			}
+			diag["folderId"] = folderID
+			diag["format"] = format
+			diag["fileName"] = docTitle
 			var token string
 			if !sandbox && o.oauth != nil {
 				var tokErr error
@@ -471,6 +573,7 @@ func (o *Orchestrator) executeChannel(
 						err = fmt.Errorf("gagal render PDF laporan untuk Drive: %w", pdfErr)
 					} else {
 						fileName := ensureFilenameExt(docTitle, ".pdf")
+						diag["fileName"] = fileName
 						_, webURL, sim, err = o.drive.UpsertBinaryFile(ctx, token, folderID, fileName, "application/pdf", pdfBytes, sandbox || pdfSim)
 					}
 				case "docx":
@@ -479,10 +582,12 @@ func (o *Orchestrator) executeChannel(
 						err = fmt.Errorf("gagal render DOCX laporan untuk Drive: %w", docxErr)
 					} else {
 						fileName := ensureFilenameExt(docTitle, ".docx")
+						diag["fileName"] = fileName
 						_, webURL, sim, err = o.drive.UpsertBinaryFile(ctx, token, folderID, fileName, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docxBytes, sandbox)
 					}
 				case "markdown", "md":
 					fileName := ensureFilenameExt(docTitle, ".md")
+					diag["fileName"] = fileName
 					_, webURL, sim, err = o.drive.UpsertBinaryFile(ctx, token, folderID, fileName, "text/markdown; charset=utf-8", []byte(snap.ReportMarkdown), sandbox)
 				default:
 					htmlDoc := BuildACADReportBundle(snap.ReportMarkdown, snap.Workspace, "", docTitle).GDocHTML
@@ -505,6 +610,8 @@ func (o *Orchestrator) executeChannel(
 			tm := findTenantMeta(wsp.Tenants, snap.Tenant)
 			folderID := ExtractGoogleID(nonEmptyDelivery(tm.RawFolderID, wsp.Drive.DefaultRawFolderID))
 			fileName := ensureFilenameExt(renderDriveFilename(wsp.Drive.RawFileNameTemplate, "{{ticket_number}}_raw.json", snap), ".json")
+			diag["folderId"] = folderID
+			diag["fileName"] = fileName
 			var token string
 			if !sandbox && o.oauth != nil {
 				var tokErr error
@@ -530,6 +637,15 @@ func (o *Orchestrator) executeChannel(
 		if !isASOC || !repeatFlag(snap.RepeatOptions, "appendSheet", wsp.DeliveryDefaults["appendSheet"]) {
 			skipReason = "Append Google Sheets MTTD dilewati oleh konfigurasi workspace"
 		} else {
+			sid := ExtractGoogleID(wsp.Sheet.SpreadsheetID)
+			sname := strings.TrimSpace(wsp.Sheet.SheetName)
+			sortIdx := ResolveSortColumnIndex(wsp.Sheet, wsp.Sheet.Columns)
+			sortOrd := nonEmptyDelivery(wsp.Sheet.SortOrder, "ASCENDING")
+			diag["spreadsheetId"] = sid
+			diag["sheetName"] = sname
+			diag["sortColIdx"] = sortIdx
+			diag["sortOrder"] = sortOrd
+
 			var token string
 			if !sandbox && o.oauth != nil {
 				var tokErr error
@@ -550,15 +666,29 @@ func (o *Orchestrator) executeChannel(
 				}
 				mttdRow := buildMTTDRowFromSnapshot(snap, time.Now())
 				row := FormatDynamicSheetRow(mttdRow, wsp.Sheet.Columns)
-				sortIdx := ResolveSortColumnIndex(wsp.Sheet, wsp.Sheet.Columns)
-				sortOrd := nonEmptyDelivery(wsp.Sheet.SortOrder, "ASCENDING")
-				sRef, sim, err := o.sheets.AppendRowWithOptions(ctx, token, wsp.Sheet.SpreadsheetID, wsp.Sheet.SheetName, row, sortIdx, sortOrd, sandbox)
+				diag["columnsCount"] = len(row)
+				diag["rowValues"] = row
+				detail, err := o.sheets.AppendRowWithDetails(ctx, token, wsp.Sheet.SpreadsheetID, wsp.Sheet.SheetName, row, sortIdx, sortOrd, sandbox)
+				diag["targetRange"] = detail.TargetRange
+				diag["updatedRange"] = detail.UpdatedRange
+				diag["updatedRows"] = detail.UpdatedRows
+				diag["updatedCells"] = detail.UpdatedCells
+				diag["sortApplied"] = detail.SortApplied
+				if detail.SortSheetID != 0 {
+					diag["sortSheetId"] = detail.SortSheetID
+				}
+				if detail.SortError != "" {
+					diag["sortError"] = detail.SortError
+				}
 				if err != nil {
 					status, errMsg = "failed", err.Error()
-				} else if sim {
-					status, ref = "sandbox_simulated", sRef
+				} else if detail.Simulated {
+					status, ref = "sandbox_simulated", detail.ExternalRef
 				} else {
-					status, ref = "sent", sRef
+					status, ref = "sent", detail.ExternalRef
+					if detail.UpdatedRows == 0 && detail.UpdatedRange == "" {
+						diag["warning"] = "Google Sheets API mengembalikan 0 updatedRows"
+					}
 				}
 			}
 		}
@@ -572,6 +702,8 @@ func (o *Orchestrator) executeChannel(
 			allOK, failed, succeeded := SummarizeDeliveryOutcome(states)
 			botTok, chatID := o.loadTelegramConfig(ctx)
 			msg, isFailure := o.composeTelegramMessageForStates(ctx, snap, failed, succeeded, "")
+			diag["chatId"] = chatID
+			diag["isFailureNotice"] = isFailure
 			tRef, sim, err := o.telegram.SendMessage(ctx, botTok, chatID, msg, sandbox)
 			if err != nil {
 				status, errMsg = "failed", err.Error()
@@ -601,8 +733,45 @@ func (o *Orchestrator) executeChannel(
 	}
 
 	durMS := time.Since(start).Milliseconds()
+	diag["status"] = status
+	diag["durationMs"] = durMS
+	if ref != "" {
+		diag["externalRef"] = ref
+	}
+	if errMsg != "" {
+		diag["cause"] = errMsg
+	}
+
+	if o.console != nil {
+		lvl := "info"
+		summaryMsg := fmt.Sprintf("Delivery %s selesai (%s) untuk %s", channel, status, snap.ID)
+		if status == "failed" {
+			lvl = "error"
+			summaryMsg = fmt.Sprintf("Delivery %s gagal untuk %s: %s", channel, snap.ID, errMsg)
+		} else if status == "sandbox_simulated" || diag["sortError"] != nil || diag["warning"] != nil {
+			lvl = "warn"
+			if status == "sandbox_simulated" {
+				summaryMsg = fmt.Sprintf("Delivery %s dijalankan dalam mode Sandbox/Dry-Run untuk %s", channel, snap.ID)
+			} else if se, ok := diag["sortError"].(string); ok && se != "" {
+				summaryMsg = fmt.Sprintf("Delivery %s tertulis (%v), tetapi sort gagal: %s", channel, diag["updatedRange"], se)
+			}
+		} else if ur, ok := diag["updatedRange"].(string); ok && ur != "" {
+			summaryMsg = fmt.Sprintf("Delivery %s tertulis ke %s (%v baris) untuk %s", channel, ur, diag["updatedRows"], snap.ID)
+		}
+		o.console.Log(lvl, "delivery", summaryMsg, diag)
+	}
+
+	stepOutput := ref
+	if diagJSON, mErr := json.MarshalIndent(diag, "", "  "); mErr == nil {
+		if stepOutput != "" {
+			stepOutput = stepOutput + "\n\n" + string(diagJSON)
+		} else {
+			stepOutput = string(diagJSON)
+		}
+	}
+
 	o.persistChannelState(ctx, snap.ID, channel, status, idem, ref, errMsg)
-	o.recordDeliveryStep(ctx, snap.ID, channel, status, durMS, ref, errMsg)
+	o.recordDeliveryStep(ctx, snap.ID, channel, status, durMS, stepOutput, errMsg)
 	if o.sseHub != nil {
 		o.sseHub.Publish("delivery.updated", map[string]any{
 			"runId":   snap.ID,
@@ -642,6 +811,17 @@ func (o *Orchestrator) saveChannelSkip(ctx context.Context, snap runSnapshot, ch
 	idem := IdempotencyKey(snap.ID, channel, snap.IRISCaseID)
 	o.persistChannelState(ctx, snap.ID, channel, "skipped", idem, reason, "")
 	o.recordDeliveryStep(ctx, snap.ID, channel, "skipped", 0, reason, "")
+	if o.console != nil {
+		o.console.Log("warn", "delivery", fmt.Sprintf("Delivery channel %s dilewati (%s)", channel, reason), map[string]any{
+			"runId":     snap.ID,
+			"ticket":    snap.TicketNumber,
+			"tenant":    snap.Tenant,
+			"workspace": snap.Workspace,
+			"channel":   channel,
+			"status":    "skipped",
+			"reason":    reason,
+		})
+	}
 	return ChannelResult{
 		Channel:        channel,
 		Status:         "skipped",
@@ -671,10 +851,15 @@ func (o *Orchestrator) recordDeliveryStep(ctx context.Context, runID, channel, s
 	if o == nil || o.pool == nil {
 		return
 	}
+	stepKey := "delivery_" + channel
 	_, _ = o.pool.Exec(ctx, `
 		INSERT INTO pipeline_step_logs (run_id, step_key, attempt, status, duration_ms, raw_output, error_message)
-		VALUES ($1, $2, 1, $3, $4, NULLIF($5,''), NULLIF($6,''))`,
-		runID, "delivery_"+channel, status, durMS, crypto.RedactString(outRef), crypto.RedactString(errMsg),
+		VALUES (
+			$1, $2,
+			COALESCE((SELECT MAX(attempt) FROM pipeline_step_logs WHERE run_id = $1 AND step_key = $2), 0) + 1,
+			$3, $4, NULLIF($5,''), NULLIF($6,'')
+		)`,
+		runID, stepKey, status, durMS, crypto.RedactString(outRef), crypto.RedactString(errMsg),
 	)
 }
 

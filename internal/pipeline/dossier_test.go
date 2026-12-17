@@ -391,16 +391,16 @@ func TestSSHEphemeralClientPortDoesNotPolluteDstPort(t *testing.T) {
 	origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
 
 	chrono := BuildChronologyRows(ctx, batch)
-	if !strings.Contains(chrono, "| 159.65.125.39:34064 | 172.31.133.108:22 (sshd) |") {
-		t.Fatalf("expected source IP:port and clean target 172.31.133.108:22 (sshd) in chronology, got:\n%s", chrono)
+	if !strings.Contains(chrono, "| 159.65.125.39:34064 | 172.31.133.108 (sshd) |") || strings.Contains(chrono, ":22") {
+		t.Fatalf("expected source IP:port and clean target 172.31.133.108 (sshd) without :22 in chronology, got:\n%s", chrono)
 	}
 	detail := BuildDetailAlertRows(ctx, batch, origin)
-	if !strings.Contains(detail, "| Layanan Target | sshd (TCP Port 22) |") || !strings.Contains(detail, "| Port Sumber | 34064 |") {
-		t.Fatalf("expected clean Layanan Target sshd (TCP Port 22) and Port Sumber 34064 in detail, got:\n%s", detail)
+	if !strings.Contains(detail, "| Layanan Target | sshd (OpenSSH Daemon) |") || !strings.Contains(detail, "| Port Sumber | 34064 |") || strings.Contains(detail, "Port 22") {
+		t.Fatalf("expected clean Layanan Target sshd (OpenSSH Daemon) without Port 22 and Port Sumber 34064 in detail, got:\n%s", detail)
 	}
 	ioa := BuildIOARows(ctx, batch, "True Positive")
-	if !strings.Contains(ioa, "| Layanan Target | TCP 22 (OpenSSH Daemon / sshd) |") || !strings.Contains(ioa, "| Port Sumber | TCP 34064 |") {
-		t.Fatalf("expected clean Layanan Target TCP 22 and Port Sumber TCP 34064 in IoA, got:\n%s", ioa)
+	if !strings.Contains(ioa, "| Layanan Target | OpenSSH Daemon (sshd) |") || !strings.Contains(ioa, "| Port Sumber | TCP 34064 |") || strings.Contains(ioa, "TCP 22") {
+		t.Fatalf("expected clean Layanan Target OpenSSH Daemon (sshd) without TCP 22 and Port Sumber TCP 34064 in IoA, got:\n%s", ioa)
 	}
 }
 
@@ -457,7 +457,7 @@ func TestSSHMultiAlertRecordsSourcePortsPAMAndDisconnectedInvalidUser(t *testing
 
 	detail := BuildDetailAlertRows(ctx, batch, origin)
 	for _, want := range []string{
-		"| Layanan Target | sshd (TCP Port 22) |",
+		"| Layanan Target | sshd (OpenSSH Daemon) |",
 		"| Port Sumber | 44200, 59372, 51682 |",
 		"| Event Autentikasi SSH |",
 		"Failed Password (2x)",
@@ -469,23 +469,29 @@ func TestSSHMultiAlertRecordsSourcePortsPAMAndDisconnectedInvalidUser(t *testing
 			t.Fatalf("expected %q in Detail Alert rows, got:\n%s", want, detail)
 		}
 	}
+	if strings.Contains(detail, "Port 22") {
+		t.Fatalf("did not expect fabricated Port 22 in Detail Alert rows, got:\n%s", detail)
+	}
 
 	chrono := BuildChronologyRows(ctx, batch)
 	for _, want := range []string{
-		"| 220.80.103.232:44200 | 10.10.10.50:22 (sshd) | Failed Password |",
-		"| 220.80.103.232 | 10.10.10.50:22 (sshd) | PAM Auth Failure |",
-		"| 162.215.223.91:59372 | 10.10.10.50:22 (sshd) | Failed Password |",
-		"| 162.215.223.91 | 10.10.10.50:22 (sshd) | PAM Auth Failure |",
-		"| 41.222.233.249:51682 | 10.10.10.50:22 (sshd) | Invalid User |",
+		"| 220.80.103.232:44200 | 10.10.10.50 (sshd) | Failed Password |",
+		"| 220.80.103.232 | 10.10.10.50 (sshd) | PAM Auth Failure |",
+		"| 162.215.223.91:59372 | 10.10.10.50 (sshd) | Failed Password |",
+		"| 162.215.223.91 | 10.10.10.50 (sshd) | PAM Auth Failure |",
+		"| 41.222.233.249:51682 | 10.10.10.50 (sshd) | Invalid User |",
 	} {
 		if !strings.Contains(chrono, want) {
 			t.Fatalf("expected %q in Chronology rows, got:\n%s", want, chrono)
 		}
 	}
+	if strings.Contains(chrono, ":22") {
+		t.Fatalf("did not expect fabricated :22 in Chronology rows, got:\n%s", chrono)
+	}
 
 	ioa := BuildIOARows(ctx, batch, "True Positive")
 	for _, want := range []string{
-		"| Layanan Target | TCP 22 (OpenSSH Daemon / sshd) |",
+		"| Layanan Target | OpenSSH Daemon (sshd) |",
 		"| Port Sumber | TCP 44200, 59372, 51682 |",
 		"| Akun Target / Pola SSH | `root, ubuntu` |",
 		"Failed Password (2x)",
@@ -495,5 +501,8 @@ func TestSSHMultiAlertRecordsSourcePortsPAMAndDisconnectedInvalidUser(t *testing
 		if !strings.Contains(ioa, want) {
 			t.Fatalf("expected %q in IoA rows, got:\n%s", want, ioa)
 		}
+	}
+	if strings.Contains(ioa, "TCP 22") {
+		t.Fatalf("did not expect fabricated TCP 22 in IoA rows, got:\n%s", ioa)
 	}
 }

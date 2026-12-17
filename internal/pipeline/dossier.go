@@ -663,8 +663,13 @@ func BuildCompactEvidenceDossier(
 	}
 	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
 	if ctx.IsSSHBruteForce {
+		sshDstPorts := formatPortList(batch.DstPorts, 15, "")
+		sshService := "sshd (OpenSSH Daemon)"
+		if sshDstPorts != "" {
+			sshService = "sshd (TCP Port " + sshDstPorts + ")"
+		}
 		sshAuth := map[string]any{
-			"service":         "sshd (TCP Port " + formatPortList(batch.DstPorts, 15, "22") + ")",
+			"service":         sshService,
 			"total_events":    batch.EffectiveTotalEvents(),
 			"attempted_users": sliceCap(batch.SrcUsers, 20),
 			"dst_ports":       batch.DstPorts,
@@ -1282,16 +1287,26 @@ func BuildModuleHintWithOrigin(ctx CaseContext, batch BatchParseResult, origin S
 		if users == "" {
 			users = "invalid user"
 		}
+		sshDstPorts := formatPortList(batch.DstPorts, 0, "")
+		sshTargetDesc := "sshd (OpenSSH Daemon; port tujuan tidak tercatat pada log)"
+		if sshDstPorts != "" {
+			sshTargetDesc = "sshd (TCP Port " + sshDstPorts + ")"
+		}
 		sshExtra := ""
 		if len(batch.SrcPorts) > 0 {
-			sshExtra += fmt.Sprintf("\n- Port sumber (ephemeral) klien yang tercatat: %s (JANGAN disamakan dengan Port Tujuan layanan sshd TCP %s).",
-				formatPortList(batch.SrcPorts, 20, ""), formatPortList(batch.DstPorts, 0, "22"))
+			if sshDstPorts != "" {
+				sshExtra += fmt.Sprintf("\n- Port sumber (ephemeral) klien yang tercatat: %s (JANGAN disamakan dengan Port Tujuan layanan sshd TCP %s).",
+					formatPortList(batch.SrcPorts, 20, ""), sshDstPorts)
+			} else {
+				sshExtra += fmt.Sprintf("\n- Port sumber (ephemeral) klien yang tercatat: %s (ini adalah port sumber klien, BUKAN port tujuan server; jangan mengarang port tujuan seperti Port 22 jika tidak tercatat di log).",
+					formatPortList(batch.SrcPorts, 20, ""))
+			}
 		}
 		if len(ctx.AuthEventCounts) > 0 {
 			sshExtra += fmt.Sprintf("\n- Rincian event autentikasi yang terdeteksi: %s.", formatAuthEventCounts(ctx.AuthEventCounts))
 		}
-		parts = append(parts, fmt.Sprintf("CATATAN MODUL SSH (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE SSH pada layanan daemon sshd (TCP Port %s).\n- DILARANG KERAS menyebut endpoint web, URL/URI \"/\", HTTP method (GET/POST), kode status HTTP (200/400/404), User-Agent, atau WAF.\n- Fokus analisis pada: akun SSH yang dicoba (%s), Fail2ban/firewall perimeter, PasswordAuthentication no, PermitRootLogin no, serta audit /var/log/auth.log.%s",
-			formatPortList(batch.DstPorts, 0, "22"), users, sshExtra))
+		parts = append(parts, fmt.Sprintf("CATATAN MODUL SSH (WAJIB DIPATUHI):\n- Insiden ini adalah aktivitas AUTENTIKASI / BRUTE-FORCE SSH pada layanan daemon %s.\n- DILARANG KERAS menyebut endpoint web, URL/URI \"/\", HTTP method (GET/POST), kode status HTTP (200/400/404), User-Agent, atau WAF.\n- Fokus analisis pada: akun SSH yang dicoba (%s), Fail2ban/firewall perimeter, PasswordAuthentication no, PermitRootLogin no, serta audit /var/log/auth.log.%s",
+			sshTargetDesc, users, sshExtra))
 	case ctx.IsServiceBruteForce:
 		users := strings.Join(sliceCap(batch.SrcUsers, 10), ", ")
 		if users == "" {
@@ -1436,7 +1451,12 @@ func BuildDetailAlertRows(ctx CaseContext, batch BatchParseResult, origin Source
 	bfProf := DetectBruteForceServiceProfile(batch.Alerts, batch.Primary)
 	if ctx.IsSSHBruteForce {
 		endpointLabel = "Layanan Target"
-		endpointVal = "sshd (TCP Port " + formatPortList(batch.DstPorts, 0, "22") + ")"
+		sshDstPorts := formatPortList(batch.DstPorts, 0, "")
+		if sshDstPorts != "" {
+			endpointVal = "sshd (TCP Port " + sshDstPorts + ")"
+		} else {
+			endpointVal = "sshd (OpenSSH Daemon)"
+		}
 		gatewayLabel = "Event Autentikasi SSH"
 		var sshParts []string
 		if len(ctx.AuthEventCounts) > 0 {
@@ -1651,7 +1671,11 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 	if len(batch.Alerts) == 0 {
 		targetDisp := nonEmptyStr(fallbackIP, "N/A")
 		if ctx.IsSSHBruteForce {
-			targetDisp = nonEmptyStr(fallbackIP, "Target") + ":22 (sshd)"
+			if p := formatPortList(batch.DstPorts, 0, ""); p != "" {
+				targetDisp = nonEmptyStr(fallbackIP, "Target") + ":" + p + " (sshd)"
+			} else {
+				targetDisp = nonEmptyStr(fallbackIP, "Target") + " (sshd)"
+			}
 			return fmt.Sprintf("| %s | Sumber tidak tersedia | %s | SSH Auth Failure | Terdeteksi percobaan autentikasi SSH (sshd) berdasarkan bukti pada alert. |", NowWIBFormatted(), escapeTableCellMD(targetDisp))
 		}
 		if ctx.AlertCategory == "cve" {
@@ -1721,8 +1745,12 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		}
 		tgtDisplay := tgtIP
 		if isSSHAlert {
-			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, "22"))
-			tgtDisplay = fmt.Sprintf("%s:%s (sshd)", tgtIP, p)
+			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, ""))
+			if p != "" {
+				tgtDisplay = fmt.Sprintf("%s:%s (sshd)", tgtIP, p)
+			} else {
+				tgtDisplay = fmt.Sprintf("%s (sshd)", tgtIP)
+			}
 		} else if isServiceAuthAlert {
 			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, alertSvcProf.DefaultPort))
 			if p != "" {
@@ -2086,7 +2114,7 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 	}
 
 	if ctx.IsSSHBruteForce {
-		ports := formatPortList(batch.DstPorts, 0, "22")
+		ports := formatPortList(batch.DstPorts, 0, "")
 		users := noIndicatorText
 		userNote := "N/A"
 		if len(batch.SrcUsers) > 0 {
@@ -2103,8 +2131,12 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		if len(batch.Payloads) > 0 {
 			sshPayloadNote = "Pola/muatan percobaan autentikasi atau eksploitasi SSH yang tercatat pada log"
 		}
+		targetCell := "OpenSSH Daemon (sshd)"
+		if ports != "" {
+			targetCell = fmt.Sprintf("TCP %s (OpenSSH Daemon / sshd)", escapeTableCellMD(ports))
+		}
 		ioaRows := []string{
-			fmt.Sprintf("| Layanan Target | TCP %s (OpenSSH Daemon / sshd) | Layanan autentikasi remote SSH yang menjadi target percobaan akses |", escapeTableCellMD(ports)),
+			fmt.Sprintf("| Layanan Target | %s | Layanan autentikasi remote SSH yang menjadi target percobaan akses |", targetCell),
 		}
 		if len(batch.SrcPorts) > 0 {
 			ioaRows = append(ioaRows, fmt.Sprintf("| Port Sumber | TCP %s | Port sumber (ephemeral) klien/pengirim yang tercatat pada log koneksi SSH |", escapeTableCellMD(formatPortList(batch.SrcPorts, 0, ""))))

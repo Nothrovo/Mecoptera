@@ -86,7 +86,7 @@ func main() {
 	authStore := auth.NewStore(pool, cfg.SessionTTLHours)
 	auditRec := audit.NewRecorder(pool)
 	sseHub := sse.NewHub()
-	consoleRing := console.NewRingBuffer(500, sseHub)
+	consoleRing := console.NewRingBuffer(100, sseHub)
 	secretStore := secrets.NewStore(pool, cipher)
 	studioSvc := studio.NewService(pool)
 	runtimeState := config.NewRuntimeState(cfg.SandboxMode)

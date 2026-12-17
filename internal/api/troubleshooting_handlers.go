@@ -148,6 +148,7 @@ func handleRunRetryStep(deps Dependencies) http.HandlerFunc {
 		runID := chi.URLParam(r, "id")
 		var body struct {
 			StepKey              string                             `json:"stepKey"`
+			Force                bool                               `json:"force"`
 			ResumeQueue          *bool                              `json:"resumeQueue"`
 			RestartFromBeginning bool                               `json:"restartFromBeginning"`
 			OverrideRawAlert     string                             `json:"overrideRawAlert"`
@@ -165,7 +166,7 @@ func handleRunRetryStep(deps Dependencies) http.HandlerFunc {
 		}
 		if strings.HasPrefix(body.StepKey, "delivery_") && deps.Delivery != nil {
 			channel := strings.TrimPrefix(body.StepKey, "delivery_")
-			res, err := deps.Delivery.RetryChannel(r.Context(), runID, channel)
+			res, err := deps.Delivery.RetryChannelWithOptions(r.Context(), runID, channel, body.Force)
 			if err != nil {
 				if errors.Is(err, delivery.ErrAlreadySent) {
 					writeError(w, &auth.APIError{Status: http.StatusConflict, Message: err.Error()})

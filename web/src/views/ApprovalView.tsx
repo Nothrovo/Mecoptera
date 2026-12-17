@@ -365,19 +365,13 @@ export function ApprovalView({
   }, [detail?.id]);
 
   useEffect(() => {
-    if (!enlarged && !revPanelOpen) return;
+    if (!enlarged) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (revPanelOpen) {
-          setRevPanelOpen(false);
-        } else {
-          setEnlarged(false);
-        }
-      }
+      if (e.key === 'Escape') setEnlarged(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [enlarged, revPanelOpen]);
+  }, [enlarged]);
 
   const inlineMut = useMutation({
     mutationFn: () =>
@@ -470,10 +464,19 @@ export function ApprovalView({
   });
 
   const retryChMut = useMutation({
-    mutationFn: ({ runId, channel }: { runId: string; channel: string }) => retryDeliveryChannel(runId, channel),
-    onSuccess: () => {
+    mutationFn: ({ runId, channel, force = false }: { runId: string; channel: string; force?: boolean }) =>
+      retryDeliveryChannel(runId, channel, force),
+    onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['approvals', 'detail', activeId] });
-      onToast('success', 'Channel delivery berhasil dijalankan ulang');
+      void qc.invalidateQueries({ queryKey: ['run-detail'] });
+      const ch = res?.channel;
+      if (ch?.status === 'failed') {
+        onToast('error', `Retry ${ch.channel} gagal: ${ch.error || 'lihat Konsol Live SSE'}`);
+      } else if (ch?.status === 'skipped') {
+        onToast('info', `Channel ${ch.channel} dilewati: ${ch.externalRef || 'konfigurasi nonaktif'}`);
+      } else {
+        onToast('success', `Channel ${ch?.channel || 'delivery'} berhasil (${ch?.status || 'ok'})`);
+      }
     },
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Retry channel gagal'),
   });
@@ -981,9 +984,6 @@ export function ApprovalView({
           const pct = activeProg ? Math.max(0, Math.min(100, Math.round(activeProg.percent))) : 0;
           if (!isActionable && !activeProg) return null;
 
-          const vramSet = new Set(gpuModelsQ.data?.loadedVram ?? []);
-          const discoveredModels = gpuModelsQ.data?.models ?? [];
-
           return (
             <div className="p-4 border-t border-[var(--line)] bg-[var(--surface-2)] space-y-2.5 shrink-0">
               {isExpiredStatus && (
@@ -992,162 +992,13 @@ export function ApprovalView({
                 </div>
               )}
               {isActionable && (
-                <>
-                  <input
-                    type="text"
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                    placeholder="Catatan penolakan atau instruksi untuk Revisi AI..."
-                    className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs"
-                  />
-                  {revPanelOpen && (
-                    <div className="rounded-lg border border-[var(--amber-line)] bg-[var(--surface)] p-3 space-y-2.5 shadow-sm">
-                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--line)]">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text)]">
-                          <Sparkles className="w-3.5 h-3.5 text-[var(--amber)]" />
-                          <span>Konfigurasi Revisi AI</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setRevPanelOpen(false)}
-                          aria-label="Tutup pengaturan Revisi AI"
-                          className="p-1 rounded-md border border-[var(--line)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label
-                            htmlFor="rev-gpu-select"
-                            className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)] mb-1"
-                          >
-                            GPU Revisi AI
-                          </label>
-                          <select
-                            id="rev-gpu-select"
-                            value={effectiveRevGpu}
-                            disabled={decideMut.isPending}
-                            onChange={(e) => {
-                              setRevGpuId(e.target.value);
-                              setRevModel('');
-                            }}
-                            className="w-full h-8 px-2.5 rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-                          >
-                            {(gpusQ.data?.items ?? []).length === 0 ? (
-                              <option value={effectiveRevGpu || 'a30'}>{effectiveRevGpu ? effectiveRevGpu.toUpperCase() : 'GPU A30'}</option>
-                            ) : (
-                              (gpusQ.data?.items ?? []).map((g) => (
-                                <option key={g.id} value={g.id}>
-                                  {g.name} ({g.id.toUpperCase()})
-                                </option>
-                              ))
-                            )}
-                          </select>
-                        </div>
-                        <div>
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <label
-                              htmlFor="rev-model-select"
-                              className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]"
-                            >
-                              Model AI Revisi
-                            </label>
-                            {gpuModelsQ.isFetching ? (
-                              <span className="text-[10px] font-mono-tabular text-[var(--muted)]">memuat...</span>
-                            ) : gpuModelsQ.data && !gpuModelsQ.data.reachable ? (
-                              <span className="text-[10px] font-mono-tabular text-[var(--rose)]">GPU offline</span>
-                            ) : null}
-                          </div>
-                          <select
-                            id="rev-model-select"
-                            value={revModel}
-                            disabled={decideMut.isPending}
-                            onChange={(e) => setRevModel(e.target.value)}
-                            className="w-full h-8 px-2.5 rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-                          >
-                            <option value="">Otomatis ({defaultRevModelLabel})</option>
-                            {discoveredModels.map((m) => (
-                              <option key={m} value={m}>
-                                {vramSet.has(m) ? `⚡ ${m} (VRAM)` : m}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-[var(--line)]">
-                        <span className="font-semibold text-[var(--text-2)]">
-                          Target Seksi Revisi AI{' '}
-                          <span className="font-normal text-[var(--muted)]">
-                            ({revisionSections.length > 0 ? `${revisionSections.length} dipilih — seksi lain tidak diubah` : 'wajib pilih minimal 1 seksi'})
-                          </span>
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setRevisionSections([...NARRATIVE_SECTION_IDS])}
-                            className="text-[var(--blue)] hover:underline font-medium"
-                          >
-                            Pilih Narasi (1, 5–8)
-                          </button>
-                          {revisionSections.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setRevisionSections([])}
-                              className="text-[var(--muted)] hover:text-[var(--text)]"
-                            >
-                              Kosongkan
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {REVISION_SECTIONS.map((sec) => {
-                          const checked = revisionSections.includes(sec.id);
-                          return (
-                            <button
-                              key={sec.id}
-                              type="button"
-                              aria-pressed={checked}
-                              disabled={decideMut.isPending}
-                              onClick={() => toggleRevisionSection(sec.id)}
-                              className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-                                checked
-                                  ? 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] font-semibold'
-                                  : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
-                              }`}
-                            >
-                              {checked ? '✓ ' : ''}
-                              {sec.shortLabel}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="pt-2 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-[var(--muted)]">
-                          {!reason.trim() || revisionSections.length === 0
-                            ? 'Isi instruksi pada kolom catatan di atas dan pilih minimal 1 seksi.'
-                            : `Siap merevisi ${revisionSections.length} seksi menggunakan ${revModel || defaultRevModelLabel}.`}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={decideMut.isPending || revisionSections.length === 0 || !reason.trim()}
-                          onClick={() => decideMut.mutate({ decision: 'revise', reviseWithAi: true, sections: revisionSections })}
-                          className="h-8 inline-flex items-center gap-1.5 px-3 rounded-md bg-[var(--amber)] text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          {decideMut.isPending && decideMut.variables?.reviseWithAi
-                            ? `Merevisi (${pct}%)...`
-                            : revisionSections.length > 0
-                              ? `Jalankan Revisi AI (${revisionSections.length} seksi)`
-                              : 'Jalankan Revisi AI'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </>
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Catatan penolakan atau ringkasan alasan (opsional saat menyetujui)..."
+                  className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs"
+                />
               )}
 
               {activeProg && (
@@ -1200,12 +1051,9 @@ export function ApprovalView({
                   <button
                     type="button"
                     disabled={decideMut.isPending}
-                    aria-expanded={revPanelOpen}
-                    title={revPanelOpen ? 'Tutup konfigurasi Revisi AI' : 'Buka opsi GPU, Model & Target Seksi Revisi AI'}
-                    onClick={() => setRevPanelOpen((v) => !v)}
-                    className={`h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-xs font-semibold transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
-                      revPanelOpen ? 'ring-1 ring-[var(--amber-line)]' : ''
-                    }`}
+                    title="Buka pop-up Revisi Laporan dengan AI"
+                    onClick={() => setRevPanelOpen(true)}
+                    className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90 text-xs font-semibold transition-all disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     {decideMut.isPending && decideMut.variables?.reviseWithAi
@@ -1213,7 +1061,6 @@ export function ApprovalView({
                       : revisionSections.length > 0
                         ? `Revisi AI (${revisionSections.length} seksi)`
                         : 'Revisi AI'}
-                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${revPanelOpen ? 'rotate-180' : ''}`} />
                   </button>
                   <button
                     type="button"
@@ -1248,15 +1095,24 @@ export function ApprovalView({
                       {ch.lastError || ch.externalRef || ch.idempotencyKey}
                     </div>
                   </div>
-                  {ch.status === 'failed' && detail.jobId && (
+                  {detail.jobId && (
                     <button
                       type="button"
                       disabled={retryChMut.isPending}
-                      onClick={() => retryChMut.mutate({ runId: detail.jobId!, channel: ch.channel })}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold shrink-0"
+                      onClick={() => retryChMut.mutate({ runId: detail.jobId!, channel: ch.channel, force: true })}
+                      title={
+                        ch.status === 'sent' && ch.channel === 'email_smtp'
+                          ? 'Kirim ulang paksa email SMTP (bypass proteksi anti-double-send)'
+                          : 'Jalankan ulang channel delivery ini'
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold shrink-0 disabled:opacity-50 ${
+                        ch.status === 'failed'
+                          ? 'bg-[var(--primary-bg)] text-[var(--primary-ink)]'
+                          : 'border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]'
+                      }`}
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      Retry
+                      <RefreshCw className={`w-3 h-3 ${retryChMut.isPending ? 'animate-spin' : ''}`} />
+                      {ch.status === 'failed' || ch.status === 'pending' ? 'Retry' : 'Ulangi'}
                     </button>
                   )}
                 </div>
@@ -1801,6 +1657,243 @@ export function ApprovalView({
           </button>
         </div>
       </NativeDialog>
+
+      {/* AI Revision Pop-up Modal */}
+      {(() => {
+        const revBusy = decideMut.isPending && Boolean(decideMut.variables?.reviseWithAi);
+        const modalProg =
+          revProgress && detail && revProgress.approvalId === detail.id
+            ? revProgress
+            : detail?.status === 'revising'
+              ? {
+                  approvalId: detail.id,
+                  percent: 15,
+                  stage: 'revising',
+                  message: 'Revisi AI sedang berjalan di server...',
+                  gpu: effectiveRevGpu || undefined,
+                  model: revModel || defaultRevModelLabel,
+                }
+              : null;
+        const modalPct = modalProg ? Math.max(0, Math.min(100, Math.round(modalProg.percent))) : 0;
+        const modalVramSet = new Set(gpuModelsQ.data?.loadedVram ?? []);
+        const modalModels = gpuModelsQ.data?.models ?? [];
+
+        return (
+          <NativeDialog
+            open={revPanelOpen && Boolean(detail)}
+            onClose={() => {
+              if (!revBusy) setRevPanelOpen(false);
+            }}
+            preventClose={revBusy}
+            closedBy={revBusy ? 'none' : 'any'}
+            panelClassName="w-full max-w-xl rounded-2xl border border-[var(--amber-line)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Sparkles className="w-5 h-5 text-[var(--amber)] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <h1 className="text-base font-bold text-[var(--amber)] font-display">Revisi Laporan dengan AI</h1>
+                  <p className="text-xs text-[var(--text-2)] mt-0.5 truncate">
+                    {detail ? `${detail.caseName} (IRIS ${formatIrisID(detail.irisCaseId)})` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={revBusy}
+                onClick={() => setRevPanelOpen(false)}
+                aria-label="Tutup dialog Revisi AI"
+                className="p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)] disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <div className="space-y-1.5">
+                <label htmlFor="rev-instruction-input" className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Instruksi Revisi AI
+                </label>
+                <textarea
+                  id="rev-instruction-input"
+                  rows={3}
+                  value={reason}
+                  disabled={revBusy}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Jelaskan perubahan yang diinginkan AI pada seksi terpilih..."
+                  className="w-full p-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)] resize-y"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="rev-gpu-select"
+                    className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)] mb-1"
+                  >
+                    GPU Revisi AI
+                  </label>
+                  <select
+                    id="rev-gpu-select"
+                    value={effectiveRevGpu}
+                    disabled={decideMut.isPending}
+                    onChange={(e) => {
+                      setRevGpuId(e.target.value);
+                      setRevModel('');
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+                  >
+                    {(gpusQ.data?.items ?? []).length === 0 ? (
+                      <option value={effectiveRevGpu || 'a30'}>{effectiveRevGpu ? effectiveRevGpu.toUpperCase() : 'GPU A30'}</option>
+                    ) : (
+                      (gpusQ.data?.items ?? []).map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name} ({g.id.toUpperCase()})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label
+                      htmlFor="rev-model-select"
+                      className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]"
+                    >
+                      Model AI Revisi
+                    </label>
+                    {gpuModelsQ.isFetching ? (
+                      <span className="text-[10px] font-mono-tabular text-[var(--muted)]">memuat...</span>
+                    ) : gpuModelsQ.data && !gpuModelsQ.data.reachable ? (
+                      <span className="text-[10px] font-mono-tabular text-[var(--rose)]">GPU offline</span>
+                    ) : null}
+                  </div>
+                  <select
+                    id="rev-model-select"
+                    value={revModel}
+                    disabled={decideMut.isPending}
+                    onChange={(e) => setRevModel(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+                  >
+                    <option value="">Otomatis ({defaultRevModelLabel})</option>
+                    {modalModels.map((m) => (
+                      <option key={m} value={m}>
+                        {modalVramSet.has(m) ? `⚡ ${m} (VRAM)` : m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-[var(--line)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[var(--text-2)]">
+                    Target Seksi Revisi AI{' '}
+                    <span className="font-normal text-[var(--muted)]">
+                      ({revisionSections.length > 0 ? `${revisionSections.length} dipilih — seksi lain tidak diubah` : 'wajib pilih minimal 1 seksi'})
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={revBusy}
+                      onClick={() => setRevisionSections([...NARRATIVE_SECTION_IDS])}
+                      className="text-[var(--blue)] hover:underline font-medium disabled:opacity-50"
+                    >
+                      Pilih Narasi (1, 5–8)
+                    </button>
+                    {revisionSections.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={revBusy}
+                        onClick={() => setRevisionSections([])}
+                        className="text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
+                      >
+                        Kosongkan
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {REVISION_SECTIONS.map((sec) => {
+                    const checked = revisionSections.includes(sec.id);
+                    return (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        aria-pressed={checked}
+                        disabled={decideMut.isPending}
+                        onClick={() => toggleRevisionSection(sec.id)}
+                        className={`px-2.5 py-1.5 rounded-md text-[11px] font-medium border transition-colors ${
+                          checked
+                            ? 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] font-semibold'
+                            : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
+                        }`}
+                      >
+                        {checked ? '✓ ' : ''}
+                        {sec.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {modalProg && (
+                <div className="rounded-lg border border-[var(--amber-line)] bg-[var(--surface-2)] px-3 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-[var(--amber)] animate-pulse shrink-0" />
+                      <span className="font-medium text-[var(--text)] truncate">{modalProg.message}</span>
+                    </div>
+                    <span className={`text-xs font-bold font-mono-tabular ${modalPct >= 100 ? 'text-[var(--green)]' : 'text-[var(--amber)]'}`}>
+                      {modalPct}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-[var(--surface)] overflow-hidden border border-[var(--line)]">
+                    <div
+                      style={{ width: `${modalPct}%` }}
+                      className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                        modalPct >= 100 ? 'bg-[var(--green)]' : 'bg-[var(--amber)]'
+                      }`}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[var(--line)] bg-[var(--surface-2)] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--muted)]">
+                {!reason.trim() || revisionSections.length === 0
+                  ? 'Isi instruksi dan pilih minimal 1 seksi.'
+                  : `Siap merevisi ${revisionSections.length} seksi (${revModel || defaultRevModelLabel}).`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={revBusy}
+                  onClick={() => setRevPanelOpen(false)}
+                  className="h-[36px] px-3.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={decideMut.isPending || revisionSections.length === 0 || !reason.trim()}
+                  onClick={() => decideMut.mutate({ decision: 'revise', reviseWithAi: true, sections: revisionSections })}
+                  className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--amber)] text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {revBusy
+                    ? `Merevisi (${modalPct}%)...`
+                    : revisionSections.length > 0
+                      ? `Jalankan Revisi AI (${revisionSections.length} seksi)`
+                      : 'Jalankan Revisi AI'}
+                </button>
+              </div>
+            </div>
+          </NativeDialog>
+        );
+      })()}
     </div>
   );
 }

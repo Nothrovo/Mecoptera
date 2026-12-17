@@ -125,6 +125,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Get("/api/runs/{id}/steps", handleRunSteps(deps))
 		pr.Post("/api/runs/{id}/retry-step", handleRunRetryStep(deps))
 		pr.Get("/api/runs/{id}/delivery", handleRunDeliveryList(deps))
+		pr.Post("/api/runs/{id}/delivery/retry-all", handleRunDeliveryRetryAll(deps))
 		pr.Post("/api/runs/{id}/delivery/{channel}/retry", handleRunDeliveryRetry(deps))
 
 		pr.Get("/api/approvals", handleApprovalsList(deps))

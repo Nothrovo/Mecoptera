@@ -759,3 +759,36 @@ func TestBuildACADReportBundleUsesFastPaginationCSS(t *testing.T) {
 		t.Fatalf("expected lightweight td code rule in IndexHTML acadCSS")
 	}
 }
+
+func TestSheetsAppendRowWithDetailsCapturesRangeAndSortError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, ":append"):
+			if !strings.Contains(r.URL.RawQuery, "insertDataOption=INSERT_ROWS") {
+				t.Errorf("expected insertDataOption=INSERT_ROWS in query %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetDiag1","updates":{"updatedRange":"Tracker!A42:D42","updatedRows":1,"updatedCells":4}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetDiag1":
+			// Missing "Tracker" tab -> triggers explicit sort diagnostic instead of sorting sheetId 0 silently
+			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":9,"title":"OtherTab"}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	sh := NewGoogleSheetsClient(srv.URL)
+	detail, err := sh.AppendRowWithDetails(context.Background(), "tok", "sheetDiag1", "Tracker", []string{"A", "B", "C", "D"}, 0, "ASCENDING", false)
+	if err != nil {
+		t.Fatalf("AppendRowWithDetails unexpected error: %v", err)
+	}
+	if detail.UpdatedRange != "Tracker!A42:D42" || detail.UpdatedRows != 1 || detail.UpdatedCells != 4 {
+		t.Fatalf("unexpected append diagnostics: %+v", detail)
+	}
+	if detail.SortApplied {
+		t.Fatalf("expected SortApplied=false when sheet tab not found, got %+v", detail)
+	}
+	if !strings.Contains(detail.SortError, "tidak ditemukan") {
+		t.Fatalf("expected helpful SortError when sheet tab missing, got %q", detail.SortError)
+	}
+}

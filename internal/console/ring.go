@@ -29,10 +29,10 @@ type RingBuffer struct {
 	sseHub  *sse.Hub
 }
 
-// NewRingBuffer constructs a RingBuffer with capacity maxEntries (default 500).
+// NewRingBuffer constructs a RingBuffer with capacity maxEntries (default 100).
 func NewRingBuffer(maxEntries int, sseHub *sse.Hub) *RingBuffer {
 	if maxEntries <= 0 {
-		maxEntries = 500
+		maxEntries = 100
 	}
 	return &RingBuffer{
 		cap:     maxEntries,
@@ -82,7 +82,7 @@ func (r *RingBuffer) Log(level, component, msg string, fields map[string]any) Lo
 // Recent returns entries newest-first, optionally filtered by level or component.
 func (r *RingBuffer) Recent(limit int, level, component string) []LogEntry {
 	if limit <= 0 || limit > r.cap {
-		limit = 200
+		limit = r.cap
 	}
 	lvl := strings.ToLower(strings.TrimSpace(level))
 	comp := strings.ToLower(strings.TrimSpace(component))

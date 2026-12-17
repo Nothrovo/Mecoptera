@@ -874,10 +874,22 @@ export const retryRunStep = (id: string, payload: string | RetryStepPayload = ''
 };
 export const getRunDelivery = (id: string) =>
   request<{ runId: string; items: DeliveryChannelState[] }>(`/api/runs/${id}/delivery`);
-export const retryDeliveryChannel = (runId: string, channel: string) =>
-  request<{ ok: boolean }>(`/api/runs/${runId}/delivery/${encodeURIComponent(channel)}/retry`, {
+export const retryDeliveryChannel = (runId: string, channel: string, force = false) =>
+  request<{
+    ok: boolean;
+    channel?: { channel: string; status: string; externalRef?: string; error?: string; durationMs?: number };
+  }>(`/api/runs/${runId}/delivery/${encodeURIComponent(channel)}/retry`, {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify({ force }),
+    timeoutMs: 120_000,
+  });
+export const retryAllDeliveryChannels = (runId: string, force = false) =>
+  request<{
+    ok: boolean;
+    channels?: Array<{ channel: string; status: string; externalRef?: string; error?: string; durationMs?: number }>;
+  }>(`/api/runs/${runId}/delivery/retry-all`, {
+    method: 'POST',
+    body: JSON.stringify({ force }),
     timeoutMs: 120_000,
   });
 
@@ -1340,7 +1352,7 @@ export const testHealthMatrix = () =>
     timeoutMs: 120_000,
   });
 export const getConsoleRecent = (level = '', component = '') => {
-  const sp = new URLSearchParams({ limit: '200' });
+  const sp = new URLSearchParams({ limit: '100' });
   if (level) sp.set('level', level);
   if (component) sp.set('component', component);
   return request<{ items: Array<{ id: number; timestamp: string; level: string; component: string; message: string; fields?: Record<string, unknown> }> }>(

@@ -53,3 +53,20 @@ func TestRingBufferRedactionWrapAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRingBufferDefaultCap100FIFO(t *testing.T) {
+	rb := NewRingBuffer(0, nil)
+	for i := 1; i <= 125; i++ {
+		rb.Log("error", "delivery", fmt.Sprintf("err-%03d", i), nil)
+	}
+	recent := rb.Recent(0, "", "")
+	if len(recent) != 100 {
+		t.Fatalf("expected 100 retained entries (FIFO cap), got %d", len(recent))
+	}
+	if recent[0].Message != "err-125" {
+		t.Fatalf("expected newest entry err-125 first, got %q", recent[0].Message)
+	}
+	if recent[len(recent)-1].Message != "err-026" {
+		t.Fatalf("expected oldest retained entry err-026 last (err-001..err-025 evicted), got %q", recent[len(recent)-1].Message)
+	}
+}

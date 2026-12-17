@@ -270,7 +270,12 @@ func handleRunDeliveryRetry(deps Dependencies) http.HandlerFunc {
 		user := auth.UserFromContext(r.Context())
 		runID := chi.URLParam(r, "id")
 		channel := chi.URLParam(r, "channel")
-		res, err := deps.Delivery.RetryChannel(r.Context(), runID, channel)
+		var body struct {
+			Force bool `json:"force"`
+		}
+		_ = decodeJSON(w, r, &body, defaultMaxBodyBytes)
+
+		res, err := deps.Delivery.RetryChannelWithOptions(r.Context(), runID, channel, body.Force)
 		if err != nil {
 			if errors.Is(err, delivery.ErrAlreadySent) {
 				writeError(w, &auth.APIError{Status: http.StatusConflict, Message: err.Error()})
@@ -286,11 +291,43 @@ func handleRunDeliveryRetry(deps Dependencies) http.HandlerFunc {
 				Action:       "delivery.channel_retried",
 				ResourceType: "pipeline_run",
 				ResourceID:   runID,
-				After:        map[string]any{"channel": channel, "status": res.Status},
+				After:        map[string]any{"channel": channel, "status": res.Status, "force": body.Force},
 				IPAddress:    clientIP(r, deps.Config.TrustProxy),
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": res})
+	}
+}
+
+func handleRunDeliveryRetryAll(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) || deps.Delivery == nil {
+			return
+		}
+		user := auth.UserFromContext(r.Context())
+		runID := chi.URLParam(r, "id")
+		var body struct {
+			Force bool `json:"force"`
+		}
+		_ = decodeJSON(w, r, &body, defaultMaxBodyBytes)
+
+		results, err := deps.Delivery.RetryAllChannels(r.Context(), runID, body.Force)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if deps.Audit != nil {
+			_ = deps.Audit.Record(r.Context(), audit.Entry{
+				ActorID:      user.ID,
+				ActorName:    user.DisplayName,
+				Action:       "delivery.fanout_retried",
+				ResourceType: "pipeline_run",
+				ResourceID:   runID,
+				After:        map[string]any{"force": body.Force, "channelsCount": len(results)},
+				IPAddress:    clientIP(r, deps.Config.TrustProxy),
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channels": results})
 	}
 }
 

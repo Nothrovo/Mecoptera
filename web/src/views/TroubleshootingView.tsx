@@ -70,6 +70,7 @@ export function TroubleshootingView({
   const [logLevel, setLogLevel] = useState<'all' | 'error' | 'warn' | 'info'>('all');
   const [pruneDays, setPruneDays] = useState(30);
   const [expandedAuditId, setExpandedAuditId] = useState<number | null>(null);
+  const [expandedLogKey, setExpandedLogKey] = useState<string | null>(null);
 
   const runsQ = useQuery({ queryKey: ['queue', 'all'], queryFn: () => listQueue('all') });
   const auditQ = useQuery({
@@ -115,8 +116,12 @@ export function TroubleshootingView({
 
   const mergedLogs = [...liveConsoleEntries, ...(recentQ.data?.items ?? [])]
     .filter((l, idx, arr) => arr.findIndex((x) => x.id === l.id && x.message === l.message) === idx)
+    .sort((a, b) => {
+      if ((b.id || 0) !== (a.id || 0)) return (b.id || 0) - (a.id || 0);
+      return new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime();
+    })
     .filter((l) => logLevel === 'all' || (l.level || 'info').toLowerCase() === logLevel)
-    .slice(0, 150);
+    .slice(0, 100);
 
   return (
     <div className="space-y-4">
@@ -326,6 +331,9 @@ export function TroubleshootingView({
                   </button>
                 ))}
               </div>
+              <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-[var(--control)] border border-[var(--line)] text-[var(--muted)]">
+                {mergedLogs.length}/100 log · FIFO
+              </span>
               <span className="inline-flex items-center gap-1 text-xs text-[var(--muted)]">
                 <ShieldCheck className="w-3.5 h-3.5 text-[var(--green)]" />
                 Redacted
@@ -333,22 +341,59 @@ export function TroubleshootingView({
             </div>
           }
         >
-          <div className="rounded-xl border border-[var(--line-strong)] bg-slate-950 text-sky-100 p-3.5 font-mono-tabular text-xs max-h-[520px] overflow-y-auto space-y-1.5">
+          <div className="rounded-xl border border-[var(--line-strong)] bg-slate-950 text-sky-100 p-3.5 font-mono-tabular text-xs max-h-[540px] overflow-y-auto space-y-1.5">
             {mergedLogs.map((l, i) => {
               const lvl = (l?.level || 'info').toLowerCase();
               const comp = l?.component || 'system';
               const ts = l?.timestamp ? new Date(l.timestamp).toLocaleTimeString('id-ID') : '--:--:--';
+              const rowKey = `${l?.id ?? i}-${i}`;
+              const hasFields = Boolean(l?.fields && Object.keys(l.fields).length > 0);
+              const isExpanded = expandedLogKey === rowKey;
               return (
                 <div
-                  key={`${l?.id ?? i}-${i}`}
-                  className={`leading-relaxed px-2 py-1 rounded ${lvl === 'error' ? 'bg-rose-950/50 border border-rose-900/50' : ''}`}
+                  key={rowKey}
+                  onClick={() => {
+                    if (hasFields) setExpandedLogKey(isExpanded ? null : rowKey);
+                  }}
+                  className={`leading-relaxed px-2.5 py-1.5 rounded transition-colors ${
+                    hasFields ? 'cursor-pointer hover:bg-slate-900/80' : ''
+                  } ${
+                    lvl === 'error'
+                      ? 'bg-rose-950/50 border border-rose-900/50'
+                      : lvl === 'warn'
+                        ? 'bg-amber-950/25 border border-amber-900/30'
+                        : 'border border-transparent'
+                  }`}
                 >
-                  <span className="text-slate-400">[{ts}]</span>{' '}
-                  <span className={lvl === 'error' ? 'text-rose-400 font-bold' : lvl === 'warn' ? 'text-amber-300 font-semibold' : 'text-emerald-300'}>
-                    {lvl.toUpperCase()}
-                  </span>{' '}
-                  <span className="text-sky-300">[{comp}]</span> <span>{l?.message || ''}</span>{' '}
-                  {l?.fields && <span className="text-slate-400 break-all">{JSON.stringify(l.fields)}</span>}
+                  <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                    <span className="text-slate-400">[{ts}]</span>
+                    <span
+                      className={
+                        lvl === 'error'
+                          ? 'text-rose-400 font-bold'
+                          : lvl === 'warn'
+                            ? 'text-amber-300 font-semibold'
+                            : 'text-emerald-300'
+                      }
+                    >
+                      {lvl.toUpperCase()}
+                    </span>
+                    <span className="text-sky-300">[{comp}]</span>
+                    <span className="text-slate-100">{l?.message || ''}</span>
+                    {hasFields && !isExpanded && (
+                      <span className="text-slate-400 break-all">{JSON.stringify(l.fields)}</span>
+                    )}
+                    {hasFields && (
+                      <span className="text-[10px] text-sky-400/80 ml-auto">
+                        {isExpanded ? 'tutup detail' : 'detail JSON'}
+                      </span>
+                    )}
+                  </div>
+                  {hasFields && isExpanded && (
+                    <pre className="mt-1.5 p-2 rounded bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 overflow-x-auto whitespace-pre-wrap break-all">
+                      {JSON.stringify(l.fields, null, 2)}
+                    </pre>
+                  )}
                 </div>
               );
             })}

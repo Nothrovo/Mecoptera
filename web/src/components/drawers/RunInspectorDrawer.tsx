@@ -20,6 +20,7 @@ import {
   reportDocxUrl,
   reportPdfUrl,
   resumeQueue,
+  retryAllDeliveryChannels,
   retryDeliveryChannel,
   retryRunStep,
   type RetryStepPayload,
@@ -233,13 +234,45 @@ export function RunInspectorDrawer({
   };
 
   const retryChannelMut = useMutation({
-    mutationFn: ({ id, channel }: { id: string; channel: string }) => retryDeliveryChannel(id, channel),
-    onSuccess: () => {
+    mutationFn: ({ id, channel, force = false }: { id: string; channel: string; force?: boolean }) =>
+      retryDeliveryChannel(id, channel, force),
+    onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
-      onToast('success', 'Channel delivery berhasil di-retry');
+      void qc.invalidateQueries({ queryKey: ['queue'] });
+      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['history'] });
+      const ch = res?.channel;
+      if (ch?.status === 'failed') {
+        onToast('error', `Retry ${ch.channel} gagal: ${ch.error || 'lihat detail error'}`);
+      } else if (ch?.status === 'skipped') {
+        onToast('info', `Channel ${ch.channel} dilewati: ${ch.externalRef || 'konfigurasi nonaktif'}`);
+      } else {
+        onToast('success', `Channel ${ch?.channel || 'delivery'} selesai (${ch?.status || 'ok'})`);
+      }
     },
     onError: (err) => {
       onToast('error', err instanceof Error ? err.message : 'Retry channel gagal');
+    },
+  });
+
+  const retryAllChannelsMut = useMutation({
+    mutationFn: ({ id, force }: { id: string; force: boolean }) => retryAllDeliveryChannels(id, force),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      void qc.invalidateQueries({ queryKey: ['queue'] });
+      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['history'] });
+      const list = res?.channels ?? [];
+      const failedCnt = list.filter((c) => c.status === 'failed').length;
+      const okCnt = list.filter((c) => c.status === 'sent' || c.status === 'sandbox_simulated').length;
+      if (failedCnt > 0) {
+        onToast('error', `Fan-out retry selesai: ${okCnt} berhasil, ${failedCnt} gagal — cek Konsol Live SSE / node terkait.`);
+      } else {
+        onToast('success', `Fan-out delivery selesai (${okCnt}/${list.length} channel berhasil dijalankan).`);
+      }
+    },
+    onError: (err) => {
+      onToast('error', err instanceof Error ? err.message : 'Retry fan-out delivery gagal');
     },
   });
 
@@ -263,11 +296,17 @@ export function RunInspectorDrawer({
     selectedStepKey && data
       ? data.steps.findLast((s) => s.stepKey === selectedStepKey)
       : undefined;
+  const selectedChannelKey = selectedNodeId?.startsWith('channel:') ? selectedNodeId.slice(8) : undefined;
   const selectedChannel =
-    selectedNodeId?.startsWith('channel:') && data
-      ? data.deliveryChannels.find((c) => c.channel === selectedNodeId.slice(8))
+    selectedChannelKey && data
+      ? data.deliveryChannels.find((c) => c.channel === selectedChannelKey)
+      : undefined;
+  const selectedChannelStepLog =
+    selectedChannelKey && data
+      ? data.steps.findLast((s) => s.stepKey === `delivery_${selectedChannelKey}`)
       : undefined;
   const isApprovalSelected = selectedNodeId === 'approval:gate';
+  const isFanoutSelected = selectedNodeId === 'hub:delivery';
 
   const selectedStageSnapKey = selectedStep ? stageSnapshotKeyForStep(selectedStep.stepKey) : '';
   const isSelectedAIStage = Boolean(selectedStageSnapKey);
@@ -1014,39 +1053,167 @@ export function RunInspectorDrawer({
                   </pre>
                 )}
               </>
-            ) : selectedChannel ? (
-              <div className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-tabular font-bold text-[var(--text)]">{selectedChannel.channel}</span>
-                    <StatusPill status={selectedChannel.status} />
-                    <span className="font-mono-tabular text-[var(--muted)]">
-                      Attempt #{selectedChannel.attemptCount}
-                    </span>
+            ) : isFanoutSelected ? (
+              (() => {
+                const fanoutOrder = ['email_smtp', 'gdoc_drive', 'raw_alert_drive', 'sheets_mttd', 'telegram_notif'];
+                const byKey = new Map(data.deliveryChannels.map((c) => [c.channel, c]));
+                const busy = retryAllChannelsMut.isPending || retryChannelMut.isPending;
+                const failedCnt = data.deliveryChannels.filter((c) => c.status === 'failed').length;
+                const okCnt = data.deliveryChannels.filter((c) => c.status === 'sent' || c.status === 'sandbox_simulated').length;
+
+                return (
+                  <div className="space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[var(--text)]">Delivery Fan-Out Controller</div>
+                        <div className="text-[11px] font-mono-tabular text-[var(--muted)]">
+                          {okCnt} berhasil · {failedCnt} gagal · {fanoutOrder.length} channel utama
+                        </div>
+                      </div>
+                      <StatusPill status={failedCnt > 0 ? 'failed' : okCnt > 0 ? 'ok' : 'pending'} />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => retryAllChannelsMut.mutate({ id: data.run.id, force: false })}
+                        title="Jalankan hanya channel yang gagal / belum berjalan (aman untuk email yang sudah terkirim)"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${retryAllChannelsMut.isPending ? 'animate-spin' : ''}`} />
+                        Retry Channel Gagal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => retryAllChannelsMut.mutate({ id: data.run.id, force: true })}
+                        title="Paksa eksekusi ulang semua channel termasuk yang berstatus sent/skipped (berguna jika hasil tidak masuk ke target, mis. Sheets/GDoc)"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] font-semibold hover:opacity-90 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${retryAllChannelsMut.isPending ? 'animate-spin' : ''}`} />
+                        Force Retry Semua Channel
+                      </button>
+                    </div>
+
+                    <div className="rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)]/50 px-3 py-2 text-[11px] text-[var(--text-2)]">
+                      Gunakan <strong>Force Retry Semua Channel</strong> atau retry pada node channel di bawah jika status tercatat berhasil tetapi data belum masuk ke target (misal Google Sheets / Drive), dengan tetap berhati-hati agar tidak mengirim ulang <code>email_smtp</code> bila tidak diinginkan.
+                    </div>
+
+                    <div className="space-y-2 pt-1">
+                      {fanoutOrder.map((chKey) => {
+                        const ch = byKey.get(chKey);
+                        const st = ch?.status || 'pending';
+                        return (
+                          <div
+                            key={chKey}
+                            className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-2.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-tabular font-bold text-[var(--text)]">{chKey}</span>
+                                <StatusPill status={st} />
+                                <span className="text-[11px] font-mono-tabular text-[var(--muted)]">
+                                  Attempt #{ch?.attemptCount ?? 0}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-mono-tabular text-[var(--muted)] truncate mt-0.5">
+                                {ch?.lastError || ch?.externalRef || 'Belum dijalankan'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => retryChannelMut.mutate({ id: data.run.id, channel: chKey, force: true })}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold text-[var(--text-2)] shrink-0 disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${retryChannelMut.isPending ? 'animate-spin' : ''}`} />
+                              Retry
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  {selectedChannel.status === 'failed' && (
-                    <button
-                      type="button"
-                      disabled={retryChannelMut.isPending}
-                      onClick={() => retryChannelMut.mutate({ id: data.run.id, channel: selectedChannel.channel })}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Retry Channel
-                    </button>
-                  )}
-                </div>
-                {selectedChannel.externalRef && (
-                  <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--line)] px-3 py-2 font-mono-tabular text-[var(--text-2)] break-all">
-                    Referensi / URL: {selectedChannel.externalRef}
+                );
+              })()
+            ) : selectedChannelKey ? (
+              (() => {
+                const chStatus = selectedChannel?.status || 'pending';
+                const chAttempts = selectedChannel?.attemptCount ?? 0;
+                const alreadySent = chStatus === 'sent' || chStatus === 'sandbox_simulated';
+                const busy = retryChannelMut.isPending || retryAllChannelsMut.isPending;
+
+                return (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono-tabular font-bold text-[var(--text)]">{selectedChannelKey}</span>
+                        <StatusPill status={chStatus} />
+                        <span className="font-mono-tabular text-[var(--muted)]">Attempt #{chAttempts}</span>
+                        {selectedChannelStepLog && (
+                          <span className="font-mono-tabular text-[var(--muted)]">
+                            · {selectedChannelStepLog.durationMs} ms
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => retryChannelMut.mutate({ id: data.run.id, channel: selectedChannelKey, force: true })}
+                        title={
+                          alreadySent
+                            ? 'Paksa jalankan ulang channel ini meskipun status sebelumnya berhasil'
+                            : 'Jalankan / retry channel delivery ini'
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold disabled:opacity-50 ${
+                          chStatus === 'failed' || chStatus === 'pending'
+                            ? 'bg-[var(--primary-bg)] text-[var(--primary-ink)]'
+                            : 'border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90'
+                        }`}
+                      >
+                        <RefreshCw className={`w-3 h-3 ${retryChannelMut.isPending ? 'animate-spin' : ''}`} />
+                        {alreadySent ? 'Ulangi Paksa (Force Retry)' : 'Retry Channel'}
+                      </button>
+                    </div>
+
+                    {alreadySent && selectedChannelKey === 'email_smtp' && (
+                      <div className="rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] px-3 py-2 text-[11px] text-[var(--amber)]">
+                        Perhatian: channel <code>email_smtp</code> sudah tercatat terkirim. Menekan <strong>Ulangi Paksa</strong> akan mengirim email ulang ke penerima.
+                      </div>
+                    )}
+
+                    {selectedChannel?.externalRef && (
+                      <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--line)] px-3 py-2 font-mono-tabular text-[var(--text-2)] break-all">
+                        Referensi / URL: {selectedChannel.externalRef}
+                      </div>
+                    )}
+                    {selectedChannel?.lastError && (
+                      <div className="rounded-lg bg-[var(--rose-bg)] border border-[var(--rose-line)] px-3 py-2 font-mono-tabular text-[var(--rose)] break-words">
+                        Error: {selectedChannel.lastError}
+                      </div>
+                    )}
+                    {!selectedChannel && (
+                      <div className="rounded-lg bg-[var(--surface-2)] border border-[var(--line)] px-3 py-2 text-[var(--muted)]">
+                        Channel ini belum memiliki catatan eksekusi pada run ini. Anda dapat langsung menjalankannya dengan tombol <strong>Retry Channel</strong> di atas.
+                      </div>
+                    )}
+
+                    {selectedChannelStepLog && (
+                      <div className="space-y-1.5 pt-1 border-t border-[var(--line)]">
+                        <div className="text-[11px] font-semibold text-[var(--text-2)]">
+                          Log Eksekusi Terakhir (Attempt #{selectedChannelStepLog.attempt} · {selectedChannelStepLog.durationMs} ms)
+                        </div>
+                        <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[380px] overflow-auto whitespace-pre-wrap break-words">
+                          {selectedChannelStepLog.rawOutput ||
+                            selectedChannelStepLog.errorMessage ||
+                            '(Tidak ada detail log tambahan)'}
+                        </pre>
+                      </div>
+                    )}
                   </div>
-                )}
-                {selectedChannel.lastError && (
-                  <div className="rounded-lg bg-[var(--rose-bg)] border border-[var(--rose-line)] px-3 py-2 font-mono-tabular text-[var(--rose)]">
-                    Error: {selectedChannel.lastError}
-                  </div>
-                )}
-              </div>
+                );
+              })()
             ) : isApprovalSelected ? (
               <div className="space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">

@@ -21,7 +21,7 @@ import {
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DeliveryChannelState, RunDetailResponse, StepLogItem } from '../../lib/api';
 
-export type FlowchartNodeKind = 'step' | 'approval' | 'channel';
+export type FlowchartNodeKind = 'step' | 'approval' | 'fanout' | 'channel';
 
 export interface FlowchartNodeData {
   id: string;
@@ -88,6 +88,7 @@ function buildFlowchartModel(data: RunDetailResponse): {
   phase1: FlowchartNodeData[];
   phase2: FlowchartNodeData[];
   approvalNode: FlowchartNodeData;
+  fanoutNode: FlowchartNodeData;
   channels: FlowchartNodeData[];
   allNodes: Map<string, FlowchartNodeData>;
 } {
@@ -219,7 +220,19 @@ function buildFlowchartModel(data: RunDetailResponse): {
     return node;
   });
 
-  return { phase1, phase2, approvalNode, channels, allNodes };
+  const anyFailedCh = channels.some((c) => normalizeVisualStatus(c.status) === 'failed');
+  const anyOkCh = channels.some((c) => normalizeVisualStatus(c.status) === 'ok');
+  const anyRunningCh = channels.some((c) => normalizeVisualStatus(c.status) === 'running');
+  const fanoutNode: FlowchartNodeData = {
+    id: 'hub:delivery',
+    kind: 'fanout',
+    title: 'Delivery Fan-Out',
+    subtitle: 'Retry semua / parsial channel',
+    status: anyFailedCh ? 'failed' : anyRunningCh ? 'running' : anyOkCh ? 'ok' : 'pending',
+  };
+  allNodes.set(fanoutNode.id, fanoutNode);
+
+  return { phase1, phase2, approvalNode, fanoutNode, channels, allNodes };
 }
 
 function NodeCard({
@@ -523,12 +536,19 @@ export function PipelineFlowchart({
               />
             </div>
 
-            <div
+            <button
+              type="button"
               data-flow-id="hub:delivery"
-              className="relative z-10 px-3.5 py-1 rounded-full border border-[var(--ws-accent-line)] bg-[var(--surface)] text-[10px] font-bold tracking-wider uppercase text-[var(--ws-accent-text)] shadow-xs"
+              onClick={() => onSelectNode(model.fanoutNode)}
+              title="Klik untuk inspeksi atau retry seluruh channel delivery (termasuk paksa ulang)"
+              className={`relative z-10 px-3.5 py-1 rounded-full border border-[var(--ws-accent-line)] bg-[var(--surface)] hover:bg-[var(--ws-accent-soft)] text-[10px] font-bold tracking-wider uppercase text-[var(--ws-accent-text)] shadow-xs transition-all cursor-pointer select-none ${
+                selectedNodeId === 'hub:delivery'
+                  ? 'ring-2 ring-[var(--ws-accent)] ring-offset-1 ring-offset-[var(--surface-solid)] shadow-md'
+                  : ''
+              }`}
             >
               DELIVERY FAN-OUT
-            </div>
+            </button>
           </div>
 
           {/* Row 4: 5 Parallel Delivery Channels */}

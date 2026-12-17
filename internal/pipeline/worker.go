@@ -1069,6 +1069,35 @@ func (w *Worker) recordStep(ctx context.Context, runID, stepKey, status string, 
 		runID, stepKey, status, durMS, gpuUsed, modelUsed, tokPerSec,
 		inputJSON, crypto.RedactString(promptSent), crypto.RedactString(rawOut), crypto.RedactString(errMsg),
 	)
+	if w.console != nil {
+		lvl := "info"
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "failed", "error":
+			lvl = "error"
+		case "skipped", "sandbox_simulated":
+			lvl = "warn"
+		}
+		fields := map[string]any{
+			"runId":      runID,
+			"step":       stepKey,
+			"status":     status,
+			"durationMs": durMS,
+		}
+		if strings.TrimSpace(gpuUsed) != "" {
+			fields["gpu"] = gpuUsed
+		}
+		if strings.TrimSpace(modelUsed) != "" {
+			fields["model"] = modelUsed
+		}
+		if strings.TrimSpace(errMsg) != "" {
+			fields["error"] = errMsg
+		}
+		msg := fmt.Sprintf("Step %s: %s (%d ms)", stepKey, status, durMS)
+		if strings.TrimSpace(errMsg) != "" {
+			msg = fmt.Sprintf("Step %s gagal: %s", stepKey, strings.TrimSpace(errMsg))
+		}
+		w.console.Log(lvl, "pipeline", msg, fields)
+	}
 }
 
 func (w *Worker) loadLatestStepOutput(ctx context.Context, runID, stepKey string) string {

@@ -240,6 +240,21 @@ func (s *GoogleSheetsClient) AppendAndSort(
 	return s.AppendRowWithOptions(ctx, accessToken, spreadsheetID, sheetName, row, 5, "ASCENDING", sandboxMode)
 }
 
+// SheetAppendResult captures full diagnostic details from appending and sorting a Google Sheets row.
+type SheetAppendResult struct {
+	SpreadsheetID string `json:"spreadsheetId"`
+	SheetName     string `json:"sheetName"`
+	TargetRange   string `json:"targetRange"`
+	UpdatedRange  string `json:"updatedRange,omitempty"`
+	UpdatedRows   int    `json:"updatedRows"`
+	UpdatedCells  int    `json:"updatedCells"`
+	SortApplied   bool   `json:"sortApplied"`
+	SortSheetID   int64  `json:"sortSheetId,omitempty"`
+	SortError     string `json:"sortError,omitempty"`
+	ExternalRef   string `json:"externalRef"`
+	Simulated     bool   `json:"simulated"`
+}
+
 // AppendRowWithOptions appends a dynamically-sized row to sheetName and optionally sorts by sortColIdx (negative disables sort).
 func (s *GoogleSheetsClient) AppendRowWithOptions(
 	ctx context.Context,
@@ -251,66 +266,120 @@ func (s *GoogleSheetsClient) AppendRowWithOptions(
 	sortOrder string,
 	sandboxMode bool,
 ) (externalRef string, simulated bool, err error) {
-	if len(row) == 0 {
-		return "", sandboxMode, fmt.Errorf("baris Google Sheets kosong (minimal 1 kolom)")
-	}
+	res, err := s.AppendRowWithDetails(ctx, accessToken, spreadsheetID, sheetName, row, sortColIdx, sortOrder, sandboxMode)
+	return res.ExternalRef, res.Simulated, err
+}
+
+// AppendRowWithDetails appends a row to sheetName and returns full response diagnostics including updatedRange and sort status.
+func (s *GoogleSheetsClient) AppendRowWithDetails(
+	ctx context.Context,
+	accessToken string,
+	spreadsheetID string,
+	sheetName string,
+	row []string,
+	sortColIdx int,
+	sortOrder string,
+	sandboxMode bool,
+) (SheetAppendResult, error) {
 	sid := ExtractGoogleID(spreadsheetID)
 	sname := strings.TrimSpace(sheetName)
+	res := SheetAppendResult{
+		SpreadsheetID: sid,
+		SheetName:     sname,
+		Simulated:     sandboxMode,
+	}
+	if len(row) == 0 {
+		return res, fmt.Errorf("baris Google Sheets kosong (minimal 1 kolom)")
+	}
+	endCol := ColumnIndexToLetter(len(row))
+	targetRange := fmt.Sprintf("%s!A:%s", sname, endCol)
+	res.TargetRange = targetRange
+
 	if sandboxMode {
 		refKey := row[0]
 		if sortColIdx >= 0 && sortColIdx < len(row) {
 			refKey = row[sortColIdx]
 		}
-		return fmt.Sprintf("sandbox:sheets:%s/%s:key=%s", sid, sname, refKey), true, nil
+		res.ExternalRef = fmt.Sprintf("sandbox:sheets:%s/%s:key=%s", sid, sname, refKey)
+		return res, nil
 	}
 	if strings.TrimSpace(accessToken) == "" {
-		return "", false, fmt.Errorf("access token Google kosong")
+		return res, fmt.Errorf("access token Google kosong")
 	}
 	if sid == "" || sname == "" {
-		return "", false, fmt.Errorf("spreadsheetId / sheetName kosong")
+		return res, fmt.Errorf("spreadsheetId / sheetName kosong")
 	}
 
-	endCol := ColumnIndexToLetter(len(row))
-	rng := url.PathEscape(fmt.Sprintf("%s!A:%s", sname, endCol))
-	appendURL := fmt.Sprintf("%s/v4/spreadsheets/%s/values/%s:append?valueInputOption=USER_ENTERED", s.baseURL, sid, rng)
+	rng := url.PathEscape(targetRange)
+	appendURL := fmt.Sprintf("%s/v4/spreadsheets/%s/values/%s:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS", s.baseURL, sid, rng)
 	payload, _ := json.Marshal(map[string]any{
 		"values": [][]string{row},
 	})
 
-	if err := s.doJSON(ctx, http.MethodPost, accessToken, appendURL, payload, nil); err != nil {
-		return "", false, fmt.Errorf("sheets append: %w", err)
+	var appendResp struct {
+		SpreadsheetID string `json:"spreadsheetId"`
+		TableRange    string `json:"tableRange"`
+		Updates       struct {
+			UpdatedRange string `json:"updatedRange"`
+			UpdatedRows  int    `json:"updatedRows"`
+			UpdatedCells int    `json:"updatedCells"`
+		} `json:"updates"`
 	}
+	if err := s.doJSON(ctx, http.MethodPost, accessToken, appendURL, payload, &appendResp); err != nil {
+		return res, fmt.Errorf("sheets append: %w", err)
+	}
+	if strings.TrimSpace(appendResp.SpreadsheetID) != "" {
+		res.SpreadsheetID = strings.TrimSpace(appendResp.SpreadsheetID)
+	}
+	res.UpdatedRange = strings.TrimSpace(appendResp.Updates.UpdatedRange)
+	if res.UpdatedRange == "" {
+		res.UpdatedRange = strings.TrimSpace(appendResp.TableRange)
+	}
+	res.UpdatedRows = appendResp.Updates.UpdatedRows
+	res.UpdatedCells = appendResp.Updates.UpdatedCells
 
 	upperOrder := strings.ToUpper(strings.TrimSpace(sortOrder))
 	if sortColIdx >= 0 && sortColIdx < len(row) && upperOrder != "NONE" {
 		if upperOrder != "DESCENDING" {
 			upperOrder = "ASCENDING"
 		}
-		sheetID, _ := s.lookupSheetID(ctx, accessToken, sid, sname)
-		sortURL := fmt.Sprintf("%s/v4/spreadsheets/%s:batchUpdate", s.baseURL, sid)
-		sortBody, _ := json.Marshal(map[string]any{
-			"requests": []map[string]any{
-				{
-					"sortRange": map[string]any{
-						"range": map[string]any{
-							"sheetId":          sheetID,
-							"startRowIndex":    1,
-							"startColumnIndex": 0,
-							"endColumnIndex":   len(row),
-						},
-						"sortSpecs": []map[string]any{
-							{
-								"dimensionIndex": sortColIdx,
-								"sortOrder":      upperOrder,
+		sheetID, found, lookupErr := s.lookupSheetID(ctx, accessToken, sid, sname)
+		if lookupErr != nil {
+			res.SortError = fmt.Sprintf("lookup sheetId gagal: %v", lookupErr)
+		} else if !found {
+			res.SortError = fmt.Sprintf("tab sheet %q tidak ditemukan pada spreadsheet", sname)
+		} else {
+			res.SortSheetID = sheetID
+			sortURL := fmt.Sprintf("%s/v4/spreadsheets/%s:batchUpdate", s.baseURL, sid)
+			sortBody, _ := json.Marshal(map[string]any{
+				"requests": []map[string]any{
+					{
+						"sortRange": map[string]any{
+							"range": map[string]any{
+								"sheetId":          sheetID,
+								"startRowIndex":    1,
+								"startColumnIndex": 0,
+								"endColumnIndex":   len(row),
+							},
+							"sortSpecs": []map[string]any{
+								{
+									"dimensionIndex": sortColIdx,
+									"sortOrder":      upperOrder,
+								},
 							},
 						},
 					},
 				},
-			},
-		})
-		_ = s.doJSON(ctx, http.MethodPost, accessToken, sortURL, sortBody, nil)
+			})
+			if sortErr := s.doJSON(ctx, http.MethodPost, accessToken, sortURL, sortBody, nil); sortErr != nil {
+				res.SortError = fmt.Sprintf("batchUpdate sort gagal: %v", sortErr)
+			} else {
+				res.SortApplied = true
+			}
+		}
 	}
-	return fmt.Sprintf("https://docs.google.com/spreadsheets/d/%s", sid), false, nil
+	res.ExternalRef = fmt.Sprintf("https://docs.google.com/spreadsheets/d/%s", sid)
+	return res, nil
 }
 
 // SyncHeaders writes the configured column headers into row 1 (A1:{endCol}1) of sheetName.
@@ -350,20 +419,20 @@ func (s *GoogleSheetsClient) SyncHeaders(
 	return fmt.Sprintf("https://docs.google.com/spreadsheets/d/%s", sid), nil
 }
 
-func (s *GoogleSheetsClient) lookupSheetID(ctx context.Context, accessToken, spreadsheetID, sheetName string) (int64, error) {
+func (s *GoogleSheetsClient) lookupSheetID(ctx context.Context, accessToken, spreadsheetID, sheetName string) (int64, bool, error) {
 	u := fmt.Sprintf("%s/v4/spreadsheets/%s?fields=sheets.properties", s.baseURL, spreadsheetID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("sheets metadata HTTP %d", resp.StatusCode)
+		return 0, false, fmt.Errorf("sheets metadata HTTP %d", resp.StatusCode)
 	}
 	var out struct {
 		Sheets []struct {
@@ -374,14 +443,14 @@ func (s *GoogleSheetsClient) lookupSheetID(ctx context.Context, accessToken, spr
 		} `json:"sheets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&out); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	for _, sh := range out.Sheets {
 		if strings.EqualFold(sh.Properties.Title, sheetName) {
-			return sh.Properties.SheetID, nil
+			return sh.Properties.SheetID, true, nil
 		}
 	}
-	return 0, nil
+	return 0, false, nil
 }
 
 func (s *GoogleSheetsClient) doJSON(ctx context.Context, method, accessToken, u string, body []byte, dst any) error {
