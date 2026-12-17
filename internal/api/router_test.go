@@ -238,16 +238,27 @@ func TestGzipMiddlewareSkipsBinaryAndNoContentAndClearsContentLength(t *testing.
 		}
 	}))
 
-	// 1. JSON gets gzipped and Content-Length is removed
-	r1 := httptest.NewRequest(http.MethodGet, "/json", nil)
-	r1.Header.Set("Accept-Encoding", "gzip")
-	w1 := httptest.NewRecorder()
-	handler.ServeHTTP(w1, r1)
-	if w1.Header().Get("Content-Encoding") != "gzip" {
-		t.Fatalf("expected gzip encoding on JSON")
-	}
-	if w1.Header().Get("Content-Length") != "" {
-		t.Fatalf("expected Content-Length stripped when gzipped, got %q", w1.Header().Get("Content-Length"))
+	// 1. JSON gets gzipped and Content-Length is removed (also verify pool reuse across sequential requests)
+	for i := 0; i < 3; i++ {
+		r1 := httptest.NewRequest(http.MethodGet, "/json", nil)
+		r1.Header.Set("Accept-Encoding", "gzip")
+		w1 := httptest.NewRecorder()
+		handler.ServeHTTP(w1, r1)
+		if w1.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("expected gzip encoding on JSON (iter %d)", i)
+		}
+		if w1.Header().Get("Content-Length") != "" {
+			t.Fatalf("expected Content-Length stripped when gzipped, got %q", w1.Header().Get("Content-Length"))
+		}
+		gr, err := gzip.NewReader(w1.Body)
+		if err != nil {
+			t.Fatalf("gzip reader failed on iter %d: %v", i, err)
+		}
+		bodyBytes, err := io.ReadAll(gr)
+		_ = gr.Close()
+		if err != nil || string(bodyBytes) != `{"ok":true,"x":1}` {
+			t.Fatalf("unexpected decoded JSON on iter %d: %q err=%v", i, string(bodyBytes), err)
+		}
 	}
 
 	// 2. PDF binary is NOT double-compressed and preserves Content-Length

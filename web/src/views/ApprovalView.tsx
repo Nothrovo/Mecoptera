@@ -52,6 +52,7 @@ import { copyToClipboard } from '../lib/clipboard';
 import { resolveCaseAttackerIPs } from '../lib/markdown';
 import { buildIrisCaseUrl, formatIrisID } from '../lib/numbering';
 import type { SSERevisionProgress } from '../lib/sse';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
@@ -130,6 +131,7 @@ export function ApprovalView({
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<ApprovalStatusTab>(() => normalizeApprovalStatusTab(initialStatus));
   const [searchQ, setSearchQ] = useState('');
+  const debouncedSearchQ = useDebouncedValue(searchQ, 300);
   const [tenantFilter, setTenantFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [classificationFilter, setClassificationFilter] = useState('all');
@@ -146,7 +148,7 @@ export function ApprovalView({
   const prevFiltersRef = useRef({
     workspace,
     statusFilter,
-    searchQ,
+    searchQ: debouncedSearchQ,
     tenantFilter,
     severityFilter,
     classificationFilter,
@@ -222,7 +224,7 @@ export function ApprovalView({
     const filtersChanged =
       wsChanged ||
       prev.statusFilter !== statusFilter ||
-      prev.searchQ !== searchQ ||
+      prev.searchQ !== debouncedSearchQ ||
       prev.tenantFilter !== tenantFilter ||
       prev.severityFilter !== severityFilter ||
       prev.classificationFilter !== classificationFilter ||
@@ -235,7 +237,7 @@ export function ApprovalView({
     prevFiltersRef.current = {
       workspace,
       statusFilter,
-      searchQ,
+      searchQ: debouncedSearchQ,
       tenantFilter,
       severityFilter,
       classificationFilter,
@@ -255,7 +257,7 @@ export function ApprovalView({
   }, [
     workspace,
     statusFilter,
-    searchQ,
+    debouncedSearchQ,
     tenantFilter,
     severityFilter,
     classificationFilter,
@@ -315,7 +317,7 @@ export function ApprovalView({
       'list',
       workspace,
       statusFilter,
-      searchQ,
+      debouncedSearchQ,
       tenantFilter,
       severityFilter,
       classificationFilter,
@@ -331,7 +333,7 @@ export function ApprovalView({
       listApprovals({
         workspace,
         status: statusFilter,
-        q: searchQ,
+        q: debouncedSearchQ,
         tenant: tenantFilter,
         severity: severityFilter,
         classification: classificationFilter,
@@ -377,6 +379,64 @@ export function ApprovalView({
   const items = listQ.data?.items ?? [];
   const total = listQ.data?.total ?? items.length;
   const activeId = selectedId && items.some((x) => x.id === selectedId) ? selectedId : items[0]?.id ?? null;
+
+  useEffect(() => {
+    if (page * pageSize >= total) return;
+    const nextPage = page + 1;
+    void qc.prefetchQuery({
+      queryKey: [
+        'approvals',
+        'list',
+        workspace,
+        statusFilter,
+        debouncedSearchQ,
+        tenantFilter,
+        severityFilter,
+        classificationFilter,
+        creatorFilter,
+        range.from,
+        range.to,
+        sortBy,
+        sortDir,
+        nextPage,
+        pageSize,
+      ],
+      queryFn: () =>
+        listApprovals({
+          workspace,
+          status: statusFilter,
+          q: debouncedSearchQ,
+          tenant: tenantFilter,
+          severity: severityFilter,
+          classification: classificationFilter,
+          creator: creatorFilter,
+          from: range.from,
+          to: range.to,
+          sortBy,
+          sortDir,
+          limit: pageSize,
+          offset: (nextPage - 1) * pageSize,
+          summary: true,
+        }),
+      staleTime: statusFilter === 'pending' ? 15_000 : 60_000,
+    });
+  }, [
+    qc,
+    page,
+    pageSize,
+    total,
+    workspace,
+    statusFilter,
+    debouncedSearchQ,
+    tenantFilter,
+    severityFilter,
+    classificationFilter,
+    creatorFilter,
+    range.from,
+    range.to,
+    sortBy,
+    sortDir,
+  ]);
 
   const detailQ = useQuery({
     queryKey: ['approvals', 'detail', activeId],
@@ -1575,6 +1635,13 @@ export function ApprovalView({
                       <button
                         key={a.id}
                         type="button"
+                        onMouseEnter={() =>
+                          void qc.prefetchQuery({
+                            queryKey: ['approvals', 'detail', a.id],
+                            queryFn: () => getApproval(a.id),
+                            staleTime: a.status === 'pending' || a.status === 'revising' ? 15_000 : 5 * 60_000,
+                          })
+                        }
                         onClick={() => {
                           setSelectedId(a.id);
                           onSelectApprovalId?.(a.id);

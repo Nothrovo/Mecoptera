@@ -13,6 +13,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
 import { EmptyState, PaginationBar, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import {
   getApproval,
   getEmailDefaultRecipients,
@@ -150,6 +151,7 @@ export function EmailSenderView({
     initialSource === 'approval' ? 'approval' : 'history',
   );
   const [caseSearch, setCaseSearch] = useState('');
+  const debouncedCaseSearch = useDebouncedValue(caseSearch, 300);
   const [caseTimePreset, setCaseTimePreset] = useState<CaseTimePreset>('1d');
   const [caseFrom, setCaseFrom] = useState<string>(() => buildPresetFromWIB('1d'));
   const [selectedCase, setSelectedCase] = useState<SelectableCase | null>(null);
@@ -169,6 +171,7 @@ export function EmailSenderView({
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
 
   const [histSearch, setHistSearch] = useState('');
+  const debouncedHistSearch = useDebouncedValue(histSearch, 300);
   const [histPage, setHistPage] = useState(1);
   const [histPageSize, setHistPageSize] = useState(10);
 
@@ -179,27 +182,28 @@ export function EmailSenderView({
   }, [studioQ.data, workspace]);
 
   const historyListQ = useQuery({
-    queryKey: ['email-case-picker', 'history', workspace, caseSearch, caseFrom],
+    queryKey: ['email-case-picker', 'history', workspace, debouncedCaseSearch, caseFrom],
     queryFn: () =>
       listHistory({
         workspace,
-        q: caseSearch,
+        q: debouncedCaseSearch,
         from: caseFrom || undefined,
         limit: 50,
         offset: 0,
         summary: true,
+        includeBody: false,
       }),
     enabled: sourceTab === 'history',
     staleTime: 60_000,
   });
 
   const approvalListQ = useQuery({
-    queryKey: ['email-case-picker', 'approval', workspace, caseSearch, caseFrom],
+    queryKey: ['email-case-picker', 'approval', workspace, debouncedCaseSearch, caseFrom],
     queryFn: () =>
       listApprovals({
         workspace,
         status: 'all',
-        q: caseSearch,
+        q: debouncedCaseSearch,
         from: caseFrom || undefined,
         limit: 50,
         offset: 0,
@@ -339,11 +343,11 @@ export function EmailSenderView({
   });
 
   const emailHistQ = useQuery({
-    queryKey: ['manual-emails', workspace, histSearch, histPage, histPageSize],
+    queryKey: ['manual-emails', workspace, debouncedHistSearch, histPage, histPageSize],
     queryFn: () =>
       listManualEmails({
         workspace,
-        q: histSearch,
+        q: debouncedHistSearch,
         limit: histPageSize,
         offset: (histPage - 1) * histPageSize,
       }),

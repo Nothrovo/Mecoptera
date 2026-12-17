@@ -24,6 +24,7 @@ import { copyToClipboard } from '../../lib/clipboard';
 import {
   discoverGPUModels,
   getRunDetail,
+  getRunStepDetail,
   listGPUs,
   reportDocxUrl,
   reportPdfUrl,
@@ -109,7 +110,7 @@ export function RunInspectorDrawer({
 
   const detailQuery = useQuery({
     queryKey: ['run-detail', runId],
-    queryFn: () => getRunDetail(runId!),
+    queryFn: () => getRunDetail(runId!, { lite: true }),
     enabled: Boolean(runId),
     staleTime: (q) => {
       const st = q.state.data?.run?.status ?? '';
@@ -300,6 +301,7 @@ export function RunInspectorDrawer({
       const stepKey = res.result?.retriedStep || vars.payload.stepKey || 'pipeline';
       setEditOpen(false);
       void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
       void qc.invalidateQueries({ queryKey: ['queue'] });
 
       if (res.result?.resumedDirectly) {
@@ -352,6 +354,7 @@ export function RunInspectorDrawer({
       retryDeliveryChannel(id, channel, force),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['approvals'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
@@ -373,6 +376,7 @@ export function RunInspectorDrawer({
     mutationFn: ({ id, force }: { id: string; force: boolean }) => retryAllDeliveryChannels(id, force),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['approvals'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
@@ -422,6 +426,29 @@ export function RunInspectorDrawer({
     selectedChannelKey && data
       ? data.steps.findLast((s) => s.stepKey === `delivery_${selectedChannelKey}`)
       : undefined;
+  const activeStepLogId = selectedStep?.id ?? selectedChannelStepLog?.id ?? null;
+  const stepDetailQ = useQuery({
+    queryKey: ['run-step-detail', runId, activeStepLogId],
+    queryFn: () => getRunStepDetail(runId!, activeStepLogId!),
+    enabled: Boolean(runId && activeStepLogId),
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+  const activeStep = selectedStep
+    ? {
+        ...selectedStep,
+        ...(stepDetailQ.data?.id === selectedStep.id ? stepDetailQ.data : {}),
+      }
+    : undefined;
+  const activeChannelStepLog = selectedChannelStepLog
+    ? {
+        ...selectedChannelStepLog,
+        ...(stepDetailQ.data?.id === selectedChannelStepLog.id ? stepDetailQ.data : {}),
+      }
+    : undefined;
+  const loadedRawAlert =
+    (stepDetailQ.data?.id === activeStepLogId ? stepDetailQ.data?.rawAlert : undefined) ?? data?.run.rawAlert ?? '';
   const isApprovalSelected = displayNodeId === 'approval:gate';
   const isFanoutSelected = displayNodeId === 'hub:delivery';
 
@@ -473,12 +500,22 @@ export function RunInspectorDrawer({
             ? '0.3'
             : '0.2',
     );
-    setEditPrompt(selectedStep.promptSent || '');
-    setEditRawAlert(data.run.rawAlert || '');
+    setEditPrompt(activeStep?.promptSent || '');
+    setEditRawAlert(loadedRawAlert || '');
     setEditIrisCaseId(data.run.irisCaseId || '');
     setEditResumeQueue(true);
     setEditOpen(true);
   };
+
+  useEffect(() => {
+    if (!editOpen || !stepDetailQ.data) return;
+    if (stepDetailQ.data.promptSent && !editPrompt) {
+      setEditPrompt(stepDetailQ.data.promptSent);
+    }
+    if (stepDetailQ.data.rawAlert && !editRawAlert) {
+      setEditRawAlert(stepDetailQ.data.rawAlert);
+    }
+  }, [editOpen, stepDetailQ.data, editPrompt, editRawAlert]);
 
   const rawAlertJsonStatus = useMemo(() => {
     const trimmed = editRawAlert.trim();
@@ -549,7 +586,7 @@ export function RunInspectorDrawer({
               <span>IRIS: {formatIrisID(data.run.irisCaseId)}</span>
               <span>Stage Aktif: {data.run.currentStep || data.run.status}</span>
             </div>
-            {data.run.reportMarkdown && (
+            {(data.run.hasReport || data.run.reportMarkdown) && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
@@ -666,9 +703,10 @@ export function RunInspectorDrawer({
           {(() => {
             const fbStep = (data.steps || []).findLast(
               (s) =>
-                s.stepKey === 'guardrail_markdown' &&
-                ((s.input as Record<string, unknown> | undefined)?.aiSource === 'deterministic_fallback' ||
-                  (s.rawOutput || '').includes('fallback ke template deterministik')),
+                s.isFallback ||
+                (s.stepKey === 'guardrail_markdown' &&
+                  ((s.input as Record<string, unknown> | undefined)?.aiSource === 'deterministic_fallback' ||
+                    (s.rawOutput || '').includes('fallback ke template deterministik'))),
             );
             if (!fbStep) return null;
             return (
@@ -971,7 +1009,7 @@ export function RunInspectorDrawer({
                               </span>
                               <button
                                 type="button"
-                                onClick={() => setEditPrompt(selectedStep.promptSent || '')}
+                                onClick={() => setEditPrompt(activeStep?.promptSent || '')}
                                 className="px-2 py-0.5 rounded border border-[var(--line)] text-[11px] text-[var(--text-2)] hover:bg-[var(--surface-hover)]"
                               >
                                 Reset
@@ -1051,7 +1089,7 @@ export function RunInspectorDrawer({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setEditRawAlert(data.run.rawAlert || '')}
+                              onClick={() => setEditRawAlert(loadedRawAlert || '')}
                               className="px-2 py-0.5 rounded border border-[var(--line)] text-[11px] text-[var(--text-2)] hover:bg-[var(--surface-hover)]"
                             >
                               Reset
@@ -1096,7 +1134,7 @@ export function RunInspectorDrawer({
                             if (isSelectedAIStage) {
                               const parsedTemp = Number.parseFloat(editTemperature);
                               const promptChanged =
-                                editPrompt.trim() !== '' && editPrompt.trim() !== (selectedStep.promptSent || '').trim();
+                                editPrompt.trim() !== '' && editPrompt.trim() !== (activeStep?.promptSent || '').trim();
                               triggerRetry({
                                 stepKey: selectedStep.stepKey,
                                 resumeQueue: editResumeQueue,
@@ -1122,7 +1160,7 @@ export function RunInspectorDrawer({
                               });
                             } else {
                               const rawChanged =
-                                editRawAlert.trim() !== '' && editRawAlert.trim() !== (data.run.rawAlert || '').trim();
+                                editRawAlert.trim() !== '' && editRawAlert.trim() !== (loadedRawAlert || '').trim();
                               triggerRetry({
                                 stepKey: selectedStep.stepKey,
                                 resumeQueue: editResumeQueue,
@@ -1149,9 +1187,21 @@ export function RunInspectorDrawer({
                   <div className="inline-flex gap-1">
                     {(
                       [
-                        { k: 'output', label: 'Output / Response', has: Boolean(selectedStep.rawOutput) },
-                        { k: 'prompt', label: 'Prompt Sent', has: Boolean(selectedStep.promptSent) },
-                        { k: 'input', label: 'Input JSON', has: Boolean(selectedStep.input) },
+                        {
+                          k: 'output',
+                          label: 'Output / Response',
+                          has: Boolean(activeStep?.rawOutput || selectedStep.hasOutput),
+                        },
+                        {
+                          k: 'prompt',
+                          label: 'Prompt Sent',
+                          has: Boolean(activeStep?.promptSent || selectedStep.hasPrompt),
+                        },
+                        {
+                          k: 'input',
+                          label: 'Input JSON',
+                          has: Boolean(activeStep?.input || selectedStep.hasInput),
+                        },
                       ] as const
                     ).map((t) => (
                       <button
@@ -1172,11 +1222,11 @@ export function RunInspectorDrawer({
                   {(() => {
                     const copyContent =
                       detailTab === 'output'
-                        ? selectedStep.rawOutput || ''
+                        ? activeStep?.rawOutput || ''
                         : detailTab === 'prompt'
-                          ? selectedStep.promptSent || ''
-                          : selectedStep.input
-                            ? JSON.stringify(selectedStep.input, null, 2)
+                          ? activeStep?.promptSent || ''
+                          : activeStep?.input
+                            ? JSON.stringify(activeStep.input, null, 2)
                             : '';
                     return copyContent ? (
                       <button
@@ -1193,17 +1243,29 @@ export function RunInspectorDrawer({
 
                 {detailTab === 'output' && (
                   <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
-                    {selectedStep.rawOutput || '(Belum ada output untuk tahap ini)'}
+                    {activeStep?.rawOutput
+                      ? activeStep.rawOutput
+                      : selectedStep.hasOutput && stepDetailQ.isFetching
+                        ? 'Memuat output tahap...'
+                        : '(Belum ada output untuk tahap ini)'}
                   </pre>
                 )}
                 {detailTab === 'prompt' && (
                   <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
-                    {selectedStep.promptSent || '(Tahap ini tidak mengirim prompt AI)'}
+                    {activeStep?.promptSent
+                      ? activeStep.promptSent
+                      : selectedStep.hasPrompt && stepDetailQ.isFetching
+                        ? 'Memuat prompt tahap...'
+                        : '(Tahap ini tidak mengirim prompt AI)'}
                   </pre>
                 )}
                 {detailTab === 'input' && (
                   <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[420px] overflow-auto whitespace-pre-wrap break-words">
-                    {selectedStep.input ? JSON.stringify(selectedStep.input, null, 2) : '(Tidak ada data input)'}
+                    {activeStep?.input
+                      ? JSON.stringify(activeStep.input, null, 2)
+                      : selectedStep.hasInput && stepDetailQ.isFetching
+                        ? 'Memuat input tahap...'
+                        : '(Tidak ada data input)'}
                   </pre>
                 )}
               </>
@@ -1353,15 +1415,17 @@ export function RunInspectorDrawer({
                       </div>
                     )}
 
-                    {selectedChannelStepLog && (
+                    {activeChannelStepLog && (
                       <div className="space-y-1.5 pt-1 border-t border-[var(--line)]">
                         <div className="text-[11px] font-semibold text-[var(--text-2)]">
-                          Log Eksekusi Terakhir (Attempt #{selectedChannelStepLog.attempt} · {selectedChannelStepLog.durationMs} ms)
+                          Log Eksekusi Terakhir (Attempt #{activeChannelStepLog.attempt} · {activeChannelStepLog.durationMs} ms)
                         </div>
                         <pre className="p-3 rounded-lg bg-[var(--surface-2)] border border-[var(--line)] font-mono-tabular text-xs max-h-[380px] overflow-auto whitespace-pre-wrap break-words">
-                          {selectedChannelStepLog.rawOutput ||
-                            selectedChannelStepLog.errorMessage ||
-                            '(Tidak ada detail log tambahan)'}
+                          {activeChannelStepLog.rawOutput ||
+                            activeChannelStepLog.errorMessage ||
+                            (activeChannelStepLog.hasOutput && stepDetailQ.isFetching
+                              ? 'Memuat detail log...'
+                              : '(Tidak ada detail log tambahan)')}
                         </pre>
                       </div>
                     )}
@@ -1435,7 +1499,7 @@ export function RunInspectorDrawer({
           </aside>
         </div>
       )}
-      {data?.run.reportMarkdown && (
+      {(data?.run.hasReport || data?.run.reportMarkdown) && (
         <ReportPreviewModal
           open={pdfOpen}
           onClose={() => setPdfOpen(false)}

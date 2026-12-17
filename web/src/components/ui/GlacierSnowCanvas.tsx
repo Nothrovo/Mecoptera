@@ -33,10 +33,11 @@ function createParticle(width: number, height: number, randomY: boolean): SnowPa
   };
 }
 
-export function GlacierSnowCanvas() {
+export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -58,7 +59,7 @@ export function GlacierSnowCanvas() {
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = width * dpr;
       canvas.height = height * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -70,6 +71,8 @@ export function GlacierSnowCanvas() {
     }
 
     let rafId = 0;
+    let lastFrameAt = 0;
+    const FRAME_INTERVAL_MS = 1000 / 24;
     const drawCrystal = (p: SnowParticle) => {
       ctx.save();
       ctx.translate(p.x, p.y);
@@ -88,8 +91,9 @@ export function GlacierSnowCanvas() {
       ctx.restore();
     };
 
-    const tick = () => {
-      if (!document.hidden) {
+    const tick = (now: number) => {
+      if (!document.hidden && now - lastFrameAt >= FRAME_INTERVAL_MS) {
+        lastFrameAt = now;
         ctx.clearRect(0, 0, width, height);
         for (let i = 0; i < particles.length; i++) {
           const p = particles[i];
@@ -144,7 +148,8 @@ export function GlacierSnowCanvas() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, []);
+  }, [enabled]);
 
+  if (!enabled) return null;
   return <canvas ref={canvasRef} className="fixed inset-0 w-full h-full pointer-events-none z-[1]" aria-hidden="true" />;
 }

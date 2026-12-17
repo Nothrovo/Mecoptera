@@ -460,6 +460,7 @@ func handleHistoryList(deps Dependencies) http.HandlerFunc {
 			offset = 0
 		}
 		summary := q.Get("summary") == "1" || strings.EqualFold(q.Get("summary"), "true")
+		includeBody := !(q.Get("includeBody") == "0" || strings.EqualFold(q.Get("includeBody"), "false"))
 		items, total, err := db.ListHistoryPaginated(r.Context(), deps.Pool, db.HistoryFilter{
 			Workspace:   q.Get("workspace"),
 			Tenant:      q.Get("tenant"),
@@ -471,6 +472,7 @@ func handleHistoryList(deps Dependencies) http.HandlerFunc {
 			Limit:       limit,
 			Offset:      offset,
 			SummaryOnly: summary,
+			IncludeBody: includeBody,
 		})
 		if err != nil {
 			writeError(w, err)

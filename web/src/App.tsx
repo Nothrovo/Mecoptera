@@ -36,6 +36,18 @@ const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ de
 
 const THEME_STORAGE_KEY = 'diptera.theme.v1';
 const SIDEBAR_STORAGE_KEY = 'diptera.sidebar.open.v1';
+const REDUCED_EFFECTS_STORAGE_KEY = 'mecoptera.ui.reducedEffects';
+
+function readInitialReducedEffects(): boolean {
+  try {
+    const raw = localStorage.getItem(REDUCED_EFFECTS_STORAGE_KEY);
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  } catch {
+    return false;
+  }
+}
 
 function getOSTheme(): ThemeMode {
   try {
@@ -79,6 +91,7 @@ export function App() {
   const qc = useQueryClient();
   const { route, navigate } = useAppRouter();
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [reducedEffects, setReducedEffects] = useState<boolean>(readInitialReducedEffects);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(readInitialSidebar);
   const [workspace, setWorkspace] = useState<WorkspaceKey>('asoc');
   const activeNav: NavKey = route.nav;
@@ -183,6 +196,15 @@ export function App() {
   useEffect(() => {
     document.documentElement.dataset.workspace = workspace;
   }, [workspace]);
+
+  useEffect(() => {
+    document.documentElement.dataset.reducedEffects = reducedEffects ? '1' : '0';
+    try {
+      localStorage.setItem(REDUCED_EFFECTS_STORAGE_KEY, reducedEffects ? '1' : '0');
+    } catch {
+      // ignore storage restriction
+    }
+  }, [reducedEffects]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -345,7 +367,7 @@ export function App() {
   if (authQ.isLoading) {
     return (
       <>
-        <GlacierSnowCanvas />
+        <GlacierSnowCanvas enabled={!reducedEffects} />
         <div className="min-h-dvh bg-transparent flex items-center justify-center text-xs font-mono-tabular text-[var(--muted)]">
           Memuat sesi Mecoptera...
         </div>
@@ -356,7 +378,7 @@ export function App() {
   if (!user) {
     return (
       <>
-        <GlacierSnowCanvas />
+        <GlacierSnowCanvas enabled={!reducedEffects} />
         <LoginView
           onSuccess={() => {
             void qc.invalidateQueries({ queryKey: ['auth-me'] });
@@ -385,7 +407,7 @@ export function App() {
 
   return (
     <>
-      <GlacierSnowCanvas />
+      <GlacierSnowCanvas enabled={!reducedEffects} />
       <div className="min-h-dvh flex flex-col bg-transparent text-[var(--text)]">
       <a
         href="#main-content"
@@ -397,6 +419,8 @@ export function App() {
       <Topbar
         theme={theme}
         onToggleTheme={handleToggleTheme}
+        reducedEffects={reducedEffects}
+        onToggleReducedEffects={() => setReducedEffects((v) => !v)}
         workspace={workspace}
         onSwitchWorkspace={setWorkspace}
         sandboxMode={sandboxMode}
@@ -437,6 +461,7 @@ export function App() {
                     workspace={workspace}
                     isAdmin={isAdmin}
                     sandboxMode={sandboxMode}
+                    sseConnected={sseConnected}
                     onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
                     onToast={pushToast}

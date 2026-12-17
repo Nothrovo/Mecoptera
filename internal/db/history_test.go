@@ -90,3 +90,29 @@ func TestHistorySummaryFilterAndDataKeys(t *testing.T) {
 		t.Fatalf("unexpected summary data: %#v", summaryData)
 	}
 }
+
+func TestBuildHistoryWhereIncludeBodyToggle(t *testing.T) {
+	whereMeta, argsMeta, idxMeta := buildHistoryWhere(HistoryFilter{
+		Workspace:   "asoc",
+		Query:       "ssh",
+		IncludeBody: false,
+	})
+	if strings.Contains(whereMeta, "reportMarkdown") || strings.Contains(whereMeta, "ILIKE") {
+		t.Fatalf("expected metadata-only WHERE without reportMarkdown ILIKE, got: %s", whereMeta)
+	}
+	if len(argsMeta) != 2 || idxMeta != 3 {
+		t.Fatalf("expected 2 args and idx=3, got len=%d idx=%d", len(argsMeta), idxMeta)
+	}
+
+	whereBody, argsBody, idxBody := buildHistoryWhere(HistoryFilter{
+		Workspace:   "asoc",
+		Query:       "ssh",
+		IncludeBody: true,
+	})
+	if !strings.Contains(whereBody, "reportMarkdown") || !strings.Contains(whereBody, "ILIKE") {
+		t.Fatalf("expected full-text reportMarkdown ILIKE when IncludeBody=true, got: %s", whereBody)
+	}
+	if len(argsBody) != 2 || idxBody != 3 {
+		t.Fatalf("expected 2 args and idx=3, got len=%d idx=%d", len(argsBody), idxBody)
+	}
+}

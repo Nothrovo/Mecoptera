@@ -53,6 +53,7 @@ interface QueueViewProps {
   workspace: 'asoc' | 'soc' | 'poc';
   isAdmin: boolean;
   sandboxMode: boolean;
+  sseConnected?: boolean;
   onInspectRun: (runId: string) => void;
   onInspectIP: (ip: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
@@ -96,7 +97,15 @@ function summarizeRawAlert(raw: string): { alertCount: number; ips: string[] } {
   }
 }
 
-export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onInspectIP, onToast }: QueueViewProps) {
+export function QueueView({
+  workspace,
+  isAdmin,
+  sandboxMode,
+  sseConnected = true,
+  onInspectRun,
+  onInspectIP,
+  onToast,
+}: QueueViewProps) {
   const qc = useQueryClient();
 
   const [selectedGPU, setSelectedGPU] = useState('a30');
@@ -113,15 +122,28 @@ export function QueueView({ workspace, isAdmin, sandboxMode, onInspectRun, onIns
   const [hideFinishedRuns, setHideFinishedRuns] = useState(true);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const gpusQ = useQuery({ queryKey: ['gpus'], queryFn: listGPUs, refetchInterval: 10000 });
-  const presetsQ = useQuery({ queryKey: ['presets'], queryFn: listPresets });
-  const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview });
+  const gpusQ = useQuery({
+    queryKey: ['gpus'],
+    queryFn: listGPUs,
+    staleTime: 15_000,
+    refetchInterval: sseConnected ? 60_000 : 10_000,
+    refetchIntervalInBackground: false,
+  });
+  const presetsQ = useQuery({ queryKey: ['presets'], queryFn: listPresets, staleTime: 60_000 });
+  const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview, staleTime: 60_000 });
   const countersQ = useQuery({
     queryKey: ['counters', workspace],
     queryFn: () => getCounters(workspace) as Promise<CounterSnapshot>,
-    refetchInterval: 15000,
+    staleTime: 15_000,
+    refetchInterval: sseConnected ? 60_000 : 15_000,
+    refetchIntervalInBackground: false,
   });
-  const queueQ = useQuery({ queryKey: ['queue', workspace], queryFn: () => listQueue(workspace), refetchInterval: 6000 });
+  const queueQ = useQuery({
+    queryKey: ['queue', workspace],
+    queryFn: () => listQueue(workspace),
+    refetchInterval: sseConnected ? 60_000 : 6_000,
+    refetchIntervalInBackground: false,
+  });
 
   useEffect(() => {
     if (!menuOpen) return;

@@ -271,6 +271,10 @@ export interface StepLogItem {
   input?: Record<string, unknown>;
   promptSent?: string;
   rawOutput?: string;
+  hasInput?: boolean;
+  hasPrompt?: boolean;
+  hasOutput?: boolean;
+  isFallback?: boolean;
   errorMessage?: string;
   createdAt: string;
 }
@@ -403,7 +407,13 @@ export interface ApprovalListResult {
 }
 
 export interface RunDetailResponse {
-  run: PipelineRunSummary & { rawAlert?: string; reportMarkdown?: string; parsedContext?: Record<string, unknown> };
+  run: PipelineRunSummary & {
+    rawAlert?: string;
+    reportMarkdown?: string;
+    hasRawAlert?: boolean;
+    hasReport?: boolean;
+    parsedContext?: Record<string, unknown>;
+  };
   steps: StepLogItem[];
   deliveryChannels: DeliveryChannelState[];
   approval?: ApprovalItem | null;
@@ -871,8 +881,13 @@ export interface RetryStepResponse {
   };
 }
 
-export const getRunDetail = (id: string) => request<RunDetailResponse>(`/api/runs/${id}`);
+export const getRunDetail = (id: string, opts?: { lite?: boolean }) =>
+  request<RunDetailResponse>(`/api/runs/${encodeURIComponent(id)}${opts?.lite ? '?lite=1' : ''}`);
 export const getRunSteps = (id: string) => request<{ runId: string; items: StepLogItem[] }>(`/api/runs/${id}/steps`);
+export const getRunStepDetail = (runId: string, stepId: number) =>
+  request<StepLogItem & { rawAlert?: string }>(
+    `/api/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(String(stepId))}`,
+  );
 export const retryRunStep = (id: string, payload: string | RetryStepPayload = '') => {
   const body: RetryStepPayload = typeof payload === 'string' ? { stepKey: payload } : payload;
   return request<RetryStepResponse>(`/api/runs/${id}/retry-step`, {
@@ -922,6 +937,7 @@ export const listHistory = (
     limit?: number;
     offset?: number;
     summary?: boolean;
+    includeBody?: boolean;
   } = {},
 ) => {
   const sp = new URLSearchParams();
@@ -933,6 +949,8 @@ export const listHistory = (
   if (params.from) sp.set('from', params.from);
   if (params.to) sp.set('to', params.to);
   if (params.summary) sp.set('summary', '1');
+  if (params.includeBody === false) sp.set('includeBody', '0');
+  else if (params.includeBody === true) sp.set('includeBody', '1');
   sp.set('limit', String(params.limit ?? 10));
   sp.set('offset', String(params.offset ?? 0));
   return request<{ items: HistoryEntry[]; total: number; limit: number; offset: number }>(`/api/history?${sp.toString()}`);

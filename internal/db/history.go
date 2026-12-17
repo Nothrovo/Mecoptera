@@ -49,6 +49,7 @@ type HistoryFilter struct {
 	Limit       int
 	Offset      int
 	SummaryOnly bool
+	IncludeBody bool
 }
 
 // RejectionItem represents an open or completed rejection notice for Global Rejection Banner.
@@ -198,14 +199,24 @@ func buildHistoryWhere(f HistoryFilter) (string, []any, int) {
 	}
 	q := strings.TrimSpace(f.Query)
 	if q != "" {
-		where = append(where, fmt.Sprintf(`(
-			LOWER(COALESCE(history_entries.case_name,'')) LIKE LOWER($%d) OR
-			LOWER(COALESCE(history_entries.ticket_number,'')) LIKE LOWER($%d) OR
-			LOWER(COALESCE(history_entries.iris_case_id,'')) LIKE LOWER($%d) OR
-			LOWER(COALESCE(history_entries.tenant,'')) LIKE LOWER($%d) OR
-			LOWER(COALESCE(history_entries.created_by_name,'')) LIKE LOWER($%d) OR
-			COALESCE(history_entries.data->>'reportMarkdown', history_entries.data->>'markdown', '') ILIKE $%d
-		)`, idx, idx, idx, idx, idx, idx))
+		if f.IncludeBody {
+			where = append(where, fmt.Sprintf(`(
+				LOWER(COALESCE(history_entries.case_name,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.ticket_number,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.iris_case_id,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.tenant,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.created_by_name,'')) LIKE LOWER($%d) OR
+				COALESCE(history_entries.data->>'reportMarkdown', history_entries.data->>'markdown', '') ILIKE $%d
+			)`, idx, idx, idx, idx, idx, idx))
+		} else {
+			where = append(where, fmt.Sprintf(`(
+				LOWER(COALESCE(history_entries.case_name,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.ticket_number,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.iris_case_id,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.tenant,'')) LIKE LOWER($%d) OR
+				LOWER(COALESCE(history_entries.created_by_name,'')) LIKE LOWER($%d)
+			)`, idx, idx, idx, idx, idx))
+		}
 		args = append(args, "%"+q+"%")
 		idx++
 	}
@@ -236,7 +247,7 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 
 	if f.SummaryOnly {
 		snippetExpr := "''::text"
-		if q != "" {
+		if q != "" && f.IncludeBody {
 			snippetExpr = "COALESCE(paged.data->>'reportMarkdown', paged.data->>'markdown', '')"
 		}
 		sqlQ := fmt.Sprintf(`

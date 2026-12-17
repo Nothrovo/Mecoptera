@@ -84,6 +84,7 @@ export function useDipteraSSE(
       }
       if (runId) {
         void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+        void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
       }
     };
 
@@ -101,6 +102,7 @@ export function useDipteraSSE(
       }
       if (runId) {
         void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+        void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
       }
       void qc.invalidateQueries({ queryKey: ['rejections'] });
     };
@@ -119,8 +121,10 @@ export function useDipteraSSE(
       void qc.invalidateQueries({ queryKey: ['queue'] });
       if (runId) {
         void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+        void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
       } else {
         void qc.invalidateQueries({ queryKey: ['run-detail'] });
+        void qc.invalidateQueries({ queryKey: ['run-step-detail'] });
       }
     };
 

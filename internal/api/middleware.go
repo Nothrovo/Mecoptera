@@ -5,7 +5,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gz, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return gz
+	},
+}
 
 // SecurityHeadersWithConfig attaches baseline security headers to every HTTP response while allowing same-origin PDF iframe previews.
 func SecurityHeadersWithConfig(cookieSecure bool) func(http.Handler) http.Handler {
@@ -80,11 +88,17 @@ func (g *gzipResponseWriter) decide(status int) {
 	g.Header().Add("Vary", "Accept-Encoding")
 	g.Header().Set("Content-Encoding", "gzip")
 	g.Header().Del("Content-Length")
-	gz, err := gzip.NewWriterLevel(g.ResponseWriter, gzip.DefaultCompression)
-	if err != nil {
-		g.compress = false
-		g.Header().Del("Content-Encoding")
-		return
+	gz, _ := gzipWriterPool.Get().(*gzip.Writer)
+	if gz == nil {
+		var err error
+		gz, err = gzip.NewWriterLevel(g.ResponseWriter, gzip.BestSpeed)
+		if err != nil {
+			g.compress = false
+			g.Header().Del("Content-Encoding")
+			return
+		}
+	} else {
+		gz.Reset(g.ResponseWriter)
 	}
 	g.gz = gz
 }
@@ -123,6 +137,8 @@ func (g *gzipResponseWriter) Flush() {
 func (g *gzipResponseWriter) Close() {
 	if g.compress && g.gz != nil {
 		_ = g.gz.Close()
+		g.gz.Reset(io.Discard)
+		gzipWriterPool.Put(g.gz)
 		g.gz = nil
 	}
 }

@@ -22,6 +22,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		runID := chi.URLParam(r, "id")
+		lite := r.URL.Query().Get("lite") == "1" || strings.EqualFold(r.URL.Query().Get("lite"), "true")
 
 		var detail struct {
 			ID                  string         `json:"id"`
@@ -40,24 +41,39 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			ErrorSummary        string         `json:"errorSummary,omitempty"`
 			RawAlert            string         `json:"rawAlert,omitempty"`
 			ReportMarkdown      string         `json:"reportMarkdown,omitempty"`
+			HasRawAlert         bool           `json:"hasRawAlert,omitempty"`
+			HasReport           bool           `json:"hasReport,omitempty"`
 			StageModelsSnapshot map[string]any `json:"stageModelsSnapshot,omitempty"`
 			CreatedByName       string         `json:"createdByName,omitempty"`
 			CreatedAt           time.Time      `json:"createdAt"`
 			UpdatedAt           time.Time      `json:"updatedAt"`
 			ParsedContext       map[string]any `json:"parsedContext,omitempty"`
 		}
+		rawAlertCol := "COALESCE(raw_alert,'')"
+		reportCol := "COALESCE(report_markdown,'')"
+		ctxCol := "parsed_context_json"
+		if lite {
+			rawAlertCol = "''::text"
+			reportCol = "''::text"
+			ctxCol = "NULL::bytea"
+		}
+
 		var ctxRaw, snapRaw []byte
 		err := deps.Pool.QueryRow(r.Context(), `
 			SELECT id, workspace, mode, COALESCE(tenant,''), COALESCE(ticket_number,''), COALESCE(iris_case_id,''),
 			       COALESCE(case_name,''), COALESCE(classification,''), COALESCE(severity,''), COALESCE(gpu_host_id,''),
 			       status, COALESCE(current_step,''), is_dry_run, COALESCE(error_summary,''),
-			       COALESCE(raw_alert,''), COALESCE(report_markdown,''), stage_models_snapshot,
-			       COALESCE(created_by_name,''), parsed_context_json, created_at, updated_at
+			       `+rawAlertCol+`, `+reportCol+`,
+			       (COALESCE(LENGTH(raw_alert),0) > 0), (COALESCE(LENGTH(report_markdown),0) > 0),
+			       stage_models_snapshot,
+			       COALESCE(created_by_name,''), `+ctxCol+`, created_at, updated_at
 			FROM pipeline_runs WHERE id = $1`, runID).Scan(
 			&detail.ID, &detail.Workspace, &detail.Mode, &detail.Tenant, &detail.TicketNumber, &detail.IRISCaseID,
 			&detail.CaseName, &detail.Classification, &detail.Severity, &detail.GPUHostID,
 			&detail.Status, &detail.CurrentStep, &detail.IsDryRun, &detail.ErrorSummary,
-			&detail.RawAlert, &detail.ReportMarkdown, &snapRaw,
+			&detail.RawAlert, &detail.ReportMarkdown,
+			&detail.HasRawAlert, &detail.HasReport,
+			&snapRaw,
 			&detail.CreatedByName, &ctxRaw, &detail.CreatedAt, &detail.UpdatedAt,
 		)
 		if err != nil {
@@ -89,27 +105,64 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			Input        map[string]any `json:"input,omitempty"`
 			PromptSent   string         `json:"promptSent,omitempty"`
 			RawOutput    string         `json:"rawOutput,omitempty"`
+			HasInput     bool           `json:"hasInput,omitempty"`
+			HasPrompt    bool           `json:"hasPrompt,omitempty"`
+			HasOutput    bool           `json:"hasOutput,omitempty"`
+			IsFallback   bool           `json:"isFallback,omitempty"`
 			ErrorMessage string         `json:"errorMessage,omitempty"`
 			CreatedAt    time.Time      `json:"createdAt"`
 		}
 		steps := []stepLog{}
-		rows, sErr := deps.Pool.Query(r.Context(), `
-			SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
-			       COALESCE(model_used,''), tokens_per_sec, input_redacted_json,
-			       COALESCE(prompt_sent,''), COALESCE(raw_output,''), COALESCE(error_message,''), created_at
-			FROM pipeline_step_logs WHERE run_id = $1 ORDER BY id ASC`, runID)
-		if sErr == nil {
-			for rows.Next() {
-				var s stepLog
-				var inRaw []byte
-				if rows.Scan(&s.ID, &s.StepKey, &s.Attempt, &s.Status, &s.DurationMS, &s.GPUUsed, &s.ModelUsed, &s.TokensPerSec, &inRaw, &s.PromptSent, &s.RawOutput, &s.ErrorMessage, &s.CreatedAt) == nil {
-					if len(inRaw) > 0 {
-						_ = json.Unmarshal(inRaw, &s.Input)
+		if lite {
+			rows, sErr := deps.Pool.Query(r.Context(), `
+				SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
+				       COALESCE(model_used,''), tokens_per_sec,
+				       (input_redacted_json IS NOT NULL),
+				       (COALESCE(LENGTH(prompt_sent),0) > 0),
+				       (COALESCE(LENGTH(raw_output),0) > 0),
+				       (step_key = 'guardrail_markdown' AND (
+				         COALESCE(input_redacted_json->>'aiSource','') = 'deterministic_fallback' OR
+				         COALESCE(raw_output,'') LIKE '%fallback ke template deterministik%'
+				       )),
+				       COALESCE(error_message,''), created_at
+				FROM pipeline_step_logs WHERE run_id = $1 ORDER BY id ASC`, runID)
+			if sErr == nil {
+				for rows.Next() {
+					var s stepLog
+					if rows.Scan(&s.ID, &s.StepKey, &s.Attempt, &s.Status, &s.DurationMS, &s.GPUUsed, &s.ModelUsed, &s.TokensPerSec, &s.HasInput, &s.HasPrompt, &s.HasOutput, &s.IsFallback, &s.ErrorMessage, &s.CreatedAt) == nil {
+						steps = append(steps, s)
 					}
-					steps = append(steps, s)
 				}
+				rows.Close()
 			}
-			rows.Close()
+		} else {
+			rows, sErr := deps.Pool.Query(r.Context(), `
+				SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
+				       COALESCE(model_used,''), tokens_per_sec, input_redacted_json,
+				       COALESCE(prompt_sent,''), COALESCE(raw_output,''), COALESCE(error_message,''), created_at
+				FROM pipeline_step_logs WHERE run_id = $1 ORDER BY id ASC`, runID)
+			if sErr == nil {
+				for rows.Next() {
+					var s stepLog
+					var inRaw []byte
+					if rows.Scan(&s.ID, &s.StepKey, &s.Attempt, &s.Status, &s.DurationMS, &s.GPUUsed, &s.ModelUsed, &s.TokensPerSec, &inRaw, &s.PromptSent, &s.RawOutput, &s.ErrorMessage, &s.CreatedAt) == nil {
+						if len(inRaw) > 0 {
+							_ = json.Unmarshal(inRaw, &s.Input)
+							s.HasInput = len(s.Input) > 0
+						}
+						s.HasPrompt = strings.TrimSpace(s.PromptSent) != ""
+						s.HasOutput = strings.TrimSpace(s.RawOutput) != ""
+						if s.StepKey == "guardrail_markdown" {
+							aiSrc, _ := s.Input["aiSource"].(string)
+							if aiSrc == "deterministic_fallback" || strings.Contains(s.RawOutput, "fallback ke template deterministik") {
+								s.IsFallback = true
+							}
+						}
+						steps = append(steps, s)
+					}
+				}
+				rows.Close()
+			}
 		}
 
 		var channels []delivery.ChannelState
@@ -140,6 +193,68 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			"approval":         approvalObj,
 			"failsafe":         failsafeState,
 		})
+	}
+}
+
+func handleRunStepDetail(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) {
+			return
+		}
+		runID := chi.URLParam(r, "id")
+		stepID, err := strconv.ParseInt(chi.URLParam(r, "stepId"), 10, 64)
+		if err != nil || stepID <= 0 {
+			writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: "stepId tidak valid"})
+			return
+		}
+		var out struct {
+			ID           int64          `json:"id"`
+			StepKey      string         `json:"stepKey"`
+			Attempt      int            `json:"attempt"`
+			Status       string         `json:"status"`
+			DurationMS   int64          `json:"durationMs"`
+			GPUUsed      string         `json:"gpuUsed,omitempty"`
+			ModelUsed    string         `json:"modelUsed,omitempty"`
+			TokensPerSec *float64       `json:"tokensPerSec,omitempty"`
+			Input        map[string]any `json:"input,omitempty"`
+			PromptSent   string         `json:"promptSent,omitempty"`
+			RawOutput    string         `json:"rawOutput,omitempty"`
+			RawAlert     string         `json:"rawAlert,omitempty"`
+			HasInput     bool           `json:"hasInput,omitempty"`
+			HasPrompt    bool           `json:"hasPrompt,omitempty"`
+			HasOutput    bool           `json:"hasOutput,omitempty"`
+			ErrorMessage string         `json:"errorMessage,omitempty"`
+			CreatedAt    time.Time      `json:"createdAt"`
+		}
+		var inRaw []byte
+		err = deps.Pool.QueryRow(r.Context(), `
+			SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
+			       COALESCE(model_used,''), tokens_per_sec, input_redacted_json,
+			       COALESCE(prompt_sent,''), COALESCE(raw_output,''), COALESCE(error_message,''), created_at
+			FROM pipeline_step_logs
+			WHERE run_id = $1 AND id = $2`, runID, stepID).Scan(
+			&out.ID, &out.StepKey, &out.Attempt, &out.Status, &out.DurationMS, &out.GPUUsed,
+			&out.ModelUsed, &out.TokensPerSec, &inRaw, &out.PromptSent, &out.RawOutput,
+			&out.ErrorMessage, &out.CreatedAt,
+		)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeError(w, &auth.APIError{Status: http.StatusNotFound, Message: "Step log tidak ditemukan"})
+				return
+			}
+			writeError(w, err)
+			return
+		}
+		if len(inRaw) > 0 {
+			_ = json.Unmarshal(inRaw, &out.Input)
+			out.HasInput = len(out.Input) > 0
+		}
+		out.HasPrompt = strings.TrimSpace(out.PromptSent) != ""
+		out.HasOutput = strings.TrimSpace(out.RawOutput) != ""
+		if out.StepKey == "parse_alert" {
+			_ = deps.Pool.QueryRow(r.Context(), `SELECT COALESCE(raw_alert,'') FROM pipeline_runs WHERE id = $1`, runID).Scan(&out.RawAlert)
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

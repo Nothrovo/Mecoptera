@@ -95,6 +95,23 @@
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92) 28%, var(--frost-rim-mid) 52%, rgba(255, 255, 255, 0.88) 76%, transparent);
 }
 
+:root[data-reduced-effects="1"] .glass-card {
+  background: var(--surface-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-reduced-effects="1"] .glass-card::before,
+:root[data-reduced-effects="1"] .glass-card::after {
+  display: none;
+}
+
+:root[data-reduced-effects="1"] header {
+  background: var(--surface-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 @keyframes burning-pulse {
   0%,
   100% {

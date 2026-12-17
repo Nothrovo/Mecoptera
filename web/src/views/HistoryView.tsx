@@ -21,6 +21,7 @@ import {
   deleteHistory,
   getHistory,
   getHistoryRawLog,
+  getRunDetail,
   getStudioOverview,
   listHistory,
   listUserDirectory,
@@ -32,6 +33,7 @@ import {
 import { copyToClipboard } from '../lib/clipboard';
 import { resolveCaseAttackerIPs } from '../lib/markdown';
 import { buildIrisCaseUrl, formatIrisID } from '../lib/numbering';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
 import {
@@ -76,6 +78,8 @@ export function HistoryView({
 }) {
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
+  const [searchInBody, setSearchInBody] = useState(false);
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [tenant, setTenant] = useState('all');
   const [mode, setMode] = useState('all');
   const [creator, setCreator] = useState('all');
@@ -96,7 +100,8 @@ export function HistoryView({
     tenant,
     mode,
     creator,
-    search,
+    search: debouncedSearch,
+    searchInBody,
     from: range.from,
     to: range.to,
     pageSize,
@@ -155,7 +160,8 @@ export function HistoryView({
       prev.tenant !== tenant ||
       prev.mode !== mode ||
       prev.creator !== creator ||
-      prev.search !== search ||
+      prev.search !== debouncedSearch ||
+      prev.searchInBody !== searchInBody ||
       prev.from !== range.from ||
       prev.to !== range.to ||
       prev.pageSize !== pageSize;
@@ -164,7 +170,8 @@ export function HistoryView({
       tenant,
       mode,
       creator,
-      search,
+      search: debouncedSearch,
+      searchInBody,
       from: range.from,
       to: range.to,
       pageSize,
@@ -177,7 +184,7 @@ export function HistoryView({
       setPage(1);
       onChangePage?.(1);
     }
-  }, [workspace, tenant, mode, creator, search, range.from, range.to, pageSize, page, onChangePage]);
+  }, [workspace, tenant, mode, creator, debouncedSearch, searchInBody, range.from, range.to, pageSize, page, onChangePage]);
 
   const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview, staleTime: 60_000 });
   const usersQ = useQuery({ queryKey: ['users-directory'], queryFn: listUserDirectory, staleTime: 60_000 });
@@ -188,19 +195,33 @@ export function HistoryView({
   }, [studioQ.data, workspace]);
 
   const histQ = useQuery({
-    queryKey: ['history', 'list', workspace, tenant, mode, creator, search, range.from, range.to, page, pageSize],
+    queryKey: [
+      'history',
+      'list',
+      workspace,
+      tenant,
+      mode,
+      creator,
+      debouncedSearch,
+      searchInBody,
+      range.from,
+      range.to,
+      page,
+      pageSize,
+    ],
     queryFn: () =>
       listHistory({
         workspace,
         tenant,
         mode,
         creator: creator === 'all' ? '' : creator,
-        q: search,
+        q: debouncedSearch,
         from: range.from,
         to: range.to,
         limit: pageSize,
         offset: (page - 1) * pageSize,
         summary: true,
+        includeBody: searchInBody,
       }),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
@@ -272,6 +293,58 @@ export function HistoryView({
   const drawerEntry = resolvedReportId ? reportDetailQ.data ?? summaryEntry : null;
   const drawerMD = drawerEntry?.data?.reportMarkdown ?? drawerEntry?.data?.markdown ?? '';
   const drawerHasReport = Boolean(drawerMD || drawerEntry?.data?.hasReport);
+
+  useEffect(() => {
+    if (page * pageSize >= total) return;
+    const nextPage = page + 1;
+    void qc.prefetchQuery({
+      queryKey: [
+        'history',
+        'list',
+        workspace,
+        tenant,
+        mode,
+        creator,
+        debouncedSearch,
+        searchInBody,
+        range.from,
+        range.to,
+        nextPage,
+        pageSize,
+      ],
+      queryFn: () =>
+        listHistory({
+          workspace,
+          tenant,
+          mode,
+          creator: creator === 'all' ? '' : creator,
+          q: debouncedSearch,
+          from: range.from,
+          to: range.to,
+          limit: pageSize,
+          offset: (nextPage - 1) * pageSize,
+          summary: true,
+          includeBody: searchInBody,
+        }),
+      staleTime: 60_000,
+    });
+  }, [qc, page, pageSize, total, workspace, tenant, mode, creator, debouncedSearch, searchInBody, range.from, range.to]);
+
+  const prefetchHistoryReport = (id: string) => {
+    void qc.prefetchQuery({
+      queryKey: ['history', 'detail', id],
+      queryFn: () => getHistory(id),
+      staleTime: 5 * 60_000,
+    });
+  };
+
+  const prefetchRunInspect = (id: string) => {
+    void qc.prefetchQuery({
+      queryKey: ['run-detail', id],
+      queryFn: () => getRunDetail(id, { lite: true }),
+      staleTime: 5 * 60_000,
+    });
+  };
   const drawerCls = drawerEntry?.data?.reportClassification ?? drawerEntry?.data?.classification ?? '-';
   const drawerIPChips = useMemo(
     () => resolveCaseAttackerIPs(drawerEntry?.data as Record<string, unknown> | undefined, drawerMD),
@@ -294,11 +367,28 @@ export function HistoryView({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari tiket, IRIS ID, nama case, atau isi konten laporan..."
+            placeholder={
+              searchInBody
+                ? 'Cari tiket, IRIS ID, nama case, atau isi konten laporan...'
+                : 'Cari tiket, IRIS ID, nama case, tenant, atau pembuat...'
+            }
             aria-label="Cari riwayat"
             className="w-full h-[38px] pl-9 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
           />
         </div>
+
+        <label
+          title="Default hanya mencari di metadata (super cepat). Centang untuk ikut memindai isi Markdown laporan."
+          className="h-[38px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text-2)] cursor-pointer select-none whitespace-nowrap"
+        >
+          <input
+            type="checkbox"
+            checked={searchInBody}
+            onChange={(e) => setSearchInBody(e.target.checked)}
+            className="rounded border-[var(--line-strong)]"
+          />
+          <span>Cari isi laporan</span>
+        </label>
 
         <DateTimeRangePicker from={range.from} to={range.to} onChange={setRange} />
 
@@ -377,6 +467,7 @@ export function HistoryView({
                   return (
                     <tr
                       key={h.id}
+                      onMouseEnter={() => prefetchHistoryReport(h.id)}
                       onClick={() => openReportDrawer(h.id)}
                       className="hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                     >
@@ -470,6 +561,7 @@ export function HistoryView({
                           )}
                           <button
                             type="button"
+                            onMouseEnter={() => prefetchRunInspect(h.id)}
                             onClick={() => onInspectRun(h.id)}
                             title="Inspeksi Step Eksekusi"
                             aria-label="Inspeksi Step"

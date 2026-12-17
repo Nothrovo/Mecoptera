@@ -1,4 +1,4 @@
-import { LogOut, Moon, Search, ShieldCheck, Sun } from 'lucide-react';
+import { LogOut, Moon, Search, ShieldCheck, Sparkles, Sun, Zap } from 'lucide-react';
 import { avatarUrlForUser, type AuthUser } from '../../lib/api';
 import { UserAvatar } from '../ui/Primitives';
 
@@ -8,6 +8,8 @@ export type WorkspaceKey = 'asoc' | 'soc' | 'poc';
 interface TopbarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
+  reducedEffects: boolean;
+  onToggleReducedEffects: () => void;
   workspace: WorkspaceKey;
   onSwitchWorkspace: (ws: WorkspaceKey) => void;
   sandboxMode: boolean;
@@ -22,6 +24,8 @@ interface TopbarProps {
 export function Topbar({
   theme,
   onToggleTheme,
+  reducedEffects,
+  onToggleReducedEffects,
   workspace,
   onSwitchWorkspace,
   sandboxMode,
@@ -97,6 +101,21 @@ export function Topbar({
             );
           })}
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleReducedEffects}
+          aria-pressed={reducedEffects}
+          aria-label={reducedEffects ? 'Aktifkan efek animasi & blur' : 'Aktifkan mode ringan (nonaktifkan salju & blur)'}
+          title={reducedEffects ? 'Mode Ringan Aktif (Klik untuk efek penuh)' : 'Mode Efek Penuh (Klik untuk Mode Ringan)'}
+          className={`h-[36px] w-[36px] inline-flex items-center justify-center rounded-lg border text-xs font-medium transition-colors ${
+            reducedEffects
+              ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
+              : 'border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]'
+          }`}
+        >
+          {reducedEffects ? <Zap className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
+        </button>
 
         <button
           type="button"
