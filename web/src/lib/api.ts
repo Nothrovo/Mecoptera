@@ -322,6 +322,7 @@ export interface HistoryEntry {
     sourceIps?: string[];
     ipIndicators?: RankedIPIndicator[];
     gpuHostId?: string;
+    hasReport?: boolean;
     warnings?: string[];
     [key: string]: unknown;
   };
@@ -376,6 +377,8 @@ export interface ApprovalItem {
     previousMarkdown?: string;
     lastRevisionReason?: string;
     lastRevisedBy?: string;
+    gpuHostId?: string;
+    hasReport?: boolean;
     sourceIps?: string[];
     ipIndicators?: RankedIPIndicator[];
     [key: string]: unknown;
@@ -918,6 +921,7 @@ export const listHistory = (
     to?: string;
     limit?: number;
     offset?: number;
+    summary?: boolean;
   } = {},
 ) => {
   const sp = new URLSearchParams();
@@ -928,6 +932,7 @@ export const listHistory = (
   if (params.q) sp.set('q', params.q);
   if (params.from) sp.set('from', params.from);
   if (params.to) sp.set('to', params.to);
+  if (params.summary) sp.set('summary', '1');
   sp.set('limit', String(params.limit ?? 10));
   sp.set('offset', String(params.offset ?? 0));
   return request<{ items: HistoryEntry[]; total: number; limit: number; offset: number }>(`/api/history?${sp.toString()}`);
@@ -957,6 +962,7 @@ export const listApprovals = (
     sortDir?: 'desc' | 'asc';
     limit?: number;
     offset?: number;
+    summary?: boolean;
   } = {},
 ) => {
   const sp = new URLSearchParams();
@@ -971,6 +977,7 @@ export const listApprovals = (
   if (params.to) sp.set('to', params.to);
   if (params.sortBy) sp.set('sortBy', params.sortBy);
   if (params.sortDir) sp.set('sortDir', params.sortDir);
+  if (params.summary) sp.set('summary', '1');
   sp.set('limit', String(params.limit ?? 10));
   sp.set('offset', String(params.offset ?? 0));
   return request<ApprovalListResult>(`/api/approvals?${sp.toString()}`);

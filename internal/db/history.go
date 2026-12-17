@@ -39,15 +39,16 @@ type HistoryEntry struct {
 
 // HistoryFilter controls time-range, mode, creator, and full-text report body search on history_entries.
 type HistoryFilter struct {
-	Workspace string
-	Tenant    string
-	Mode      string
-	Creator   string
-	Query     string
-	From      string
-	To        string
-	Limit     int
-	Offset    int
+	Workspace   string
+	Tenant      string
+	Mode        string
+	Creator     string
+	Query       string
+	From        string
+	To          string
+	Limit       int
+	Offset      int
+	SummaryOnly bool
 }
 
 // RejectionItem represents an open or completed rejection notice for Global Rejection Banner.
@@ -231,6 +232,73 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 	}
 
 	queryArgs := append(append([]any(nil), baseArgs...), limit, offset)
+	q := strings.TrimSpace(f.Query)
+
+	if f.SummaryOnly {
+		snippetExpr := "''::text"
+		if q != "" {
+			snippetExpr = "COALESCE(paged.data->>'reportMarkdown', paged.data->>'markdown', '')"
+		}
+		sqlQ := fmt.Sprintf(`
+		WITH paged AS (
+			SELECT id, workspace, mode, tenant, ticket_number, iris_case_id,
+			       case_name, severity, status, created_by_user_id, created_by_name,
+			       reviewed_by_name, approval_status, data, created_at, updated_at
+			FROM history_entries
+			WHERE %s
+			ORDER BY created_at DESC
+			LIMIT $%d OFFSET $%d
+		)
+		SELECT paged.id, paged.workspace, paged.mode,
+		       COALESCE(paged.tenant,''), COALESCE(paged.ticket_number,''), COALESCE(paged.iris_case_id,''),
+		       COALESCE(paged.case_name,''), COALESCE(paged.severity,''), COALESCE(paged.status,''),
+		       COALESCE(paged.created_by_user_id,''), COALESCE(paged.created_by_name,''), COALESCE(paged.reviewed_by_name,''),
+		       COALESCE(paged.approval_status,''),
+		       (COALESCE(LENGTH(pr.raw_alert), 0) > 0 OR COALESCE(LENGTH(paged.data->>'rawAlert'), 0) > 0) AS has_raw_log,
+		       jsonb_build_object(
+		         'ticketNumber', COALESCE(paged.data->>'ticketNumber', ''),
+		         'classification', COALESCE(paged.data->>'classification', paged.data->>'reportClassification', ''),
+		         'reportClassification', COALESCE(paged.data->>'reportClassification', paged.data->>'classification', ''),
+		         'lockedClassification', COALESCE(paged.data->>'lockedClassification', ''),
+		         'gpuHostId', COALESCE(paged.data->>'gpuHostId', ''),
+		         'hasReport', (COALESCE(paged.data->>'reportMarkdown', paged.data->>'markdown', '') <> '')
+		       ) AS data,
+		       %s AS raw_md_for_snippet,
+		       paged.created_at, paged.updated_at
+		FROM paged
+		LEFT JOIN pipeline_runs pr ON pr.id = paged.id
+		ORDER BY paged.created_at DESC`, whereSQL, idx, idx+1, snippetExpr)
+
+		rows, err := pool.Query(ctx, sqlQ, queryArgs...)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer rows.Close()
+
+		out := []HistoryEntry{}
+		for rows.Next() {
+			var h HistoryEntry
+			var dataRaw []byte
+			var snippetMD string
+			if err := rows.Scan(
+				&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
+				&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
+				&h.ReviewedByName, &h.ApprovalStatus, &h.HasRawLog, &dataRaw, &snippetMD, &h.CreatedAt, &h.UpdatedAt,
+			); err != nil {
+				return nil, 0, err
+			}
+			h.Data = map[string]any{}
+			if len(dataRaw) > 0 {
+				_ = json.Unmarshal(dataRaw, &h.Data)
+			}
+			if q != "" && snippetMD != "" {
+				h.MatchSnippet = ExtractReportSnippet(snippetMD, q)
+			}
+			out = append(out, h)
+		}
+		return out, total, rows.Err()
+	}
+
 	sqlQ := fmt.Sprintf(`
 		SELECT history_entries.id, history_entries.workspace, history_entries.mode,
 		       COALESCE(history_entries.tenant,''), COALESCE(history_entries.ticket_number,''), COALESCE(history_entries.iris_case_id,''),
@@ -251,7 +319,6 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 	}
 	defer rows.Close()
 
-	q := strings.TrimSpace(f.Query)
 	out := []HistoryEntry{}
 	for rows.Next() {
 		var h HistoryEntry

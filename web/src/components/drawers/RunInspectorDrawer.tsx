@@ -111,6 +111,12 @@ export function RunInspectorDrawer({
     queryKey: ['run-detail', runId],
     queryFn: () => getRunDetail(runId!),
     enabled: Boolean(runId),
+    staleTime: (q) => {
+      const st = q.state.data?.run?.status ?? '';
+      return ['queued', 'running', 'delivering'].includes(st) || retryWatch?.phase === 'running' ? 0 : 5 * 60_000;
+    },
+    gcTime: 15 * 60_000,
+    refetchOnWindowFocus: false,
     refetchInterval: (q) => {
       const st = q.state.data?.run?.status ?? '';
       return ['queued', 'running', 'delivering'].includes(st) || retryWatch?.phase === 'running' ? 2000 : false;

@@ -187,8 +187,10 @@ export function EmailSenderView({
         from: caseFrom || undefined,
         limit: 50,
         offset: 0,
+        summary: true,
       }),
     enabled: sourceTab === 'history',
+    staleTime: 60_000,
   });
 
   const approvalListQ = useQuery({
@@ -201,18 +203,20 @@ export function EmailSenderView({
         from: caseFrom || undefined,
         limit: 50,
         offset: 0,
+        summary: true,
       }),
     enabled: sourceTab === 'approval',
+    staleTime: 60_000,
   });
 
   const selectableCases = useMemo<SelectableCase[]>(() => {
     if (sourceTab === 'approval') {
       return (approvalListQ.data?.items ?? [])
-        .filter((a) => Boolean(a.data?.reportMarkdown || a.data?.markdown))
+        .filter((a) => Boolean(a.data?.hasReport || a.data?.reportMarkdown || a.data?.markdown))
         .map(mapApprovalToCase);
     }
     return (historyListQ.data?.items ?? [])
-      .filter((h) => Boolean(h.data?.reportMarkdown || h.data?.markdown))
+      .filter((h) => Boolean(h.data?.hasReport || h.data?.reportMarkdown || h.data?.markdown))
       .map(mapHistoryToCase);
   }, [sourceTab, historyListQ.data, approvalListQ.data]);
 

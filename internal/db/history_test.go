@@ -62,3 +62,31 @@ func TestPeriodSinceKey(t *testing.T) {
 		t.Fatalf("year got (%q,%q)", c, sk)
 	}
 }
+
+func TestHistorySummaryFilterAndDataKeys(t *testing.T) {
+	f := HistoryFilter{
+		Workspace:   "asoc",
+		SummaryOnly: true,
+		Limit:       10,
+		Offset:      0,
+	}
+	if !f.SummaryOnly || f.Limit != 10 {
+		t.Fatalf("unexpected filter state: %+v", f)
+	}
+
+	summaryData := NormalizeHistoryData(map[string]any{
+		"ticketNumber":         "ASOC-2026-0001",
+		"classification":       "True Positive",
+		"reportClassification": "True Positive",
+		"hasReport":            true,
+	})
+	if _, hasMD := summaryData["reportMarkdown"]; hasMD {
+		t.Fatalf("NormalizeHistoryData should not invent reportMarkdown on summary rows: %#v", summaryData)
+	}
+	if _, hasLegacyMD := summaryData["markdown"]; hasLegacyMD {
+		t.Fatalf("NormalizeHistoryData should not invent markdown on summary rows: %#v", summaryData)
+	}
+	if summaryData["hasReport"] != true || summaryData["classification"] != "True Positive" {
+		t.Fatalf("unexpected summary data: %#v", summaryData)
+	}
+}

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowDownWideNarrow,
@@ -80,6 +80,21 @@ const NARRATIVE_SECTION_IDS = ['sec1', 'sec5', 'sec6', 'sec7', 'sec8'];
 
 type SortByKey = 'time' | 'case' | 'severity';
 type SortDirKey = 'desc' | 'asc';
+type ApprovalStatusTab = 'pending' | 'all' | 'approved' | 'rejected' | 'expired' | 'cancelled';
+
+function normalizeApprovalStatusTab(raw?: string): ApprovalStatusTab {
+  switch ((raw || '').toLowerCase().trim()) {
+    case 'all':
+    case 'approved':
+    case 'rejected':
+    case 'expired':
+    case 'cancelled':
+    case 'pending':
+      return raw!.toLowerCase().trim() as ApprovalStatusTab;
+    default:
+      return 'pending';
+  }
+}
 
 export function ApprovalView({
   workspace,
@@ -87,7 +102,10 @@ export function ApprovalView({
   irisApiVersion,
   currentUserId,
   initialApprovalId,
+  initialPage = 1,
+  initialStatus,
   onSelectApprovalId,
+  onNavigateState,
   onInspectRun,
   onInspectIP,
   onSendEmail,
@@ -99,7 +117,10 @@ export function ApprovalView({
   irisApiVersion?: 'v2' | 'v3';
   currentUserId?: string;
   initialApprovalId?: string;
+  initialPage?: number;
+  initialStatus?: string;
   onSelectApprovalId?: (id: string | null) => void;
+  onNavigateState?: (opts: { approvalId?: string; approvalStatus?: string; page?: number; replace?: boolean }) => void;
   onInspectRun?: (runId: string) => void;
   onInspectIP: (ip: string) => void;
   onSendEmail?: (target: { source: 'history' | 'approval'; id: string }) => void;
@@ -107,7 +128,7 @@ export function ApprovalView({
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const qc = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<'pending' | 'all' | 'approved' | 'rejected' | 'expired' | 'cancelled'>('pending');
+  const [statusFilter, setStatusFilter] = useState<ApprovalStatusTab>(() => normalizeApprovalStatusTab(initialStatus));
   const [searchQ, setSearchQ] = useState('');
   const [tenantFilter, setTenantFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
@@ -119,9 +140,23 @@ export function ApprovalView({
   const [filterOpen, setFilterOpen] = useState(false);
   const filterPopRef = useRef<HTMLDivElement>(null);
 
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => Math.max(1, initialPage));
   const [pageSize, setPageSize] = useState(10);
   const [selectedId, setSelectedId] = useState<string | null>(initialApprovalId ?? null);
+  const prevFiltersRef = useRef({
+    workspace,
+    statusFilter,
+    searchQ,
+    tenantFilter,
+    severityFilter,
+    classificationFilter,
+    creatorFilter,
+    from: range.from,
+    to: range.to,
+    sortBy,
+    sortDir,
+    pageSize,
+  });
 
   const [editing, setEditing] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
@@ -150,8 +185,8 @@ export function ApprovalView({
   const [showAllIPs, setShowAllIPs] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
-  const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview });
-  const usersQ = useQuery({ queryKey: ['users-directory'], queryFn: listUserDirectory });
+  const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview, staleTime: 60_000 });
+  const usersQ = useQuery({ queryKey: ['users-directory'], queryFn: listUserDirectory, staleTime: 60_000 });
   const gpusQ = useQuery({ queryKey: ['gpus'], queryFn: listGPUs, staleTime: 60_000 });
   const presetsQ = useQuery({ queryKey: ['presets'], queryFn: listPresets, staleTime: 60_000 });
   const tenants = useMemo(() => {
@@ -161,8 +196,14 @@ export function ApprovalView({
   }, [studioQ.data, workspace]);
 
   useEffect(() => {
-    setTenantFilter('all');
-  }, [workspace]);
+    setPage(Math.max(1, initialPage));
+  }, [initialPage]);
+
+  useEffect(() => {
+    if (initialStatus !== undefined) {
+      setStatusFilter(normalizeApprovalStatusTab(initialStatus));
+    }
+  }, [initialStatus]);
 
   useEffect(() => {
     if (initialApprovalId) {
@@ -176,7 +217,41 @@ export function ApprovalView({
   }, [selectedId]);
 
   useEffect(() => {
-    setPage(1);
+    const prev = prevFiltersRef.current;
+    const wsChanged = prev.workspace !== workspace;
+    const filtersChanged =
+      wsChanged ||
+      prev.statusFilter !== statusFilter ||
+      prev.searchQ !== searchQ ||
+      prev.tenantFilter !== tenantFilter ||
+      prev.severityFilter !== severityFilter ||
+      prev.classificationFilter !== classificationFilter ||
+      prev.creatorFilter !== creatorFilter ||
+      prev.from !== range.from ||
+      prev.to !== range.to ||
+      prev.sortBy !== sortBy ||
+      prev.sortDir !== sortDir ||
+      prev.pageSize !== pageSize;
+    prevFiltersRef.current = {
+      workspace,
+      statusFilter,
+      searchQ,
+      tenantFilter,
+      severityFilter,
+      classificationFilter,
+      creatorFilter,
+      from: range.from,
+      to: range.to,
+      sortBy,
+      sortDir,
+      pageSize,
+    };
+    if (wsChanged) {
+      setTenantFilter('all');
+    }
+    if (filtersChanged && page !== 1) {
+      setPage(1);
+    }
   }, [
     workspace,
     statusFilter,
@@ -190,6 +265,7 @@ export function ApprovalView({
     sortBy,
     sortDir,
     pageSize,
+    page,
   ]);
 
   useEffect(() => {
@@ -236,6 +312,7 @@ export function ApprovalView({
   const listQ = useQuery({
     queryKey: [
       'approvals',
+      'list',
       workspace,
       statusFilter,
       searchQ,
@@ -265,8 +342,13 @@ export function ApprovalView({
         sortDir,
         limit: pageSize,
         offset: (page - 1) * pageSize,
+        summary: true,
       }),
-    refetchInterval: 10000,
+    placeholderData: keepPreviousData,
+    staleTime: statusFilter === 'pending' ? 15_000 : 60_000,
+    gcTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    refetchInterval: statusFilter === 'pending' ? 30_000 : false,
   });
 
   const activeFilterCount =
@@ -300,6 +382,12 @@ export function ApprovalView({
     queryKey: ['approvals', 'detail', activeId],
     queryFn: () => getApproval(activeId!),
     enabled: Boolean(activeId),
+    staleTime: (q) => {
+      const st = q.state.data?.approval?.status;
+      return st === 'pending' || st === 'revising' ? 15_000 : 5 * 60_000;
+    },
+    gcTime: 15 * 60_000,
+    refetchOnWindowFocus: false,
     retry: 1,
   });
 
@@ -313,7 +401,7 @@ export function ApprovalView({
       setEditing(false);
       setReason('');
     }
-  }, [detail?.id, detail?.revisionCount]);
+  }, [detail?.id, detail?.revisionCount, detailQ.data?.approval?.updatedAt]);
 
   useEffect(() => {
     const rawGpu = typeof detail?.data?.gpuHostId === 'string' ? detail.data.gpuHostId.trim() : '';
@@ -326,7 +414,7 @@ export function ApprovalView({
   const gpuModelsQ = useQuery({
     queryKey: ['gpu-models', effectiveRevGpu],
     queryFn: () => discoverGPUModels(effectiveRevGpu),
-    enabled: Boolean(activeId && effectiveRevGpu),
+    enabled: Boolean(revPanelOpen && activeId && effectiveRevGpu),
     staleTime: 30_000,
   });
 
@@ -974,6 +1062,10 @@ export function ApprovalView({
               className="w-full p-3 rounded-lg border border-[var(--line-strong)] bg-[var(--bg)] font-mono-tabular text-xs"
             />
           </div>
+        ) : !mdText && detailQ.isFetching ? (
+          <div className="p-8 text-center text-xs font-mono-tabular text-[var(--muted)]">
+            Memuat konten laporan...
+          </div>
         ) : (
           <SafeMarkdown
             markdown={mdText}
@@ -1373,7 +1465,12 @@ export function ApprovalView({
             <button
               key={k}
               type="button"
-              onClick={() => setStatusFilter(k)}
+              onClick={() => {
+                setStatusFilter(k);
+                setSelectedId(null);
+                setPage(1);
+                onNavigateState?.({ approvalStatus: k, page: undefined });
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                 statusFilter === k
                   ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
@@ -1529,7 +1626,10 @@ export function ApprovalView({
                     total={total}
                     page={page}
                     pageSize={pageSize}
-                    onPageChange={setPage}
+                    onPageChange={(next) => {
+                      setPage(next);
+                      onNavigateState?.({ approvalStatus: statusFilter, page: next > 1 ? next : undefined });
+                    }}
                     onPageSizeChange={(n) => setPageSize(n)}
                   />
                 )}

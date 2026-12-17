@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDown,
   Clock,
@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   deleteHistory,
+  getHistory,
   getHistoryRawLog,
   getStudioOverview,
   listHistory,
@@ -48,6 +49,10 @@ export function HistoryView({
   workspace,
   irisBaseUrl,
   irisApiVersion,
+  initialPage = 1,
+  activeReportId,
+  onChangePage,
+  onSelectReport,
   onInspectRun,
   onInspectIP,
   onOpenApproval,
@@ -58,6 +63,10 @@ export function HistoryView({
   workspace: 'asoc' | 'soc' | 'poc';
   irisBaseUrl?: string;
   irisApiVersion?: 'v2' | 'v3';
+  initialPage?: number;
+  activeReportId?: string | null;
+  onChangePage?: (page: number) => void;
+  onSelectReport?: (id: string | null) => void;
   onInspectRun: (runId: string) => void;
   onInspectIP: (ip: string) => void;
   onOpenApproval?: (approvalId: string) => void;
@@ -71,9 +80,10 @@ export function HistoryView({
   const [mode, setMode] = useState('all');
   const [creator, setCreator] = useState('all');
   const [range, setRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => Math.max(1, initialPage));
   const [pageSize, setPageSize] = useState(10);
-  const [drawerEntry, setDrawerEntry] = useState<HistoryEntry | null>(null);
+  const [localReportId, setLocalReportId] = useState<string | null>(null);
+  const resolvedReportId = activeReportId !== undefined ? activeReportId : localReportId;
   const [pdfOpen, setPdfOpen] = useState(false);
   const [copyingLogId, setCopyingLogId] = useState<string | null>(null);
   const [drawerMoreOpen, setDrawerMoreOpen] = useState(false);
@@ -81,11 +91,43 @@ export function HistoryView({
   const [reopenTarget, setReopenTarget] = useState<HistoryEntry | null>(null);
   const [reopenReason, setReopenReason] = useState('');
   const drawerMoreRef = useRef<HTMLDivElement>(null);
+  const prevFiltersRef = useRef({
+    workspace,
+    tenant,
+    mode,
+    creator,
+    search,
+    from: range.from,
+    to: range.to,
+    pageSize,
+  });
+
+  const openReportDrawer = (id: string) => {
+    setPdfOpen(false);
+    if (onSelectReport) {
+      onSelectReport(id);
+    } else {
+      setLocalReportId(id);
+    }
+  };
+
+  const closeReportDrawer = () => {
+    setPdfOpen(false);
+    if (onSelectReport) {
+      onSelectReport(null);
+    } else {
+      setLocalReportId(null);
+    }
+  };
+
+  useEffect(() => {
+    setPage(Math.max(1, initialPage));
+  }, [initialPage]);
 
   useEffect(() => {
     setDrawerMoreOpen(false);
     setShowAllDrawerIPs(false);
-  }, [drawerEntry?.id]);
+  }, [resolvedReportId]);
 
   useEffect(() => {
     if (!drawerMoreOpen) return;
@@ -106,17 +148,39 @@ export function HistoryView({
   }, [drawerMoreOpen]);
 
   useEffect(() => {
-    setTenant('all');
-    setMode('all');
-    setPage(1);
-  }, [workspace]);
+    const prev = prevFiltersRef.current;
+    const wsChanged = prev.workspace !== workspace;
+    const filterChanged =
+      wsChanged ||
+      prev.tenant !== tenant ||
+      prev.mode !== mode ||
+      prev.creator !== creator ||
+      prev.search !== search ||
+      prev.from !== range.from ||
+      prev.to !== range.to ||
+      prev.pageSize !== pageSize;
+    prevFiltersRef.current = {
+      workspace,
+      tenant,
+      mode,
+      creator,
+      search,
+      from: range.from,
+      to: range.to,
+      pageSize,
+    };
+    if (wsChanged) {
+      setTenant('all');
+      setMode('all');
+    }
+    if (filterChanged && page !== 1) {
+      setPage(1);
+      onChangePage?.(1);
+    }
+  }, [workspace, tenant, mode, creator, search, range.from, range.to, pageSize, page, onChangePage]);
 
-  useEffect(() => {
-    setPage(1);
-  }, [workspace, tenant, mode, creator, search, range.from, range.to, pageSize]);
-
-  const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview });
-  const usersQ = useQuery({ queryKey: ['users-directory'], queryFn: listUserDirectory });
+  const studioQ = useQuery({ queryKey: ['studio-overview'], queryFn: getStudioOverview, staleTime: 60_000 });
+  const usersQ = useQuery({ queryKey: ['users-directory'], queryFn: listUserDirectory, staleTime: 60_000 });
   const tenants = useMemo(() => {
     const wp = studioQ.data?.workspaceProfiles.find((w) => w.workspace === workspace);
     if (wp) return wp.tenants ?? [];
@@ -124,7 +188,7 @@ export function HistoryView({
   }, [studioQ.data, workspace]);
 
   const histQ = useQuery({
-    queryKey: ['history', workspace, tenant, mode, creator, search, range.from, range.to, page, pageSize],
+    queryKey: ['history', 'list', workspace, tenant, mode, creator, search, range.from, range.to, page, pageSize],
     queryFn: () =>
       listHistory({
         workspace,
@@ -136,13 +200,27 @@ export function HistoryView({
         to: range.to,
         limit: pageSize,
         offset: (page - 1) * pageSize,
+        summary: true,
       }),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    gcTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const reportDetailQ = useQuery({
+    queryKey: ['history', 'detail', resolvedReportId],
+    queryFn: () => getHistory(resolvedReportId!),
+    enabled: Boolean(resolvedReportId),
+    staleTime: 5 * 60_000,
+    gcTime: 15 * 60_000,
+    refetchOnWindowFocus: false,
   });
 
   const delMut = useMutation({
     mutationFn: deleteHistory,
     onSuccess: () => {
-      setDrawerEntry(null);
+      closeReportDrawer();
       void qc.invalidateQueries({ queryKey: ['history'] });
       onToast('success', 'Entri riwayat dihapus & dicatat di Audit Trail');
     },
@@ -154,7 +232,7 @@ export function HistoryView({
     onSuccess: (r) => {
       setReopenTarget(null);
       setReopenReason('');
-      setDrawerEntry(null);
+      closeReportDrawer();
       void qc.invalidateQueries({ queryKey: ['approvals'] });
       void qc.invalidateQueries({ queryKey: ['history'] });
       void qc.invalidateQueries({ queryKey: ['queue'] });
@@ -190,7 +268,10 @@ export function HistoryView({
 
   const items = histQ.data?.items ?? [];
   const total = histQ.data?.total ?? items.length;
+  const summaryEntry = resolvedReportId ? items.find((x) => x.id === resolvedReportId) ?? null : null;
+  const drawerEntry = resolvedReportId ? reportDetailQ.data ?? summaryEntry : null;
   const drawerMD = drawerEntry?.data?.reportMarkdown ?? drawerEntry?.data?.markdown ?? '';
+  const drawerHasReport = Boolean(drawerMD || drawerEntry?.data?.hasReport);
   const drawerCls = drawerEntry?.data?.reportClassification ?? drawerEntry?.data?.classification ?? '-';
   const drawerIPChips = useMemo(
     () => resolveCaseAttackerIPs(drawerEntry?.data as Record<string, unknown> | undefined, drawerMD),
@@ -296,7 +377,7 @@ export function HistoryView({
                   return (
                     <tr
                       key={h.id}
-                      onClick={() => setDrawerEntry(h)}
+                      onClick={() => openReportDrawer(h.id)}
                       className="hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                     >
                       <td className="py-3 px-4 font-mono-tabular text-[var(--muted)] whitespace-nowrap">
@@ -352,7 +433,7 @@ export function HistoryView({
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setDrawerEntry(h)}
+                            onClick={() => openReportDrawer(h.id)}
                             className="h-[30px] px-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text)]"
                           >
                             Buka
@@ -410,7 +491,10 @@ export function HistoryView({
             total={total}
             page={page}
             pageSize={pageSize}
-            onPageChange={setPage}
+            onPageChange={(next) => {
+              setPage(next);
+              onChangePage?.(next);
+            }}
             onPageSizeChange={(n) => setPageSize(n)}
           />
         )}
@@ -418,16 +502,13 @@ export function HistoryView({
 
       {/* Slide-Over Report Markdown Drawer */}
       <SlideDrawer
-        open={Boolean(drawerEntry)}
-        onClose={() => {
-          setDrawerEntry(null);
-          setPdfOpen(false);
-        }}
+        open={Boolean(resolvedReportId)}
+        onClose={closeReportDrawer}
         title={drawerEntry?.caseName || 'Detail Laporan'}
         subtitle={
           drawerEntry
             ? `${drawerEntry.ticketNumber || drawerEntry.id} · IRIS ${formatIrisID(drawerEntry.irisCaseId)} · ${drawerCls}`
-            : undefined
+            : resolvedReportId || undefined
         }
         wide
         resizable
@@ -437,7 +518,15 @@ export function HistoryView({
         defaultWidth={768}
         storageKey="mecoptera.drawer.history.w"
       >
-        {drawerEntry && (
+        {!drawerEntry ? (
+          <div className="p-8 text-center text-xs font-mono-tabular text-[var(--muted)]">
+            {reportDetailQ.isError
+              ? reportDetailQ.error instanceof Error
+                ? reportDetailQ.error.message
+                : 'Gagal memuat detail laporan.'
+              : 'Memuat detail laporan...'}
+          </div>
+        ) : (
           <div className="space-y-4">
             <div className="pb-3 border-b border-[var(--line)] space-y-2.5">
               {/* Row 1: Badges + Analis metadata + IRIS link */}
@@ -476,7 +565,7 @@ export function HistoryView({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--line)]/60">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="inline-flex items-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] divide-x divide-[var(--line)] overflow-hidden">
-                    {drawerMD && (
+                    {drawerHasReport && (
                       <>
                         <button
                           type="button"
@@ -496,18 +585,20 @@ export function HistoryView({
                         </a>
                       </>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void copyToClipboard(drawerMD).then((ok) =>
-                          onToast(ok ? 'success' : 'error', ok ? 'Markdown laporan disalin' : 'Gagal menyalin Markdown'),
-                        );
-                      }}
-                      className="h-[32px] inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] transition-colors"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      Salin MD
-                    </button>
+                    {drawerMD && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void copyToClipboard(drawerMD).then((ok) =>
+                            onToast(ok ? 'success' : 'error', ok ? 'Markdown laporan disalin' : 'Gagal menyalin Markdown'),
+                          );
+                        }}
+                        className="h-[32px] inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        Salin MD
+                      </button>
+                    )}
                     {drawerEntry.hasRawLog && (
                       <button
                         type="button"
@@ -524,8 +615,9 @@ export function HistoryView({
                   <button
                     type="button"
                     onClick={() => {
-                      setDrawerEntry(null);
-                      onInspectRun(drawerEntry.id);
+                      const targetId = drawerEntry.id;
+                      setLocalReportId(null);
+                      onInspectRun(targetId);
                     }}
                     className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
                   >
@@ -547,12 +639,12 @@ export function HistoryView({
                       </button>
                     )}
 
-                  {drawerMD && onSendEmail && (
+                  {drawerHasReport && onSendEmail && (
                     <button
                       type="button"
                       onClick={() => {
                         const targetId = drawerEntry.id;
-                        setDrawerEntry(null);
+                        setLocalReportId(null);
                         onSendEmail({ source: 'history', id: targetId });
                       }}
                       title="Kirim laporan case ini via email ke alamat default atau email khusus tenant"
@@ -568,7 +660,7 @@ export function HistoryView({
                       type="button"
                       onClick={() => {
                         const target = drawerEntry;
-                        setDrawerEntry(null);
+                        setLocalReportId(null);
                         onRepeatCase({
                           workspace: target.workspace,
                           tenant: target.tenant,
@@ -673,6 +765,10 @@ export function HistoryView({
             <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-4">
               {drawerMD ? (
                 <SafeMarkdown markdown={drawerMD} />
+              ) : reportDetailQ.isFetching ? (
+                <div className="py-8 text-center text-xs font-mono-tabular text-[var(--muted)]">
+                  Memuat konten laporan...
+                </div>
               ) : (
                 <div className="text-xs text-[var(--muted)] italic">Tidak ada konten Markdown pada entri ini.</div>
               )}
@@ -681,7 +777,7 @@ export function HistoryView({
         )}
       </SlideDrawer>
 
-      {drawerEntry && drawerMD && (
+      {drawerEntry && drawerHasReport && (
         <ReportPreviewModal
           open={pdfOpen}
           onClose={() => setPdfOpen(false)}

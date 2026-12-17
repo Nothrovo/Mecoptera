@@ -28,6 +28,7 @@ func handleApprovalsList(deps Dependencies) http.HandlerFunc {
 		if offset < 0 {
 			offset = 0
 		}
+		summary := q.Get("summary") == "1" || strings.EqualFold(q.Get("summary"), "true")
 		res, err := deps.Approvals.ListFiltered(r.Context(), approval.ApprovalListFilter{
 			Workspace:      q.Get("workspace"),
 			Status:         q.Get("status"),
@@ -42,6 +43,7 @@ func handleApprovalsList(deps Dependencies) http.HandlerFunc {
 			SortDir:        q.Get("sortDir"),
 			Limit:          limit,
 			Offset:         offset,
+			SummaryOnly:    summary,
 		})
 		if err != nil {
 			writeError(w, err)

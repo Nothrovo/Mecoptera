@@ -90,7 +90,7 @@ export function App() {
   );
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
-  const [inspectRunId, setInspectRunId] = useState<string | null>(null);
+  const [inspectRunId, setInspectRunId] = useState<string | null>(() => route.inspectRunId ?? null);
   const [inspectIP, setInspectIP] = useState<string | null>(null);
   const [actorInitialQuery, setActorInitialQuery] = useState<string>(() => route.query ?? '');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -102,6 +102,12 @@ export function App() {
       setActorInitialQuery(route.query);
     }
   }, [route.nav, route.query]);
+
+  useEffect(() => {
+    if (route.nav === 'history') {
+      setInspectRunId(route.inspectRunId ?? null);
+    }
+  }, [route.nav, route.inspectRunId]);
 
   const pushToast = useCallback(
     (
@@ -288,9 +294,10 @@ export function App() {
   });
 
   const approvalsQ = useQuery({
-    queryKey: ['approvals', workspace, 'pending'],
-    queryFn: () => listApprovals({ workspace, status: 'pending' }),
+    queryKey: ['approvals', 'badge', workspace],
+    queryFn: () => listApprovals({ workspace, status: 'pending', limit: 1, summary: true }),
     enabled: isAuthenticated,
+    staleTime: 15_000,
     refetchInterval: sseConnected ? 60000 : 12000,
     refetchIntervalInBackground: false,
   });
@@ -440,7 +447,25 @@ export function App() {
                     workspace={workspace}
                     irisBaseUrl={workspaceIrisBaseUrl}
                     irisApiVersion={workspaceIrisApiVersion}
-                    onInspectRun={setInspectRunId}
+                    initialPage={route.page ?? 1}
+                    activeReportId={route.reportId ?? null}
+                    onChangePage={(p) =>
+                      navigate('history', {
+                        page: p > 1 ? p : undefined,
+                      })
+                    }
+                    onSelectReport={(id) =>
+                      navigate('history', {
+                        reportId: id ?? undefined,
+                        page: route.page && route.page > 1 ? route.page : undefined,
+                      })
+                    }
+                    onInspectRun={(id) =>
+                      navigate('history', {
+                        inspectRunId: id,
+                        page: route.page && route.page > 1 ? route.page : undefined,
+                      })
+                    }
                     onInspectIP={setInspectIP}
                     onOpenApproval={(approvalId) => navigate('approvals', { approvalId })}
                     onSendEmail={({ source, id }) => navigate('email', { emailSource: source, emailId: id })}
@@ -455,9 +480,17 @@ export function App() {
                     irisApiVersion={workspaceIrisApiVersion}
                     currentUserId={user.id}
                     initialApprovalId={route.approvalId}
+                    initialPage={route.page ?? 1}
+                    initialStatus={route.approvalStatus}
                     onSelectApprovalId={(id) =>
-                      navigate('approvals', { approvalId: id ?? undefined, replace: true })
+                      navigate('approvals', {
+                        approvalId: id ?? undefined,
+                        approvalStatus: route.approvalStatus,
+                        page: route.page && route.page > 1 ? route.page : undefined,
+                        replace: true,
+                      })
                     }
+                    onNavigateState={(next) => navigate('approvals', next)}
                     onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
                     onSendEmail={({ source, id }) => navigate('email', { emailSource: source, emailId: id })}
@@ -534,7 +567,19 @@ export function App() {
       />
 
       <ActorQuickDrawer ipQuery={inspectIP} onClose={() => setInspectIP(null)} />
-      <RunInspectorDrawer runId={inspectRunId} onClose={() => setInspectRunId(null)} onToast={pushToast} />
+      <RunInspectorDrawer
+        runId={inspectRunId}
+        onClose={() => {
+          setInspectRunId(null);
+          if (route.nav === 'history' && route.inspectRunId) {
+            navigate('history', {
+              page: route.page && route.page > 1 ? route.page : undefined,
+              replace: true,
+            });
+          }
+        }}
+        onToast={pushToast}
+      />
       <div className="fixed bottom-4 right-4 z-50 w-[390px] max-w-[calc(100vw-2rem)] flex flex-col gap-2.5 pointer-events-none">
         <RejectionBanner
           items={rejectionsQ.data?.items ?? []}

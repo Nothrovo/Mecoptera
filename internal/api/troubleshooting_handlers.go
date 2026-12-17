@@ -121,7 +121,10 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 		if deps.Approvals != nil {
 			var aprID string
 			if deps.Pool.QueryRow(r.Context(), `SELECT id FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&aprID) == nil {
-				approvalObj, _ = deps.Approvals.Get(r.Context(), aprID)
+				if apr, aprErr := deps.Approvals.Get(r.Context(), aprID); aprErr == nil && apr != nil {
+					apr.Data = nil
+					approvalObj = apr
+				}
 			}
 		}
 

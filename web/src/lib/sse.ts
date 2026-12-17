@@ -74,40 +74,64 @@ export function useDipteraSSE(
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
 
-    const refreshQueue = () => {
+    const invalidateByRunPayload = (ev: MessageEvent<string>, includeHistoryList: boolean) => {
+      const payload = parseEventPayload<Record<string, unknown>>(ev);
+      const runId = typeof payload?.runId === 'string' ? payload.runId : '';
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['counters'] });
-      void qc.invalidateQueries({ queryKey: ['history'] });
-      void qc.invalidateQueries({ queryKey: ['run-detail'] });
+      if (includeHistoryList) {
+        void qc.invalidateQueries({ queryKey: ['history', 'list'] });
+      }
+      if (runId) {
+        void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      }
     };
 
-    const refreshApprovals = () => {
-      void qc.invalidateQueries({ queryKey: ['approvals'] });
+    const invalidateApprovalsFromPayload = (payload: Record<string, unknown> | null, includeHistory = true) => {
+      const approvalId = typeof payload?.approvalId === 'string' ? payload.approvalId : '';
+      const runId = typeof payload?.runId === 'string' ? payload.runId : '';
+      void qc.invalidateQueries({ queryKey: ['approvals', 'list'] });
+      void qc.invalidateQueries({ queryKey: ['approvals', 'badge'] });
+      if (approvalId) {
+        void qc.invalidateQueries({ queryKey: ['approvals', 'detail', approvalId] });
+      }
       void qc.invalidateQueries({ queryKey: ['queue'] });
-      void qc.invalidateQueries({ queryKey: ['history'] });
-      void qc.invalidateQueries({ queryKey: ['run-detail'] });
+      if (includeHistory) {
+        void qc.invalidateQueries({ queryKey: ['history', 'list'] });
+      }
+      if (runId) {
+        void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      }
       void qc.invalidateQueries({ queryKey: ['rejections'] });
     };
 
     const refreshRejections = () => {
       void qc.invalidateQueries({ queryKey: ['rejections'] });
-      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      void qc.invalidateQueries({ queryKey: ['approvals', 'list'] });
+      void qc.invalidateQueries({ queryKey: ['approvals', 'badge'] });
     };
 
-    const refreshDelivery = () => {
-      void qc.invalidateQueries({ queryKey: ['approvals'] });
-      void qc.invalidateQueries({ queryKey: ['run-detail'] });
-      void qc.invalidateQueries({ queryKey: ['queue'] });
-    };
-
-    es.addEventListener('queue.updated', refreshQueue);
-    es.addEventListener('queue.halted', refreshQueue);
-    es.addEventListener('run.step', refreshQueue);
-    es.addEventListener('counters.updated', () => void qc.invalidateQueries({ queryKey: ['counters'] }));
-    es.addEventListener('history.updated', () => void qc.invalidateQueries({ queryKey: ['history'] }));
-    es.addEventListener('approval.created', (ev: MessageEvent<string>) => {
-      refreshApprovals();
+    const refreshDelivery = (ev: MessageEvent<string>) => {
       const payload = parseEventPayload<Record<string, unknown>>(ev);
+      const runId = typeof payload?.runId === 'string' ? payload.runId : '';
+      void qc.invalidateQueries({ queryKey: ['approvals', 'list'] });
+      void qc.invalidateQueries({ queryKey: ['approvals', 'detail'] });
+      void qc.invalidateQueries({ queryKey: ['queue'] });
+      if (runId) {
+        void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
+      } else {
+        void qc.invalidateQueries({ queryKey: ['run-detail'] });
+      }
+    };
+
+    es.addEventListener('queue.updated', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, true));
+    es.addEventListener('queue.halted', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, false));
+    es.addEventListener('run.step', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, false));
+    es.addEventListener('counters.updated', () => void qc.invalidateQueries({ queryKey: ['counters'] }));
+    es.addEventListener('history.updated', () => void qc.invalidateQueries({ queryKey: ['history', 'list'] }));
+    es.addEventListener('approval.created', (ev: MessageEvent<string>) => {
+      const payload = parseEventPayload<Record<string, unknown>>(ev);
+      invalidateApprovalsFromPayload(payload, true);
       if (payload) {
         approvalEventRef.current?.({
           eventType: 'approval.created',
@@ -121,10 +145,12 @@ export function useDipteraSSE(
         });
       }
     });
-    es.addEventListener('approval.updated', refreshApprovals);
+    es.addEventListener('approval.updated', (ev: MessageEvent<string>) => {
+      invalidateApprovalsFromPayload(parseEventPayload<Record<string, unknown>>(ev), true);
+    });
     es.addEventListener('approval.decided', (ev: MessageEvent<string>) => {
-      refreshApprovals();
       const payload = parseEventPayload<Record<string, unknown>>(ev);
+      invalidateApprovalsFromPayload(payload, true);
       if (payload) {
         approvalEventRef.current?.({
           eventType: 'approval.decided',
@@ -140,10 +166,12 @@ export function useDipteraSSE(
         });
       }
     });
-    es.addEventListener('approval.revised', refreshApprovals);
+    es.addEventListener('approval.revised', (ev: MessageEvent<string>) => {
+      invalidateApprovalsFromPayload(parseEventPayload<Record<string, unknown>>(ev), false);
+    });
     es.addEventListener('approval.reopened', (ev: MessageEvent<string>) => {
-      refreshApprovals();
       const payload = parseEventPayload<Record<string, unknown>>(ev);
+      invalidateApprovalsFromPayload(payload, true);
       if (payload) {
         approvalEventRef.current?.({
           eventType: 'approval.reopened',
@@ -163,7 +191,9 @@ export function useDipteraSSE(
         window.dispatchEvent(new CustomEvent<SSERevisionProgress>('mecoptera:revision-progress', { detail: payload }));
       }
     });
-    es.addEventListener('approval.expired', refreshApprovals);
+    es.addEventListener('approval.expired', (ev: MessageEvent<string>) => {
+      invalidateApprovalsFromPayload(parseEventPayload<Record<string, unknown>>(ev), true);
+    });
     es.addEventListener('rejection.created', refreshRejections);
     es.addEventListener('rejection.updated', refreshRejections);
     es.addEventListener('delivery.updated', refreshDelivery);

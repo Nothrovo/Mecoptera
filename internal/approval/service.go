@@ -201,6 +201,7 @@ type ApprovalListFilter struct {
 	SortDir        string // "desc" | "asc"
 	Limit          int
 	Offset         int
+	SummaryOnly    bool
 }
 
 // List queries approvals filtered by workspace, status, and search query, plus status counts.
@@ -323,16 +324,28 @@ func (s *Service) ListFiltered(ctx context.Context, f ApprovalListFilter) (Appro
 		return res, err
 	}
 
+	dataSelect := "data"
+	if f.SummaryOnly {
+		dataSelect = `jsonb_build_object(
+			'ticketNumber', COALESCE(data->>'ticketNumber', ''),
+			'classification', COALESCE(data->>'classification', data->>'lockedClassification', data->>'reportClassification', ''),
+			'lockedClassification', COALESCE(data->>'lockedClassification', ''),
+			'reportClassification', COALESCE(data->>'reportClassification', data->>'classification', ''),
+			'gpuHostId', COALESCE(data->>'gpuHostId', ''),
+			'hasReport', (COALESCE(data->>'reportMarkdown', data->>'markdown', '') <> '')
+		) AS data`
+	}
+
 	queryArgs := append(append([]any(nil), args...), limit, offset)
 	sqlQ := fmt.Sprintf(`
 		SELECT id, workspace, status, COALESCE(job_id,''), COALESCE(iris_case_id,''), COALESCE(case_name,''),
 		       COALESCE(tenant,''), COALESCE(severity,''), COALESCE(created_by_user_id,''), COALESCE(created_by_name,''),
 		       COALESCE(decided_by_user_id,''), COALESCE(decided_by,''), decided_at, COALESCE(decision,''),
-		       COALESCE(reason,''), deadline_at, expired_at, revision_count, data, created_at, updated_at
+		       COALESCE(reason,''), deadline_at, expired_at, revision_count, %s, created_at, updated_at
 		FROM approvals
 		WHERE %s
 		ORDER BY %s
-		LIMIT $%d OFFSET $%d`, whereSQL, orderSQL, idx, idx+1)
+		LIMIT $%d OFFSET $%d`, dataSelect, whereSQL, orderSQL, idx, idx+1)
 
 	rows, err := s.pool.Query(ctx, sqlQ, queryArgs...)
 	if err != nil {
