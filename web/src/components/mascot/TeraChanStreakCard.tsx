@@ -34,7 +34,7 @@ interface SpriteMeta {
 
 type WIBTimeSlot = 'morning' | 'day' | 'night';
 
-const STORAGE_KEY = 'diptera_mascot_character';
+const STORAGE_KEY = 'mecoptera_mascot_character';
 const DEFER_PRELOAD_DELAY_MS = 1200;
 const POKE_COMBO_WINDOW_MS = 6000;
 
@@ -699,9 +699,9 @@ const POKE_POOL: Record<CharacterId, PokeReaction[]> = {
 function readInitialCharacter(): CharacterId {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    return saved === 'femme' ? 'femme' : 'tera';
+    return saved === 'tera' ? 'tera' : 'femme';
   } catch {
-    return 'tera';
+    return 'femme';
   }
 }
 

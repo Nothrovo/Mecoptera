@@ -1,5 +1,6 @@
-import { LogOut, Moon, Search, ShieldCheck, Sparkles, Sun, Zap } from 'lucide-react';
+import { LogOut, Moon, Search, Sparkles, Sun, Zap } from 'lucide-react';
 import { avatarUrlForUser, type AuthUser } from '../../lib/api';
+import { MecopteraIcon } from '../ui/BrandIcons';
 import { UserAvatar } from '../ui/Primitives';
 
 export type ThemeMode = 'light' | 'dark';
@@ -52,7 +53,7 @@ export function Topbar({
               sidebarOpen ? '' : 'ring-2 ring-[var(--ws-accent-line)]'
             }`}
           >
-            <ShieldCheck className="w-4 h-4 transition-transform duration-200 group-hover:scale-105" />
+            <MecopteraIcon className="w-5 h-5 transition-transform duration-200 group-hover:scale-105" />
           </span>
           <span className="text-base font-bold tracking-tight text-[var(--text)] font-display">Mecoptera</span>
         </button>

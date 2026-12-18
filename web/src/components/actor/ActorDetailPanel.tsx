@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { copyToClipboard } from '../../lib/clipboard';
 import { getHistory, type ActorSearchResponse, type HistoryEntry } from '../../lib/api';
 import { EmptyState, SafeMarkdown, SectionCard, SeverityBadge, SlideDrawer, StatusPill } from '../ui/Primitives';
+import { MecopteraIcon, NeuropteraIcon } from '../ui/BrandIcons';
 
 export function ActorDetailPanel({
   data,
@@ -73,7 +74,10 @@ export function ActorDetailPanel({
         </div>
 
         <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)]">
-          <div className="text-xs text-[var(--muted)]">Kemunculan di Mecoptera</div>
+          <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
+            <MecopteraIcon className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" />
+            <span>Kemunculan di Mecoptera</span>
+          </div>
           <div className="text-2xl font-bold font-mono-tabular text-[var(--text)] mt-1">
             {data?.summary.uniqueCases ?? 0} Case
           </div>
@@ -83,7 +87,10 @@ export function ActorDetailPanel({
         </div>
 
         <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)] flex flex-col justify-between">
-          <div className="text-xs text-[var(--muted)]">Profil Neuroptera</div>
+          <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
+            <NeuropteraIcon className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
+            <span>Profil Neuroptera</span>
+          </div>
           {data?.neuropteraUrl ? (
             <a
               href={data.neuropteraUrl}
@@ -91,8 +98,9 @@ export function ActorDetailPanel({
               rel="noreferrer"
               className="mt-2 h-[36px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
             >
-              Buka di Neuroptera
-              <ExternalLink className="w-3.5 h-3.5" />
+              <NeuropteraIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Buka di Neuroptera</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
             </a>
           ) : (
             <span className="text-xs text-[var(--muted)] mt-2">

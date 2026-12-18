@@ -14,6 +14,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ActorDetailPanel } from '../components/actor/ActorDetailPanel';
 import { EmptyState, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
+import { MecopteraIcon, NeuropteraIcon } from '../components/ui/BrandIcons';
 import { backfillActors, searchActor, searchActorsBatch, type ActorBatchSearchItem } from '../lib/api';
 import { copyToClipboard } from '../lib/clipboard';
 
@@ -436,7 +437,10 @@ export function ActorSearchView({
               </div>
             </div>
             <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-3.5 shadow-[var(--shadow)]">
-              <div className="text-xs text-[var(--muted)]">Pernah Tercatat di Mecoptera</div>
+              <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
+                <MecopteraIcon className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" />
+                <span>Pernah Tercatat di Mecoptera</span>
+              </div>
               <div className="text-2xl font-bold font-mono-tabular text-[var(--ws-accent-text)] mt-0.5">
                 {batchQ.isLoading ? '...' : batchData?.totals.seenInDipteraCount ?? 0}
               </div>
@@ -592,9 +596,9 @@ export function ActorSearchView({
                                   rel="noreferrer"
                                   onClick={(e) => e.stopPropagation()}
                                   title="Buka di Neuroptera"
-                                  className="text-[var(--muted)] hover:text-[var(--ws-accent-text)]"
+                                  className="text-[var(--muted)] hover:text-[var(--green)] transition-colors"
                                 >
-                                  <ExternalLink className="w-3 h-3" />
+                                  <NeuropteraIcon className="w-3.5 h-3.5" />
                                 </a>
                               )}
                             </div>
@@ -730,10 +734,11 @@ export function ActorSearchView({
                       href={selectedSummaryItem.neuropteraUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
                     >
-                      Neuroptera
-                      <ExternalLink className="w-3 h-3" />
+                      <NeuropteraIcon className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
+                      <span>Neuroptera</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
                     </a>
                   )}
                   <button

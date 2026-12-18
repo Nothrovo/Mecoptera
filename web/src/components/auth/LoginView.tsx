@@ -7,11 +7,11 @@ import {
   Layers,
   LogIn,
   Moon,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { login, type AuthUser } from '../../lib/api';
+import { MecopteraIcon } from '../ui/BrandIcons';
 
 export interface LoginHealthStatus {
   status: 'checking' | 'online' | 'offline';
@@ -76,7 +76,7 @@ export function LoginView({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-xl bg-[var(--ws-accent-soft)] border border-[var(--ws-accent-line)] flex items-center justify-center text-[var(--ws-accent-text)] shrink-0">
-                  <ShieldCheck className="w-5 h-5" />
+                  <MecopteraIcon className="w-6 h-6" />
                 </div>
                 <div>
                   <h1 className="text-xl font-bold tracking-tight text-[var(--text)] font-display">Mecoptera</h1>

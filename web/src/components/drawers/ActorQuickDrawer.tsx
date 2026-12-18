@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, Globe2, ShieldAlert } from 'lucide-react';
 import { searchActor } from '../../lib/api';
 import { EmptyState, SeverityBadge, SlideDrawer, StatusPill } from '../ui/Primitives';
+import { NeuropteraIcon } from '../ui/BrandIcons';
 
 export function ActorQuickDrawer({
   ipQuery,
@@ -76,8 +77,9 @@ export function ActorQuickDrawer({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
               >
-                Buka di Neuroptera
-                <ExternalLink className="w-3.5 h-3.5" />
+                <NeuropteraIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Buka di Neuroptera</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
               </a>
             )}
           </div>

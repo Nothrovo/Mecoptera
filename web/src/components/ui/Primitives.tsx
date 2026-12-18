@@ -15,6 +15,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { renderSafeMarkdownHTML } from '../../lib/markdown';
+import { DipteraIcon, MecopteraIcon } from './BrandIcons';
 
 export function SeverityBadge({ severity }: { severity?: string }) {
   const s = (severity || 'Medium').toLowerCase();
@@ -91,11 +92,16 @@ export function SourceEngineBadge({
   return (
     <span
       title={label}
-      className={`inline-flex items-center rounded-full font-mono-tabular border ${cls} ${
+      className={`inline-flex items-center gap-1.5 rounded-full font-mono-tabular border ${cls} ${
         compact ? 'px-2 py-0.5 text-[10px] font-semibold' : 'px-2.5 py-0.5 text-[11px] font-semibold'
       }`}
     >
-      {label}
+      {isDiptera ? (
+        <DipteraIcon className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+      ) : (
+        <MecopteraIcon className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+      )}
+      <span>{label}</span>
     </span>
   );
 }
