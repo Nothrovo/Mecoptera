@@ -72,12 +72,30 @@ func (d *GoogleDriveClient) UpsertGoogleDoc(
 	htmlContent string,
 	sandboxMode bool,
 ) (fileID string, webURL string, simulated bool, err error) {
+	return d.UpsertGoogleDocWithID(ctx, accessToken, folderID, "", title, htmlContent, sandboxMode)
+}
+
+// UpsertGoogleDocWithID updates an existing Google Doc directly by existingFileID (when non-empty),
+// or finds/creates one in folderID from HTML.
+func (d *GoogleDriveClient) UpsertGoogleDocWithID(
+	ctx context.Context,
+	accessToken string,
+	folderID string,
+	existingFileID string,
+	title string,
+	htmlContent string,
+	sandboxMode bool,
+) (fileID string, webURL string, simulated bool, err error) {
 	fid := ExtractGoogleID(folderID)
 	if sandboxMode {
 		safe := strings.ReplaceAll(strings.TrimSpace(title), " ", "_")
-		return "sandbox-gdoc-" + safe, fmt.Sprintf("sandbox:gdoc:%s/%s", fid, title), true, nil
+		id := strings.TrimSpace(existingFileID)
+		if id == "" {
+			id = "sandbox-gdoc-" + safe
+		}
+		return id, fmt.Sprintf("sandbox:gdoc:%s/%s", fid, title), true, nil
 	}
-	return d.upsertFile(ctx, accessToken, fid, title, "application/vnd.google-apps.document", "text/html", []byte(htmlContent))
+	return d.upsertFileWithID(ctx, accessToken, fid, existingFileID, title, "application/vnd.google-apps.document", "text/html", []byte(htmlContent))
 }
 
 // UpsertRawAlertJSON uploads or updates the sanitized raw alert JSON file in the tenant raw folder.
@@ -93,7 +111,7 @@ func (d *GoogleDriveClient) UpsertRawAlertJSON(
 	if sandboxMode {
 		return "sandbox-raw-" + fileName, fmt.Sprintf("sandbox:raw_alert:%s/%s", fid, fileName), true, nil
 	}
-	return d.upsertFile(ctx, accessToken, fid, fileName, "application/json", "application/json", []byte(rawJSON))
+	return d.upsertFileWithID(ctx, accessToken, fid, "", fileName, "application/json", "application/json", []byte(rawJSON))
 }
 
 // UpsertBinaryFile uploads or updates a report binary (PDF, DOCX, Markdown, etc.) in folderID.
@@ -106,18 +124,42 @@ func (d *GoogleDriveClient) UpsertBinaryFile(
 	content []byte,
 	sandboxMode bool,
 ) (fileID string, webURL string, simulated bool, err error) {
-	fid := ExtractGoogleID(folderID)
-	if sandboxMode {
-		safe := strings.ReplaceAll(strings.TrimSpace(fileName), " ", "_")
-		return "sandbox-file-" + safe, fmt.Sprintf("sandbox:drive_file:%s/%s", fid, fileName), true, nil
-	}
-	return d.upsertFile(ctx, accessToken, fid, fileName, mimeType, mimeType, content)
+	return d.UpsertBinaryFileWithID(ctx, accessToken, folderID, "", fileName, mimeType, content, sandboxMode)
 }
 
-func (d *GoogleDriveClient) upsertFile(
+// UpsertBinaryFileWithID updates a report binary by existingFileID (when provided) or upserts by fileName in folderID.
+func (d *GoogleDriveClient) UpsertBinaryFileWithID(
 	ctx context.Context,
 	accessToken string,
 	folderID string,
+	existingFileID string,
+	fileName string,
+	mimeType string,
+	content []byte,
+	sandboxMode bool,
+) (fileID string, webURL string, simulated bool, err error) {
+	fid := ExtractGoogleID(folderID)
+	if sandboxMode {
+		safe := strings.ReplaceAll(strings.TrimSpace(fileName), " ", "_")
+		id := strings.TrimSpace(existingFileID)
+		if id == "" {
+			id = "sandbox-file-" + safe
+		}
+		return id, fmt.Sprintf("sandbox:drive_file:%s/%s", fid, fileName), true, nil
+	}
+	return d.upsertFileWithID(ctx, accessToken, fid, existingFileID, fileName, mimeType, mimeType, content)
+}
+
+// FindExistingFile searches a Google Drive folder for a non-trashed file matching exact name and mimeType.
+func (d *GoogleDriveClient) FindExistingFile(ctx context.Context, accessToken, folderID, name, mime string) (string, error) {
+	return d.findExistingFile(ctx, accessToken, ExtractGoogleID(folderID), name, mime)
+}
+
+func (d *GoogleDriveClient) upsertFileWithID(
+	ctx context.Context,
+	accessToken string,
+	folderID string,
+	knownFileID string,
 	name string,
 	targetMime string,
 	sourceMime string,
@@ -126,12 +168,45 @@ func (d *GoogleDriveClient) upsertFile(
 	if strings.TrimSpace(accessToken) == "" {
 		return "", "", false, fmt.Errorf("access token Google kosong")
 	}
+
+	existingID := ExtractGoogleID(knownFileID)
+	if existingID != "" && !strings.HasPrefix(existingID, "sandbox") {
+		fid, link, statusCode, err := d.executeMultipartUpload(ctx, accessToken, folderID, existingID, name, targetMime, sourceMime, content)
+		if err == nil {
+			return fid, link, false, nil
+		}
+		// If previously referenced Drive file was deleted (404), fall back to searching folderID / creating new file.
+		if statusCode != http.StatusNotFound {
+			return "", "", false, err
+		}
+		existingID = ""
+	}
+
 	if strings.TrimSpace(folderID) == "" {
 		return "", "", false, fmt.Errorf("folder ID Google Drive kosong")
 	}
 
-	existingID, _ := d.findExistingFile(ctx, accessToken, folderID, name, targetMime)
+	if existingID == "" {
+		existingID, _ = d.findExistingFile(ctx, accessToken, folderID, name, targetMime)
+	}
 
+	fid, link, _, err := d.executeMultipartUpload(ctx, accessToken, folderID, existingID, name, targetMime, sourceMime, content)
+	if err != nil {
+		return "", "", false, err
+	}
+	return fid, link, false, nil
+}
+
+func (d *GoogleDriveClient) executeMultipartUpload(
+	ctx context.Context,
+	accessToken string,
+	folderID string,
+	existingID string,
+	name string,
+	targetMime string,
+	sourceMime string,
+	content []byte,
+) (string, string, int, error) {
 	meta := map[string]any{
 		"name":     name,
 		"mimeType": targetMime,
@@ -140,7 +215,7 @@ func (d *GoogleDriveClient) upsertFile(
 	endpoint := d.baseURL + "/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink"
 	if existingID != "" {
 		method = http.MethodPatch
-		endpoint = d.baseURL + "/upload/drive/v3/files/" + existingID + "?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink"
+		endpoint = d.baseURL + "/upload/drive/v3/files/" + url.PathEscape(existingID) + "?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink"
 	} else {
 		meta["parents"] = []string{folderID}
 	}
@@ -152,7 +227,7 @@ func (d *GoogleDriveClient) upsertFile(
 	metaHdr.Set("Content-Type", "application/json; charset=UTF-8")
 	metaPart, err := mw.CreatePart(metaHdr)
 	if err != nil {
-		return "", "", false, err
+		return "", "", 0, err
 	}
 	metaBytes, _ := json.Marshal(meta)
 	_, _ = metaPart.Write(metaBytes)
@@ -161,39 +236,39 @@ func (d *GoogleDriveClient) upsertFile(
 	dataHdr.Set("Content-Type", sourceMime)
 	dataPart, err := mw.CreatePart(dataHdr)
 	if err != nil {
-		return "", "", false, err
+		return "", "", 0, err
 	}
 	_, _ = dataPart.Write(content)
 	_ = mw.Close()
 
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, &body)
 	if err != nil {
-		return "", "", false, err
+		return "", "", 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "multipart/related; boundary="+mw.Boundary())
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
-		return "", "", false, err
+		return "", "", 0, err
 	}
 	defer resp.Body.Close()
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", false, fmt.Errorf("drive upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return "", "", resp.StatusCode, fmt.Errorf("drive upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var res struct {
 		ID          string `json:"id"`
 		WebViewLink string `json:"webViewLink"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", "", false, err
+		return "", "", resp.StatusCode, err
 	}
 	if res.WebViewLink == "" && res.ID != "" {
 		res.WebViewLink = "https://drive.google.com/file/d/" + res.ID + "/view"
 	}
-	return res.ID, res.WebViewLink, false, nil
+	return res.ID, res.WebViewLink, resp.StatusCode, nil
 }
 
 func (d *GoogleDriveClient) findExistingFile(ctx context.Context, accessToken, folderID, name, mime string) (string, error) {

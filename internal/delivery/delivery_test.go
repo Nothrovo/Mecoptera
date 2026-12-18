@@ -639,13 +639,15 @@ func TestSheetsAppendRowWithOptionsAndSyncHeaders(t *testing.T) {
 }
 
 func TestTelegramSyncedToEmailOutcomeAndRetryFollowUp(t *testing.T) {
-	var sentMessages []string
+	type tgCall struct {
+		Text      string `json:"text"`
+		ParseMode string `json:"parse_mode"`
+	}
+	var sentCalls []tgCall
 	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Text string `json:"text"`
-		}
+		var body tgCall
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		sentMessages = append(sentMessages, body.Text)
+		sentCalls = append(sentCalls, body)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -662,6 +664,7 @@ func TestTelegramSyncedToEmailOutcomeAndRetryFollowUp(t *testing.T) {
 
 	snap := runSnapshot{
 		ID:             "run_tg_test_1",
+		SourceEngine:   "mecoptera",
 		Workspace:      "asoc",
 		Tenant:         "prasetiyamulya",
 		TicketNumber:   "POC-2026-0100001",
@@ -680,29 +683,34 @@ func TestTelegramSyncedToEmailOutcomeAndRetryFollowUp(t *testing.T) {
 		{Channel: "gdoc_drive", Status: "sent"},
 	}
 	orch.dispatchTelegramWithStates(context.Background(), snap, false, "", failedStates)
-	if len(sentMessages) != 1 {
-		t.Fatalf("expected 1 Telegram message after initial failed delivery, got %d", len(sentMessages))
+	if len(sentCalls) != 1 {
+		t.Fatalf("expected 1 Telegram message after initial failed delivery, got %d", len(sentCalls))
 	}
-	if !strings.Contains(sentMessages[0], "[DELIVERY GAGAL / PARSIAL]") ||
-		!strings.Contains(sentMessages[0], "Email SMTP: smtp auth: 535 Authentication failed") ||
-		!strings.Contains(sentMessages[0], "DFIR-IRIS Closed") {
-		t.Fatalf("expected failure notice with failed & succeeded channel details, got:\n%s", sentMessages[0])
+	if sentCalls[0].ParseMode != "HTML" ||
+		!strings.Contains(sentCalls[0].Text, "[DELIVERY GAGAL / PARSIAL]") ||
+		!strings.Contains(sentCalls[0].Text, "Email SMTP: smtp auth: 535 Authentication failed") ||
+		!strings.Contains(sentCalls[0].Text, "DFIR-IRIS Closed") ||
+		!strings.Contains(sentCalls[0].Text, "<i>This message was sent automatically with Mecoptera</i>") {
+		t.Fatalf("expected HTML failure notice with failed & succeeded details, got:\n%+v", sentCalls[0])
 	}
 
-	// 2. email_smtp retried & succeeded -> Telegram automatically sends final SUCCESS notification
+	// 2. email_smtp retried & succeeded -> Telegram automatically sends final SUCCESS notification matching Image 3
 	recoveredStates := []ChannelState{
 		{Channel: "iris_closed", Status: "sent"},
 		{Channel: "pdf_gotenberg", Status: "sent"},
-		{Channel: "email_smtp", Status: "sent"},
+		{Channel: "email_smtp", Status: "sent", ExternalRef: "smtp:mail.example:secops@prasetiyamulya.ac.id"},
 		{Channel: "gdoc_drive", Status: "sent"},
 	}
 	orch.dispatchTelegramWithStates(context.Background(), snap, false, "email_smtp", recoveredStates)
-	if len(sentMessages) != 2 {
-		t.Fatalf("expected 2nd Telegram message after retry succeeded, got %d", len(sentMessages))
+	if len(sentCalls) != 2 {
+		t.Fatalf("expected 2nd Telegram message after retry succeeded, got %d", len(sentCalls))
 	}
-	if strings.Contains(sentMessages[1], "[DELIVERY GAGAL / PARSIAL]") ||
-		!strings.Contains(sentMessages[1], "Pembaruan Retry: Email SMTP kini berhasil dikirim") {
-		t.Fatalf("expected final success retry follow-up in Telegram, got:\n%s", sentMessages[1])
+	got2 := sentCalls[1].Text
+	if strings.Contains(got2, "[DELIVERY GAGAL / PARSIAL]") ||
+		!strings.Contains(got2, "✅ <b>Laporan case #2995 - [MEDIUM] Web Probe</b> sudah berhasil dikirim ke email secops@prasetiyamulya.ac.id, prasetiyamulya!") ||
+		!strings.Contains(got2, "Pembaruan Retry: Email SMTP berhasil dikirim") ||
+		!strings.Contains(got2, "<i>This message was sent automatically with Mecoptera</i>") {
+		t.Fatalf("expected canonical Image 3 retry follow-up in Telegram, got:\n%s", got2)
 	}
 }
 
@@ -1058,5 +1066,90 @@ func TestForceChannelRepeatOptionAndSkipReason(t *testing.T) {
 	wsNil := describeRepeatSkipReason("Append Google Sheets MTTD", nil, "appendSheet")
 	if !strings.Contains(wsNil, "konfigurasi default workspace") {
 		t.Fatalf("expected workspace default reason for nil map, got %q", wsNil)
+	}
+}
+
+func TestTelegramHTMLRenderEngineAttributionAndFallback(t *testing.T) {
+	if got := FormatSourceEngineLabel("", "run_abc123"); got != "Mecoptera" {
+		t.Fatalf("expected Mecoptera for run_ ID, got %q", got)
+	}
+	if got := FormatSourceEngineLabel("", "exec_legacy_99"); got != "Diptera" {
+		t.Fatalf("expected Diptera for legacy exec ID, got %q", got)
+	}
+	if got := FormatSourceEngineLabel("diptera", "run_abc123"); got != "Diptera" {
+		t.Fatalf("expected explicit diptera override, got %q", got)
+	}
+
+	rendered := RenderTelegramTemplate("", EmailTemplateData{
+		IRISCaseID:      "#2989",
+		CaseName:        "[MEDIUM] Web Recon & SQLi <test>",
+		RecipientEmails: "handri.santoso@pradita.ac.id",
+		TenantLabel:     "Pradita University & Lab",
+		SourceEngine:    "Mecoptera",
+	})
+	want := "✅ <b>Laporan case #2989 - [MEDIUM] Web Recon &amp; SQLi &lt;test&gt;</b> sudah berhasil dikirim ke email handri.santoso@pradita.ac.id, Pradita University &amp; Lab!\n\nCase ini sudah selesai diproses. Makasih ya 😁\n\n<i>This message was sent automatically with Mecoptera</i>"
+	if rendered != want {
+		t.Fatalf("unexpected default Telegram HTML render:\ngot:  %q\nwant: %q", rendered, want)
+	}
+
+	// Verify SendHTMLMessage falls back cleanly to plain text on HTTP 400 parse entity errors
+	var attempts []map[string]any
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		attempts = append(attempts, body)
+		if _, hasParseMode := body["parse_mode"]; hasParseMode {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"description":"Bad Request: can't parse entities"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+
+	tg := NewTelegramClient(tgSrv.URL)
+	ref, sim, err := tg.SendHTMLMessage(context.Background(), "tok", "-1001", "<b>Halo</b> &amp; Dunia", false)
+	if err != nil || sim || ref != "telegram:-1001" {
+		t.Fatalf("expected SendHTMLMessage fallback success, got ref=%q sim=%v err=%v", ref, sim, err)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 attempts (HTML then plain fallback), got %d", len(attempts))
+	}
+	if _, hasPM := attempts[1]["parse_mode"]; hasPM {
+		t.Fatalf("expected fallback attempt to omit parse_mode")
+	}
+}
+
+func TestUpsertGoogleDocWithIDDirectPatchAnd404Fallback(t *testing.T) {
+	var directPatchCalls, searchCalls, createCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPatch && r.URL.Path == "/upload/drive/v3/files/doc-existing-123":
+			directPatchCalls++
+			_, _ = w.Write([]byte(`{"id":"doc-existing-123","webViewLink":"https://docs.google.com/document/d/doc-existing-123/edit"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/upload/drive/v3/files/doc-deleted-404":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"message":"File not found"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files":
+			searchCalls++
+			_, _ = w.Write([]byte(`{"files":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files":
+			createCalls++
+			_, _ = w.Write([]byte(`{"id":"doc-recreated-999","webViewLink":"https://docs.google.com/document/d/doc-recreated-999/edit"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	drv := NewGoogleDriveClient(srv.URL)
+	fid, urlStr, sim, err := drv.UpsertGoogleDocWithID(context.Background(), "tok", "folder-1", "https://docs.google.com/document/d/doc-existing-123/edit", "ASOC-1 - Updated", "<h1>Updated</h1>", false)
+	if err != nil || sim || fid != "doc-existing-123" || !strings.Contains(urlStr, "doc-existing-123") || directPatchCalls != 1 {
+		t.Fatalf("expected direct PATCH by known file ID, got fid=%q url=%q patches=%d err=%v", fid, urlStr, directPatchCalls, err)
+	}
+
+	fid2, url2, _, err2 := drv.UpsertGoogleDocWithID(context.Background(), "tok", "folder-1", "doc-deleted-404", "ASOC-1 - Recreated", "<h1>New</h1>", false)
+	if err2 != nil || fid2 != "doc-recreated-999" || !strings.Contains(url2, "doc-recreated-999") || searchCalls != 1 || createCalls != 1 {
+		t.Fatalf("expected 404 fallback to search+create, got fid=%q search=%d create=%d err=%v", fid2, searchCalls, createCalls, err2)
 	}
 }

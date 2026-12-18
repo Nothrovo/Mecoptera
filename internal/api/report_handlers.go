@@ -22,6 +22,7 @@ type reportDocumentPayload struct {
 	Tenant         string
 	IRISCaseID     string
 	RunID          string
+	SourceEngine   string
 	Severity       string
 	Classification string
 	Status         string
@@ -140,6 +141,7 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 			Tenant:         item.Tenant,
 			IRISCaseID:     item.IRISCaseID,
 			RunID:          item.JobID,
+			SourceEngine:   item.SourceEngine,
 			Severity:       item.Severity,
 			Classification: cls,
 			Status:         item.Status,
@@ -173,6 +175,7 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 			Tenant:         item.Tenant,
 			IRISCaseID:     item.IRISCaseID,
 			RunID:          item.ID,
+			SourceEngine:   item.SourceEngine,
 			Severity:       item.Severity,
 			Classification: cls,
 			Status:         item.Status,
@@ -199,6 +202,7 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 			Tenant:         tenant,
 			IRISCaseID:     irisID,
 			RunID:          targetID,
+			SourceEngine:   "mecoptera",
 			Severity:       sev,
 			Classification: cls,
 			Status:         st,

@@ -1028,6 +1028,8 @@ export const decideApproval = (
     gpuHostId?: string;
     model?: string;
     sync?: boolean;
+    injectedRecommendations?: string[];
+    recommendationIds?: string[];
   },
 ) =>
   request<{ ok: boolean; approval: ApprovalItem }>(`/api/approvals/${encodeURIComponent(id)}/decide`, {
@@ -1417,3 +1419,78 @@ export const updateUser = (
   payload: { displayName?: string; role?: string; isActive?: boolean; password?: string },
 ) => request<{ ok: boolean; user: AuthUser }>(`/api/users/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
 export const deleteUser = (id: string) => request<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' });
+
+// ---------- Recommendation Library ----------
+
+export interface RecommendationItem {
+  id: string;
+  title: string;
+  category: string;
+  content: string;
+  tags: string[];
+  alertTypes: string[];
+  severityHint: string;
+  usageCount: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  matchScore?: number;
+  matchReasons?: string[];
+}
+
+export interface RecommendationPayload {
+  title: string;
+  category: string;
+  content: string;
+  tags: string[];
+  alertTypes: string[];
+  severityHint: string;
+}
+
+export const listRecommendations = (params: { q?: string; category?: string; severity?: string } = {}) => {
+  const sp = new URLSearchParams();
+  if (params.q) sp.set('q', params.q);
+  if (params.category && params.category !== 'all') sp.set('category', params.category);
+  if (params.severity && params.severity !== 'all') sp.set('severity', params.severity);
+  const qs = sp.toString();
+  return request<{ ok: boolean; items: RecommendationItem[]; categories: string[] }>(
+    `/api/recommendations${qs ? `?${qs}` : ''}`,
+  );
+};
+
+export const createRecommendation = (payload: RecommendationPayload) =>
+  request<{ ok: boolean; item: RecommendationItem }>('/api/recommendations', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const updateRecommendation = (id: string, payload: RecommendationPayload) =>
+  request<{ ok: boolean; item: RecommendationItem }>(`/api/recommendations/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+
+export const deleteRecommendation = (id: string) =>
+  request<{ ok: boolean }>(`/api/recommendations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const suggestRecommendations = (payload: {
+  approvalId?: string;
+  caseName?: string;
+  ruleDescription?: string;
+  ruleGroup?: string;
+  severity?: string;
+  markdown?: string;
+}) =>
+  request<{ ok: boolean; suggested: RecommendationItem[]; all: RecommendationItem[]; categories: string[] }>(
+    '/api/recommendations/suggest',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const markRecommendationsUsed = (ids: string[]) =>
+  request<{ ok: boolean }>('/api/recommendations/use', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  });

@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart3,
+  BookMarked,
   CheckCircle2,
   Clock,
   Inbox,
@@ -18,6 +19,7 @@ export type NavKey =
   | 'history'
   | 'approvals'
   | 'email'
+  | 'recommendations'
   | 'stats'
   | 'wazuh'
   | 'actors'
@@ -37,6 +39,7 @@ const OPS_ITEMS: NavItem[] = [
   { key: 'history', label: 'Riwayat', icon: Clock },
   { key: 'approvals', label: 'Approval', icon: CheckCircle2 },
   { key: 'email', label: 'Kirim Email', icon: Mail },
+  { key: 'recommendations', label: 'Library Saran', icon: BookMarked },
   { key: 'stats', label: 'Statistik', icon: BarChart3 },
   { key: 'wazuh', label: 'Wazuh Hit', icon: Activity },
 ];

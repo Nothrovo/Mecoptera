@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"regexp"
 	"sort"
@@ -57,6 +58,7 @@ type runSnapshot struct {
 	ID             string
 	Workspace      string
 	Mode           string
+	SourceEngine   string
 	Tenant         string
 	TicketNumber   string
 	IRISCaseID     string
@@ -478,13 +480,175 @@ func (o *Orchestrator) ListChannelStates(ctx context.Context, runID string) ([]C
 	return out, rows.Err()
 }
 
-// NotifyTelegramEvent sends operational alerts (e.g., deadline expiration warnings).
+// GDocSyncResult summarizes an automatic Google Doc synchronization attempt after inline or AI edits.
+type GDocSyncResult struct {
+	Synced  bool   `json:"synced"`
+	Skipped bool   `json:"skipped"`
+	WebURL  string `json:"webUrl,omitempty"`
+	Warning string `json:"warning,omitempty"`
+}
+
+func driveTargetMimeAndName(docTitle, format string) (mimeType, fileName string) {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "pdf":
+		return "application/pdf", ensureFilenameExt(docTitle, ".pdf")
+	case "docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ensureFilenameExt(docTitle, ".docx")
+	case "markdown", "md":
+		return "text/markdown; charset=utf-8", ensureFilenameExt(docTitle, ".md")
+	default:
+		return "application/vnd.google-apps.document", docTitle
+	}
+}
+
+func (o *Orchestrator) uploadReportToDrive(
+	ctx context.Context,
+	token string,
+	folderID string,
+	existingID string,
+	docTitle string,
+	format string,
+	snap runSnapshot,
+	sandbox bool,
+	cachedPDF *[]byte,
+) (string, string, bool, error) {
+	if o == nil || o.drive == nil {
+		return docTitle, "", sandbox, fmt.Errorf("Google Drive client belum siap")
+	}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "pdf":
+		pdfBytes, pdfSim, pdfErr := o.ensurePDF(ctx, snap, sandbox, cachedPDF)
+		if pdfErr != nil {
+			return "", "", false, fmt.Errorf("gagal render PDF laporan untuk Drive: %w", pdfErr)
+		}
+		fileName := ensureFilenameExt(docTitle, ".pdf")
+		_, webURL, sim, err := o.drive.UpsertBinaryFileWithID(ctx, token, folderID, existingID, fileName, "application/pdf", pdfBytes, sandbox || pdfSim)
+		return fileName, webURL, sim, err
+	case "docx":
+		docxBytes, docxErr := BuildReportDOCX(snap.ReportMarkdown, docTitle)
+		if docxErr != nil {
+			return "", "", false, fmt.Errorf("gagal render DOCX laporan untuk Drive: %w", docxErr)
+		}
+		fileName := ensureFilenameExt(docTitle, ".docx")
+		_, webURL, sim, err := o.drive.UpsertBinaryFileWithID(ctx, token, folderID, existingID, fileName, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docxBytes, sandbox)
+		return fileName, webURL, sim, err
+	case "markdown", "md":
+		fileName := ensureFilenameExt(docTitle, ".md")
+		_, webURL, sim, err := o.drive.UpsertBinaryFileWithID(ctx, token, folderID, existingID, fileName, "text/markdown; charset=utf-8", []byte(snap.ReportMarkdown), sandbox)
+		return fileName, webURL, sim, err
+	default:
+		htmlDoc := BuildACADReportBundle(snap.ReportMarkdown, snap.Workspace, "", docTitle).GDocHTML
+		_, webURL, sim, err := o.drive.UpsertGoogleDocWithID(ctx, token, folderID, existingID, docTitle, htmlDoc, sandbox)
+		return docTitle, webURL, sim, err
+	}
+}
+
+// SyncExistingReportGoogleDoc updates a previously delivered Google Doc in-place when a case is edited
+// inline or revised by AI (especially after Reopen Case). If no existing Drive document exists yet,
+// it skips cleanly to avoid leaving orphan drafts before approval.
+func (o *Orchestrator) SyncExistingReportGoogleDoc(ctx context.Context, runID string, sandbox bool) GDocSyncResult {
+	if o == nil || o.pool == nil || o.drive == nil || strings.TrimSpace(runID) == "" {
+		return GDocSyncResult{Skipped: true}
+	}
+	snap, err := o.loadRunSnapshot(ctx, runID)
+	if err != nil {
+		return GDocSyncResult{Skipped: true}
+	}
+	if strings.EqualFold(snap.Workspace, "soc") {
+		return GDocSyncResult{Skipped: true}
+	}
+	wsp := o.loadWorkspaceProfile(ctx, snap.Workspace)
+	gdocEnabled := true
+	for _, ch := range o.orderedChannels(ctx) {
+		if ch.Key == "gdoc_drive" {
+			gdocEnabled = ch.Enabled
+			break
+		}
+	}
+	if !gdocEnabled || !repeatFlag(snap.RepeatOptions, "uploadGdoc", wsp.DeliveryDefaults["uploadGdoc"]) {
+		return GDocSyncResult{Skipped: true}
+	}
+
+	states := o.loadExistingStates(ctx, snap.ID)
+	prevSt, hasPrev := states["gdoc_drive"]
+	existingID := ""
+	if hasPrev && strings.TrimSpace(prevSt.ExternalRef) != "" && !strings.HasPrefix(strings.TrimSpace(prevSt.ExternalRef), "sandbox:") {
+		existingID = ExtractGoogleID(prevSt.ExternalRef)
+	}
+
+	tm := findTenantMeta(wsp.Tenants, snap.Tenant)
+	folderID := ExtractGoogleID(nonEmptyDelivery(tm.GdocFolderID, wsp.Drive.DefaultReportFolderID))
+	docTitle := renderDriveFilename(wsp.Drive.ReportFileNameTemplate, "{{ticket_number}} - {{case_name}}", snap)
+	format := strings.ToLower(strings.TrimSpace(wsp.Drive.ReportFormat))
+	if format == "" {
+		format = "gdoc"
+	}
+
+	var token string
+	if !sandbox && o.oauth != nil {
+		var tokErr error
+		token, tokErr = o.oauth.GetAccessToken(ctx)
+		if tokErr != nil {
+			// Only emit a warning if we already know a Google Doc existed on this run.
+			if existingID != "" {
+				if o.console != nil {
+					o.console.Log("warn", "delivery", fmt.Sprintf("Sinkronisasi Google Doc dilewati untuk %s: %v", snap.ID, tokErr), map[string]any{"runId": snap.ID})
+				}
+				return GDocSyncResult{Warning: "Sinkronisasi Google Doc tertunda: " + tokErr.Error()}
+			}
+			return GDocSyncResult{Skipped: true}
+		}
+	}
+
+	if existingID == "" && !sandbox && token != "" && folderID != "" {
+		targetMime, fileName := driveTargetMimeAndName(docTitle, format)
+		if foundID, fErr := o.drive.FindExistingFile(ctx, token, folderID, fileName, targetMime); fErr == nil && foundID != "" {
+			existingID = foundID
+		}
+	}
+	if existingID == "" {
+		return GDocSyncResult{Skipped: true}
+	}
+
+	var cachedPDF []byte
+	_, webURL, _, upErr := o.uploadReportToDrive(ctx, token, folderID, existingID, docTitle, format, snap, sandbox, &cachedPDF)
+	if upErr != nil {
+		if o.console != nil {
+			o.console.Log("warn", "delivery", fmt.Sprintf("Gagal auto-update Google Doc untuk %s: %v", snap.ID, upErr), map[string]any{"runId": snap.ID, "fileId": existingID})
+		}
+		return GDocSyncResult{Warning: "Update Google Doc gagal: " + upErr.Error()}
+	}
+
+	if webURL != "" {
+		if rp := o.runPool(ctx, snap.ID); rp != nil {
+			_, _ = rp.Exec(ctx, `
+				UPDATE delivery_channel_states
+				SET external_ref = $1, last_error = NULL, updated_at = NOW()
+				WHERE run_id = $2 AND channel = 'gdoc_drive'`, webURL, snap.ID)
+		}
+	}
+	if o.console != nil {
+		o.console.Log("info", "delivery", fmt.Sprintf("Google Doc otomatis diperbarui untuk %s", snap.ID), map[string]any{"runId": snap.ID, "webUrl": webURL})
+	}
+	return GDocSyncResult{Synced: true, WebURL: webURL}
+}
+
+// NotifyTelegramEvent sends plain-text operational alerts (e.g., deadline expiration warnings).
 func (o *Orchestrator) NotifyTelegramEvent(ctx context.Context, text string, sandboxMode bool) {
 	if o == nil || o.telegram == nil {
 		return
 	}
 	botTok, chatID := o.loadTelegramConfig(ctx)
 	_, _, _ = o.telegram.SendMessage(ctx, botTok, chatID, text, sandboxMode || o.isSandbox())
+}
+
+// NotifyTelegramHTMLEvent sends HTML-formatted Telegram notifications with safe plain-text fallback.
+func (o *Orchestrator) NotifyTelegramHTMLEvent(ctx context.Context, htmlText string, sandboxMode bool) {
+	if o == nil || o.telegram == nil {
+		return
+	}
+	botTok, chatID := o.loadTelegramConfig(ctx)
+	_, _, _ = o.telegram.SendHTMLMessage(ctx, botTok, chatID, htmlText, sandboxMode || o.isSandbox())
 }
 
 func normalizeDeliveryWorkspace(raw string) string {
@@ -620,6 +784,11 @@ func (o *Orchestrator) executeChannel(
 		} else if !repeatFlag(snap.RepeatOptions, "uploadGdoc", wsp.DeliveryDefaults["uploadGdoc"]) {
 			skipReason = describeRepeatSkipReason("Upload Google Doc", snap.RepeatOptions, "uploadGdoc")
 		} else {
+			states := o.loadExistingStates(ctx, snap.ID)
+			existingID := ""
+			if prevSt, ok := states["gdoc_drive"]; ok && prevSt.ExternalRef != "" && !strings.HasPrefix(strings.TrimSpace(prevSt.ExternalRef), "sandbox:") {
+				existingID = ExtractGoogleID(prevSt.ExternalRef)
+			}
 			tm := findTenantMeta(wsp.Tenants, snap.Tenant)
 			folderID := ExtractGoogleID(nonEmptyDelivery(tm.GdocFolderID, wsp.Drive.DefaultReportFolderID))
 			docTitle := renderDriveFilename(wsp.Drive.ReportFileNameTemplate, "{{ticket_number}} - {{case_name}}", snap)
@@ -630,6 +799,9 @@ func (o *Orchestrator) executeChannel(
 			diag["folderId"] = folderID
 			diag["format"] = format
 			diag["fileName"] = docTitle
+			if existingID != "" {
+				diag["existingFileId"] = existingID
+			}
 			var token string
 			if !sandbox && o.oauth != nil {
 				var tokErr error
@@ -639,35 +811,9 @@ func (o *Orchestrator) executeChannel(
 				}
 			}
 			if status == "" {
-				var webURL string
-				var sim bool
-				var err error
-				switch format {
-				case "pdf":
-					pdfBytes, pdfSim, pdfErr := o.ensurePDF(ctx, snap, sandbox, cachedPDF)
-					if pdfErr != nil {
-						err = fmt.Errorf("gagal render PDF laporan untuk Drive: %w", pdfErr)
-					} else {
-						fileName := ensureFilenameExt(docTitle, ".pdf")
-						diag["fileName"] = fileName
-						_, webURL, sim, err = o.drive.UpsertBinaryFile(ctx, token, folderID, fileName, "application/pdf", pdfBytes, sandbox || pdfSim)
-					}
-				case "docx":
-					docxBytes, docxErr := BuildReportDOCX(snap.ReportMarkdown, docTitle)
-					if docxErr != nil {
-						err = fmt.Errorf("gagal render DOCX laporan untuk Drive: %w", docxErr)
-					} else {
-						fileName := ensureFilenameExt(docTitle, ".docx")
-						diag["fileName"] = fileName
-						_, webURL, sim, err = o.drive.UpsertBinaryFile(ctx, token, folderID, fileName, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docxBytes, sandbox)
-					}
-				case "markdown", "md":
-					fileName := ensureFilenameExt(docTitle, ".md")
+				fileName, webURL, sim, err := o.uploadReportToDrive(ctx, token, folderID, existingID, docTitle, format, snap, sandbox, cachedPDF)
+				if fileName != "" {
 					diag["fileName"] = fileName
-					_, webURL, sim, err = o.drive.UpsertBinaryFile(ctx, token, folderID, fileName, "text/markdown; charset=utf-8", []byte(snap.ReportMarkdown), sandbox)
-				default:
-					htmlDoc := BuildACADReportBundle(snap.ReportMarkdown, snap.Workspace, "", docTitle).GDocHTML
-					_, webURL, sim, err = o.drive.UpsertGoogleDoc(ctx, token, folderID, docTitle, htmlDoc, sandbox)
 				}
 				if err != nil {
 					status, errMsg = "failed", err.Error()
@@ -781,10 +927,10 @@ func (o *Orchestrator) executeChannel(
 			states, _ := o.ListChannelStates(ctx, snap.ID)
 			allOK, failed, succeeded := SummarizeDeliveryOutcome(states)
 			botTok, chatID := o.loadTelegramConfig(ctx)
-			msg, isFailure := o.composeTelegramMessageForStates(ctx, snap, failed, succeeded, "")
+			msg, isFailure := o.composeTelegramMessageForStates(ctx, snap, states, failed, succeeded, "")
 			diag["chatId"] = chatID
 			diag["isFailureNotice"] = isFailure
-			tRef, sim, err := o.telegram.SendMessage(ctx, botTok, chatID, msg, sandbox)
+			tRef, sim, err := o.telegram.SendHTMLMessage(ctx, botTok, chatID, msg, sandbox)
 			if err != nil {
 				status, errMsg = "failed", err.Error()
 			} else if sim {
@@ -974,7 +1120,13 @@ func (o *Orchestrator) loadRunSnapshot(ctx context.Context, runID string) (runSn
 	if len(ctxRaw) > 0 {
 		_ = json.Unmarshal(ctxRaw, &s.ParsedCtx)
 	}
+	var rawSrc string
 	_ = rp.QueryRow(ctx, `SELECT COALESCE(decided_by,'') FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&s.DecidedBy)
+	_ = rp.QueryRow(ctx, `SELECT COALESCE(NULLIF(source_engine,''), NULLIF(data->>'sourceEngine',''), '') FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&rawSrc)
+	if strings.TrimSpace(rawSrc) == "" {
+		_ = rp.QueryRow(ctx, `SELECT COALESCE(NULLIF(source_engine,''), NULLIF(data->>'sourceEngine',''), '') FROM history_entries WHERE id = $1`, runID).Scan(&rawSrc)
+	}
+	s.SourceEngine = strings.ToLower(FormatSourceEngineLabel(rawSrc, s.ID))
 	if strings.TrimSpace(s.ReportMarkdown) == "" {
 		var hRaw []byte
 		if err := rp.QueryRow(ctx, `SELECT data FROM history_entries WHERE id = $1`, runID).Scan(&hRaw); err == nil {
@@ -1178,18 +1330,20 @@ func channelDisplayLabel(ch string) string {
 }
 
 // BuildTelegramDeliveryNotice formats either a clear failure/partial alert (when any channel failed)
-// or the standard success notification (with an optional retry completion footer).
+// or the standard success notification (with an optional retry completion notice).
 func BuildTelegramDeliveryNotice(baseSuccessMsg string, meta EmailTemplateData, failed []ChannelState, succeeded []string, retriedChannel string) (string, bool) {
+	engine := FormatSourceEngineLabel(meta.SourceEngine, "")
 	if len(failed) > 0 {
 		var b strings.Builder
-		b.WriteString("⚠️ [DELIVERY GAGAL / PARSIAL]\n")
+		b.WriteString("⚠️ <b>[DELIVERY GAGAL / PARSIAL]</b>\n")
 		if strings.TrimSpace(retriedChannel) != "" {
-			b.WriteString(fmt.Sprintf("Setelah Retry: %s\n", channelDisplayLabel(retriedChannel)))
+			b.WriteString(fmt.Sprintf("Setelah Retry: %s\n", html.EscapeString(channelDisplayLabel(retriedChannel))))
 		}
-		b.WriteString(fmt.Sprintf("Tiket: %s | IRIS #%s\n", nonEmptyDelivery(meta.Ticket, "-"), nonEmptyDelivery(meta.IRISCaseID, "-")))
-		b.WriteString(fmt.Sprintf("Tenant: %s (%s)\n", nonEmptyDelivery(meta.Tenant, "-"), strings.ToUpper(nonEmptyDelivery(meta.Workspace, "asoc"))))
-		b.WriteString(fmt.Sprintf("Case: %s\n", nonEmptyDelivery(meta.CaseName, "-")))
-		b.WriteString("\nChannel Gagal:\n")
+		irisID := strings.TrimPrefix(nonEmptyDelivery(meta.IRISCaseID, "-"), "#")
+		b.WriteString(fmt.Sprintf("Tiket: %s | IRIS #%s\n", html.EscapeString(nonEmptyDelivery(meta.Ticket, "-")), html.EscapeString(nonEmptyDelivery(irisID, "-"))))
+		b.WriteString(fmt.Sprintf("Tenant: %s (%s)\n", html.EscapeString(nonEmptyDelivery(meta.TenantLabel, nonEmptyDelivery(meta.Tenant, "-"))), html.EscapeString(strings.ToUpper(nonEmptyDelivery(meta.Workspace, "asoc")))))
+		b.WriteString(fmt.Sprintf("Case: %s\n", html.EscapeString(nonEmptyDelivery(meta.CaseName, "-"))))
+		b.WriteString("\n<b>Channel Gagal:</b>\n")
 		for _, f := range failed {
 			errTxt := strings.TrimSpace(f.LastError)
 			if errTxt == "" {
@@ -1198,22 +1352,28 @@ func BuildTelegramDeliveryNotice(baseSuccessMsg string, meta EmailTemplateData, 
 			if len(errTxt) > 220 {
 				errTxt = errTxt[:217] + "..."
 			}
-			b.WriteString(fmt.Sprintf("- %s: %s\n", channelDisplayLabel(f.Channel), errTxt))
+			b.WriteString(fmt.Sprintf("- %s: %s\n", html.EscapeString(channelDisplayLabel(f.Channel)), html.EscapeString(errTxt)))
 		}
 		if len(succeeded) > 0 {
 			okLabels := make([]string, 0, len(succeeded))
 			for _, s := range succeeded {
 				okLabels = append(okLabels, channelDisplayLabel(s))
 			}
-			b.WriteString(fmt.Sprintf("\nSudah Berhasil: %s\n", strings.Join(okLabels, ", ")))
+			b.WriteString(fmt.Sprintf("\n<b>Sudah Berhasil:</b> %s\n", html.EscapeString(strings.Join(okLabels, ", "))))
 		}
-		b.WriteString("\nSilakan perbaiki dan klik Retry di Mecoptera.")
+		b.WriteString("\nSilakan perbaiki dan klik Retry di Mecoptera.\n\n")
+		b.WriteString(fmt.Sprintf("<i>This message was sent automatically with %s</i>", html.EscapeString(engine)))
 		return strings.TrimSpace(b.String()), true
 	}
 
 	msg := strings.TrimSpace(baseSuccessMsg)
 	if strings.TrimSpace(retriedChannel) != "" {
-		msg += fmt.Sprintf("\n\n✅ Pembaruan Retry: %s kini berhasil dikirim dan seluruh tahapan delivery telah selesai.", channelDisplayLabel(retriedChannel))
+		retryPhrase := fmt.Sprintf("Case ini sudah selesai diproses (Pembaruan Retry: %s berhasil dikirim). Makasih ya 😁", html.EscapeString(channelDisplayLabel(retriedChannel)))
+		if strings.Contains(msg, "Case ini sudah selesai diproses. Makasih ya 😁") {
+			msg = strings.Replace(msg, "Case ini sudah selesai diproses. Makasih ya 😁", retryPhrase, 1)
+		} else {
+			msg += fmt.Sprintf("\n\n✅ Pembaruan Retry: %s kini berhasil dikirim dan seluruh tahapan delivery telah selesai.", html.EscapeString(channelDisplayLabel(retriedChannel)))
+		}
 	}
 	return msg, false
 }
@@ -1235,22 +1395,125 @@ func (o *Orchestrator) shouldSendTelegramForRun(ctx context.Context, snap runSna
 	return notifyTG && (isNonSOC || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive"))
 }
 
-func (o *Orchestrator) composeTelegramMessageForStates(ctx context.Context, snap runSnapshot, failed []ChannelState, succeeded []string, retriedChannel string) (string, bool) {
+func extractRecipientsFromEmailRef(extRef string) string {
+	ref := strings.TrimSpace(extRef)
+	if ref == "" {
+		return ""
+	}
+	rawRcpts := ""
+	switch {
+	case strings.HasPrefix(ref, "sandbox:email:"):
+		rest := strings.TrimPrefix(ref, "sandbox:email:")
+		// Format: <to>[|cc:<cc>]:<pdfFilename>
+		if lastColon := strings.LastIndex(rest, ":"); lastColon > 0 {
+			rawRcpts = rest[:lastColon]
+		} else {
+			rawRcpts = rest
+		}
+	case strings.HasPrefix(ref, "smtp:"):
+		rest := strings.TrimPrefix(ref, "smtp:")
+		// Format: <host>:<to>[|cc:<cc>]
+		if firstColon := strings.Index(rest, ":"); firstColon >= 0 {
+			rawRcpts = rest[firstColon+1:]
+		}
+	default:
+		return ""
+	}
+	rawRcpts = strings.TrimSpace(rawRcpts)
+	if rawRcpts == "" {
+		return ""
+	}
+	toPart := rawRcpts
+	ccPart := ""
+	if idx := strings.Index(rawRcpts, "|cc:"); idx >= 0 {
+		toPart = strings.TrimSpace(rawRcpts[:idx])
+		ccPart = strings.TrimSpace(rawRcpts[idx+len("|cc:"):])
+	}
+	formatList := func(s string) string {
+		parts := strings.Split(s, ",")
+		clean := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if tr := strings.TrimSpace(p); tr != "" {
+				clean = append(clean, tr)
+			}
+		}
+		return strings.Join(clean, ", ")
+	}
+	toFormatted := formatList(toPart)
+	ccFormatted := formatList(ccPart)
+	if ccFormatted != "" && toFormatted != "" {
+		return toFormatted + " (CC: " + ccFormatted + ")"
+	}
+	return toFormatted
+}
+
+func (o *Orchestrator) composeTelegramMessageForStates(ctx context.Context, snap runSnapshot, states []ChannelState, failed []ChannelState, succeeded []string, retriedChannel string) (string, bool) {
 	tgTpl := o.loadPromptContent(ctx, "telegram_message")
+	wsp := o.loadWorkspaceProfile(ctx, snap.Workspace)
+	tm := findTenantMeta(wsp.Tenants, snap.Tenant)
+	tenantLabel := nonEmptyDelivery(tm.Label, snap.Tenant)
+
+	emailSent := false
+	recipientEmails := ""
+	for _, st := range states {
+		if st.Channel == "email_smtp" {
+			if st.Status == "sent" || st.Status == "sandbox_simulated" {
+				emailSent = true
+				recipientEmails = extractRecipientsFromEmailRef(st.ExternalRef)
+			}
+			break
+		}
+	}
+	isTP := strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")
+	if recipientEmails == "" && isTP {
+		smtpCfg := o.loadSMTPConfig(ctx, snap.Workspace)
+		rcpts, _, _ := o.resolveTenantEmailsWithProfile(ctx, snap.Workspace, snap.Tenant, snap.IRISCaseID, o.isSandbox() || snap.IsDryRun, wsp, smtpCfg)
+		if len(rcpts) > 0 {
+			recipientEmails = strings.Join(rcpts, ", ")
+		}
+	}
+
+	engineLabel := FormatSourceEngineLabel(snap.SourceEngine, snap.ID)
 	host, dateRange := ExtractHeaderMetaFromMarkdown(snap.ReportMarkdown)
 	meta := EmailTemplateData{
-		CaseName:       snap.CaseName,
-		Severity:       snap.Severity,
-		Classification: snap.Classification,
-		Ticket:         nonEmptyDelivery(snap.TicketNumber, snap.ID),
-		Tenant:         nonEmptyDelivery(snap.Tenant, "-"),
-		Workspace:      snap.Workspace,
-		Host:           nonEmptyDelivery(host, "-"),
-		DateRange:      nonEmptyDelivery(dateRange, "-"),
-		IRISCaseID:     nonEmptyDelivery(snap.IRISCaseID, "-"),
-		Summary:        ExtractExecutiveSummary(snap.ReportMarkdown),
+		CaseName:        snap.CaseName,
+		Severity:        snap.Severity,
+		Classification:  snap.Classification,
+		Ticket:          nonEmptyDelivery(snap.TicketNumber, snap.ID),
+		Tenant:          nonEmptyDelivery(snap.Tenant, "-"),
+		TenantLabel:     nonEmptyDelivery(tenantLabel, "-"),
+		RecipientEmails: nonEmptyDelivery(recipientEmails, "-"),
+		SourceEngine:    engineLabel,
+		Workspace:       snap.Workspace,
+		Host:            nonEmptyDelivery(host, "-"),
+		DateRange:       nonEmptyDelivery(dateRange, "-"),
+		IRISCaseID:      nonEmptyDelivery(snap.IRISCaseID, "-"),
+		Summary:         ExtractExecutiveSummary(snap.ReportMarkdown),
 	}
-	baseMsg := RenderTelegramTemplate(tgTpl, meta)
+
+	trimmedTpl := strings.TrimSpace(tgTpl)
+	if trimmedTpl == "" || trimmedTpl == LegacyTelegramTemplate {
+		tgTpl = DefaultTelegramTemplate
+	}
+
+	var baseMsg string
+	if !emailSent && (!isTP || meta.RecipientEmails == "-") && strings.TrimSpace(tgTpl) == DefaultTelegramTemplate {
+		irisID := strings.TrimPrefix(nonEmptyDelivery(meta.IRISCaseID, "-"), "#")
+		if irisID == "" {
+			irisID = "-"
+		}
+		clsNote := nonEmptyDelivery(meta.Classification, "Non-TP")
+		baseMsg = fmt.Sprintf(
+			"✅ <b>Laporan case #%s - %s</b> (%s — email klien dilewati) untuk %s telah selesai diproses!\n\nCase ini sudah selesai diproses. Makasih ya 😁\n\n<i>This message was sent automatically with %s</i>",
+			html.EscapeString(irisID),
+			html.EscapeString(nonEmptyDelivery(meta.CaseName, "-")),
+			html.EscapeString(clsNote),
+			html.EscapeString(nonEmptyDelivery(meta.TenantLabel, "-")),
+			html.EscapeString(engineLabel),
+		)
+	} else {
+		baseMsg = RenderTelegramTemplate(tgTpl, meta)
+	}
 	return BuildTelegramDeliveryNotice(baseMsg, meta, failed, succeeded, retriedChannel)
 }
 
@@ -1262,8 +1525,8 @@ func (o *Orchestrator) dispatchTelegramWithStates(ctx context.Context, snap runS
 	idem := IdempotencyKey(snap.ID, "telegram_notif", snap.IRISCaseID)
 	allOK, failed, succeeded := SummarizeDeliveryOutcome(states)
 	botTok, chatID := o.loadTelegramConfig(ctx)
-	msg, isFailure := o.composeTelegramMessageForStates(ctx, snap, failed, succeeded, retriedChannel)
-	tRef, sim, err := o.telegram.SendMessage(ctx, botTok, chatID, msg, sandbox)
+	msg, isFailure := o.composeTelegramMessageForStates(ctx, snap, states, failed, succeeded, retriedChannel)
+	tRef, sim, err := o.telegram.SendHTMLMessage(ctx, botTok, chatID, msg, sandbox)
 
 	var status, ref, errMsg string
 	if err != nil {
@@ -1677,6 +1940,7 @@ type ManualEmailDoc struct {
 	SourceType     string
 	SourceID       string
 	RunID          string
+	SourceEngine   string
 	Workspace      string
 	IRISCaseID     string
 	TicketNumber   string
@@ -2155,30 +2419,36 @@ func (o *Orchestrator) logManualEmailSideEffects(
 		}
 	}
 	if notifyTelegram {
+		wsp := o.loadWorkspaceProfile(ctx, ws)
+		tm := findTenantMeta(wsp.Tenants, prev.TargetTenant)
+		tenantLabel := nonEmptyDelivery(tm.Label, prev.TargetTenant)
+		engineLabel := FormatSourceEngineLabel(doc.SourceEngine, nonEmptyDelivery(doc.RunID, doc.SourceID))
+		irisID := strings.TrimPrefix(nonEmptyDelivery(doc.IRISCaseID, "-"), "#")
+		if irisID == "" {
+			irisID = "-"
+		}
 		var msg string
 		if status == "failed" {
-			msg = fmt.Sprintf("⚠️ [EMAIL MANUAL GAGAL]\nTiket: %s | IRIS #%s\nTenant Tujuan: %s\nPenerima: %s\nError: %s",
-				nonEmptyDelivery(doc.TicketNumber, doc.SourceID),
-				nonEmptyDelivery(doc.IRISCaseID, "-"),
-				nonEmptyDelivery(prev.TargetTenant, "-"),
-				rcptDesc,
-				errMsg,
+			msg = fmt.Sprintf(
+				"⚠️ <b>[EMAIL MANUAL GAGAL]</b>\nTiket: %s | IRIS #%s\nTenant Tujuan: %s\nPenerima: %s\nError: %s\n\n<i>This message was sent automatically with %s</i>",
+				html.EscapeString(nonEmptyDelivery(doc.TicketNumber, doc.SourceID)),
+				html.EscapeString(irisID),
+				html.EscapeString(nonEmptyDelivery(tenantLabel, "-")),
+				html.EscapeString(rcptDesc),
+				html.EscapeString(errMsg),
+				html.EscapeString(engineLabel),
 			)
 		} else {
-			modeLbl := "Default Tenant"
-			if prev.RecipientMode == "custom_override" {
-				modeLbl = "Override Manual"
-			}
-			msg = fmt.Sprintf("📧 [EMAIL MANUAL TERKIRIM]\nTiket: %s | IRIS #%s\nTenant Tujuan: %s\nMode: %s\nPenerima: %s\nSubject: %s",
-				nonEmptyDelivery(doc.TicketNumber, doc.SourceID),
-				nonEmptyDelivery(doc.IRISCaseID, "-"),
-				nonEmptyDelivery(prev.TargetTenant, "-"),
-				modeLbl,
-				rcptDesc,
-				prev.Subject,
+			msg = fmt.Sprintf(
+				"✅ <b>Laporan case #%s - %s</b> sudah berhasil dikirim ke email %s, %s!\n\nCase ini sudah selesai diproses. Makasih ya 😁\n\n<i>This message was sent automatically with %s</i>",
+				html.EscapeString(irisID),
+				html.EscapeString(nonEmptyDelivery(doc.CaseName, prev.Subject)),
+				html.EscapeString(rcptDesc),
+				html.EscapeString(nonEmptyDelivery(tenantLabel, "-")),
+				html.EscapeString(engineLabel),
 			)
 		}
-		o.NotifyTelegramEvent(ctx, msg, sandbox)
+		o.NotifyTelegramHTMLEvent(ctx, msg, sandbox)
 	}
 }
 

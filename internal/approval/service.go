@@ -84,13 +84,15 @@ type InlineUpdateInput struct {
 
 // DecideInput represents approve, reject, or reject+AI-revision requests.
 type DecideInput struct {
-	Decision     string   `json:"decision"`
-	Reason       string   `json:"reason"`
-	ReviseWithAI bool     `json:"reviseWithAi"`
-	Sections     []string `json:"sections,omitempty"`
-	GPUHostID    string   `json:"gpuHostId,omitempty"`
-	Model        string   `json:"model,omitempty"`
-	Sync         bool     `json:"sync"`
+	Decision                string   `json:"decision"`
+	Reason                  string   `json:"reason"`
+	ReviseWithAI            bool     `json:"reviseWithAi"`
+	Sections                []string `json:"sections,omitempty"`
+	GPUHostID               string   `json:"gpuHostId,omitempty"`
+	Model                   string   `json:"model,omitempty"`
+	Sync                    bool     `json:"sync"`
+	InjectedRecommendations []string `json:"injectedRecommendations,omitempty"`
+	RecommendationIDs       []string `json:"recommendationIds,omitempty"`
 }
 
 // Service implements Diptera v3 native approvals, inline IRIS sync, AI revision, 3FA delete/purge, and delivery orchestration.
@@ -682,6 +684,28 @@ func (s *Service) UpdateInline(ctx context.Context, id string, in InlineUpdateIn
 		}
 	}
 
+	if cur.JobID != "" && s.delivery != nil {
+		isDry := s.isRunDry(ctx, cur)
+		gdocRes := s.delivery.SyncExistingReportGoogleDoc(ctx, cur.JobID, isDry)
+		if gdocRes.Synced {
+			cur.Data["lastGdocSyncAt"] = time.Now().UTC().Format(time.RFC3339)
+			cur.Data["lastGdocUrl"] = gdocRes.WebURL
+			delete(cur.Data, "lastGdocWarning")
+			if upBytes, mErr := json.Marshal(cur.Data); mErr == nil {
+				_, _ = wp.Exec(ctx, `UPDATE approvals SET data = $1::jsonb, updated_at = NOW() WHERE id = $2`, string(upBytes), id)
+			}
+			if !isDry && cur.IRISCaseID != "" && s.iris != nil {
+				gdocIrisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, false), cur.Workspace)
+				_ = s.iris.LogTimeline(gdocIrisCtx, cur.IRISCaseID, "Google Doc diperbarui (Edit Inline)", gdocRes.WebURL)
+			}
+		} else if gdocRes.Warning != "" {
+			cur.Data["lastGdocWarning"] = gdocRes.Warning
+			if upBytes, mErr := json.Marshal(cur.Data); mErr == nil {
+				_, _ = wp.Exec(ctx, `UPDATE approvals SET data = $1::jsonb, updated_at = NOW() WHERE id = $2`, string(upBytes), id)
+			}
+		}
+	}
+
 	action := "approval.edited"
 	if in.Classification != nil || in.Severity != nil {
 		action = "approval.classification_synced"
@@ -718,7 +742,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 		dec = "approved"
 	case "reject", "rejected", "denied", "revise":
 		if reviseWithAI {
-			return s.runAIRevision(ctx, id, in.Reason, in.Sections, in.GPUHostID, in.Model, actorID, actorName, ip)
+			return s.runAIRevision(ctx, id, in.Reason, in.Sections, in.InjectedRecommendations, in.RecommendationIDs, in.GPUHostID, in.Model, actorID, actorName, ip)
 		}
 		dec = "rejected"
 	default:
@@ -884,14 +908,49 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 	return s.Get(ctx, id)
 }
 
-func (s *Service) runAIRevision(ctx context.Context, id, reason string, requestedSections []string, overrideGPU, overrideModel, actorID, actorName, ip string) (*ApprovalItem, error) {
+func (s *Service) runAIRevision(ctx context.Context, id, reason string, requestedSections, injectedRecs, recIDs []string, overrideGPU, overrideModel, actorID, actorName, ip string) (*ApprovalItem, error) {
+	cleanRecs := make([]string, 0, len(injectedRecs))
+	for _, r := range injectedRecs {
+		if tr := strings.TrimSpace(r); tr != "" {
+			cleanRecs = append(cleanRecs, tr)
+		}
+	}
 	cleanReason := strings.TrimSpace(reason)
-	if cleanReason == "" {
+	if cleanReason == "" && len(cleanRecs) == 0 {
 		return nil, &auth.APIError{Status: 400, Message: "Catatan revisi AI wajib diisi"}
 	}
-	selectedSections := pipeline.NormalizeSectionIDs(requestedSections)
+	if cleanReason == "" && len(cleanRecs) > 0 {
+		cleanReason = "Integrasikan butir saran dari Library Saran ke Seksi 7 sesuai konteks artefak insiden."
+	}
+
+	effSections := append([]string{}, requestedSections...)
+	if len(cleanRecs) > 0 {
+		hasSec7 := false
+		for _, sec := range effSections {
+			if strings.EqualFold(strings.TrimSpace(sec), "sec7") {
+				hasSec7 = true
+				break
+			}
+		}
+		if !hasSec7 {
+			effSections = append(effSections, "sec7")
+		}
+	}
+
+	selectedSections := pipeline.NormalizeSectionIDs(effSections)
 	if len(selectedSections) == 0 {
 		return nil, &auth.APIError{Status: 400, Message: "Pilih minimal 1 seksi laporan yang ingin direvisi"}
+	}
+
+	promptInstruction := cleanReason
+	if len(cleanRecs) > 0 {
+		var sb strings.Builder
+		sb.WriteString(cleanReason)
+		sb.WriteString("\n\nWAJIB masukkan dan adaptasikan butir rekomendasi berikut ke Seksi 7 (sesuaikan dengan artefak nyata insiden seperti IP/host/endpoint/CVE/paket terdampak, pertahankan format tabel | No. | Tindakan Rekomendasi |):\n")
+		for idx, rec := range cleanRecs {
+			sb.WriteString(fmt.Sprintf("%d. %s\n", idx+1, rec))
+		}
+		promptInstruction = strings.TrimSpace(sb.String())
 	}
 
 	cur, err := s.Get(ctx, id)
@@ -998,7 +1057,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}
 	factualRef := pipeline.ExtractCompactFactualReference(docSections)
 	renderedPrompt := pipeline.RenderTemplate(revTpl, map[string]string{
-		"reviewer_instruction":       cleanReason,
+		"reviewer_instruction":       promptInstruction,
 		"locked_classification":      lockedCls,
 		"factual_reference":          factualRef,
 		"selected_sections_list":     strings.Join(sectionLabels, ", "),
@@ -1164,6 +1223,23 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	cur.Data["lastRevisedSections"] = presentSections
 	cur.Data["lastRevisedGpu"] = gpu.ID
 	cur.Data["lastRevisedModel"] = st3.Model
+	if cur.JobID != "" && s.delivery != nil {
+		emitProgress(97, "syncing_gdoc", "Memperbarui Google Doc (jika tersedia)...", 0, 0)
+		// Persist latest markdown to pipeline_runs first so SyncExistingReportGoogleDoc reads the revised content.
+		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)
+		gdocRes := s.delivery.SyncExistingReportGoogleDoc(ctx, cur.JobID, isDryRun)
+		if gdocRes.Synced {
+			cur.Data["lastGdocSyncAt"] = time.Now().UTC().Format(time.RFC3339)
+			cur.Data["lastGdocUrl"] = gdocRes.WebURL
+			delete(cur.Data, "lastGdocWarning")
+			if !isDryRun && cur.IRISCaseID != "" && s.iris != nil {
+				gdocIrisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, false), cur.Workspace)
+				_ = s.iris.LogTimeline(gdocIrisCtx, cur.IRISCaseID, "Google Doc diperbarui (Revisi AI)", gdocRes.WebURL)
+			}
+		} else if gdocRes.Warning != "" {
+			cur.Data["lastGdocWarning"] = gdocRes.Warning
+		}
+	}
 	dataBytes, _ := json.Marshal(cur.Data)
 
 	_, err = wp.Exec(ctx, `
@@ -1174,6 +1250,9 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 		return nil, err
 	}
 	restoredPending = true
+	if len(recIDs) > 0 && cp != nil {
+		_ = db.IncrementRecommendationUsage(ctx, cp, recIDs)
+	}
 
 	if cur.JobID != "" {
 		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)

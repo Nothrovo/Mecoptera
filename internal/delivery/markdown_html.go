@@ -147,18 +147,42 @@ func BuildPDFDocumentHTML(md, customCSS, title string) string {
 
 // EmailTemplateData carries all placeholders for email_html and telegram_message templates.
 type EmailTemplateData struct {
-	CaseName       string
-	Severity       string
-	Classification string
-	Ticket         string
-	Tenant         string
-	Workspace      string
-	Host           string
-	DateRange      string
-	IRISCaseID     string
-	Summary        string
-	SummaryHTML    string
-	IntroNote      string
+	CaseName        string
+	Severity        string
+	Classification  string
+	Ticket          string
+	Tenant          string
+	TenantLabel     string
+	RecipientEmails string
+	SourceEngine    string
+	Workspace       string
+	Host            string
+	DateRange       string
+	IRISCaseID      string
+	Summary         string
+	SummaryHTML     string
+	IntroNote       string
+}
+
+// LegacyTelegramTemplate is the legacy v2/early-v3 default template preserved for safe in-place upgrade detection.
+const LegacyTelegramTemplate = `[Diptera {{workspace}}] {{case_name}} | Tenant: {{tenant}} | Tiket: {{ticket_number}} | Severity: {{severity}} | Class: {{classification}} | IRIS: #{{iris_case_id}}`
+
+// DefaultTelegramTemplate matches the canonical ACAD CSIRT notification layout.
+const DefaultTelegramTemplate = "✅ <b>Laporan case #{{iris_case_id}} - {{case_name}}</b> sudah berhasil dikirim ke email {{recipient_emails}}, {{tenant_label}}!\n\nCase ini sudah selesai diproses. Makasih ya 😁\n\n<i>This message was sent automatically with {{source_engine}}</i>"
+
+// FormatSourceEngineLabel normalizes an engine string or run/approval ID into "Mecoptera" or "Diptera".
+func FormatSourceEngineLabel(rawEngine, id string) string {
+	switch strings.ToLower(strings.TrimSpace(rawEngine)) {
+	case "diptera":
+		return "Diptera"
+	case "mecoptera":
+		return "Mecoptera"
+	}
+	cleanID := strings.TrimSpace(id)
+	if cleanID != "" && !strings.HasPrefix(cleanID, "run_") && !strings.HasPrefix(cleanID, "apr_20") {
+		return "Diptera"
+	}
+	return "Mecoptera"
 }
 
 // ExtractExecutiveSummary extracts Section 1 (RINGKASAN EKSEKUTIF) text cleanly from incident Markdown.
@@ -273,28 +297,53 @@ func RenderEmailTemplate(templateHTML string, d EmailTemplateData) string {
 	return rendered
 }
 
-// RenderTelegramTemplate renders telegram_message from DB prompt_templates with safe fallback.
+func nonEmptyTemplateField(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return "-"
+}
+
+var telegramHTMLTagRe = regexp.MustCompile(`(?i)</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a)\b`)
+
+// RenderTelegramTemplate renders telegram_message from DB prompt_templates with safe fallback and HTML escaping.
 func RenderTelegramTemplate(templateText string, d EmailTemplateData) string {
 	tpl := strings.TrimSpace(templateText)
 	if tpl == "" {
-		tpl = "[Diptera {{workspace}}] {{case_name}} | Tenant: {{tenant}} | Severity: {{severity}} | Class: {{classification}} | IRIS: {{iris_case_id}}"
+		tpl = DefaultTelegramTemplate
+	}
+	irisID := strings.TrimPrefix(nonEmptyTemplateField(d.IRISCaseID), "#")
+	if irisID == "" {
+		irisID = "-"
+	}
+	tenantLabel := nonEmptyTemplateField(d.TenantLabel, d.Tenant)
+	rcpts := nonEmptyTemplateField(d.RecipientEmails)
+	engine := FormatSourceEngineLabel(d.SourceEngine, "")
+	esc := func(s string) string { return s }
+	if telegramHTMLTagRe.MatchString(tpl) {
+		esc = html.EscapeString
 	}
 	r := strings.NewReplacer(
-		"{{case_name}}", d.CaseName,
-		"{{severity}}", d.Severity,
-		"{{classification}}", d.Classification,
-		"{{ticket}}", d.Ticket,
-		"{{ticket_number}}", d.Ticket,
-		"{{case_id}}", d.IRISCaseID,
-		"{{tenant}}", d.Tenant,
-		"{{client_name}}", d.Tenant,
-		"{{workspace}}", strings.ToUpper(d.Workspace),
-		"{{host}}", d.Host,
-		"{{date_range}}", d.DateRange,
-		"{{date_identified}}", d.DateRange,
-		"{{iris_case_id}}", d.IRISCaseID,
-		"{{summary}}", strings.TrimSpace(d.Summary),
-		"{{email_summary}}", strings.TrimSpace(d.Summary),
+		"{{case_name}}", esc(nonEmptyTemplateField(d.CaseName)),
+		"{{severity}}", esc(nonEmptyTemplateField(d.Severity)),
+		"{{classification}}", esc(nonEmptyTemplateField(d.Classification)),
+		"{{ticket}}", esc(nonEmptyTemplateField(d.Ticket)),
+		"{{ticket_number}}", esc(nonEmptyTemplateField(d.Ticket)),
+		"{{case_id}}", esc(irisID),
+		"{{tenant}}", esc(nonEmptyTemplateField(d.Tenant)),
+		"{{tenant_label}}", esc(tenantLabel),
+		"{{client_name}}", esc(tenantLabel),
+		"{{recipient_emails}}", esc(rcpts),
+		"{{source_engine}}", esc(engine),
+		"{{workspace}}", esc(strings.ToUpper(nonEmptyTemplateField(d.Workspace))),
+		"{{host}}", esc(nonEmptyTemplateField(d.Host)),
+		"{{date_range}}", esc(nonEmptyTemplateField(d.DateRange)),
+		"{{date_identified}}", esc(nonEmptyTemplateField(d.DateRange)),
+		"{{iris_case_id}}", esc(irisID),
+		"{{summary}}", esc(strings.TrimSpace(d.Summary)),
+		"{{email_summary}}", esc(strings.TrimSpace(d.Summary)),
 	)
 	return r.Replace(tpl)
 }

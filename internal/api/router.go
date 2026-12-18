@@ -158,6 +158,13 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Get("/api/email/history", handleEmailHistory(deps))
 		pr.Post("/api/email/history/{id}/retry", handleEmailHistoryRetry(deps))
 
+		pr.Get("/api/recommendations", handleRecommendationsList(deps))
+		pr.Post("/api/recommendations", handleRecommendationsCreate(deps))
+		pr.Put("/api/recommendations/{id}", handleRecommendationsUpdate(deps))
+		pr.Delete("/api/recommendations/{id}", handleRecommendationsDelete(deps))
+		pr.Post("/api/recommendations/suggest", handleRecommendationsSuggest(deps))
+		pr.Post("/api/recommendations/use", handleRecommendationsUse(deps))
+
 		pr.Get("/api/actors/search", handleActorSearch(deps))
 		pr.Post("/api/actors/search-batch", handleActorSearchBatch(deps))
 		pr.Get("/api/studio/overview", handleStudioOverview(deps))

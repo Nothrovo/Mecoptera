@@ -35,6 +35,7 @@ interface FireworkRocket {
   ty: number;
   vx: number;
   vy: number;
+  gravity: number;
   color: string;
   innerColor: string;
   sizeTier: 'small' | 'medium' | 'large';
@@ -202,15 +203,24 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
       const innerColor = palette[(colorIdx + 2) % palette.length];
       const startX = x + rand(-24, 24);
       const dist = Math.max(80, height + 10 - yEnd);
-      const vy = -Math.sqrt(2 * 0.036 * dist) - rand(0.15, 0.45);
+      const climbSec =
+        yEnd >= height * 0.49
+          ? rand(0.58, 0.72)
+          : yEnd >= height * 0.27
+            ? rand(0.72, 0.90)
+            : rand(0.85, 1.05);
+      const gravity = (2 * dist) / (climbSec * climbSec);
+      const vy = -(2 * dist) / climbSec;
+      const vx = (x - startX) / climbSec;
 
       rockets.push({
         x: startX,
         y: height + 10,
         tx: x,
         ty: yEnd,
-        vx: (x - startX) * 0.016,
+        vx,
         vy,
+        gravity,
         color,
         innerColor,
         sizeTier,
@@ -227,14 +237,15 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
     ) => {
       const isSmall = sizeTier === 'small';
       const isLarge = sizeTier === 'large';
+      const vpScale = Math.min(1.25, Math.max(0.85, Math.min(width, height) / 860));
 
       flashes.push({
         x,
         y,
         rgb: hexToRgb(color),
-        maxR: isLarge ? 46 : isSmall ? 24 : 34,
+        maxR: (isLarge ? 52 : isSmall ? 28 : 38) * vpScale,
         life: 1,
-        decay: 0.065,
+        decay: 3.4,
       });
 
       const count = isSmall
@@ -242,8 +253,8 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
         : isLarge
           ? 34 + Math.floor(Math.random() * 11)
           : 24 + Math.floor(Math.random() * 7);
-      const speedMin = isSmall ? 0.80 : isLarge ? 1.55 : 1.15;
-      const speedMax = isSmall ? 1.65 : isLarge ? 3.30 : 2.45;
+      const speedMin = (isSmall ? 60 : isLarge ? 115 : 88) * vpScale;
+      const speedMax = (isSmall ? 125 : isLarge ? 225 : 175) * vpScale;
       const scale = isSmall ? rand(0.65, 0.85) : isLarge ? rand(1.45, 1.80) : rand(1.0, 1.25);
 
       for (let i = 0; i < count; i++) {
@@ -257,7 +268,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
           vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed,
           life: 1,
-          decay: isSmall ? rand(0.015, 0.022) : isLarge ? rand(0.010, 0.016) : rand(0.012, 0.018),
+          decay: isSmall ? rand(0.88, 1.15) : isLarge ? rand(0.60, 0.80) : rand(0.72, 0.95),
           color,
           size: rand(1.1, 1.7) * Math.min(1.35, Math.max(0.85, scale * 0.75)),
           glitter: i % 3 === 0,
@@ -269,7 +280,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
         const innerCount = 10 + Math.floor(Math.random() * 5);
         for (let i = 0; i < innerCount; i++) {
           const angle = (Math.PI * 2 * i) / innerCount + rand(-0.1, 0.1);
-          const speed = rand(0.60, 1.30);
+          const speed = rand(48, 98) * vpScale;
           sparks.push({
             x,
             y,
@@ -278,7 +289,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             vx: Math.cos(angle) * speed,
             vy: Math.sin(angle) * speed,
             life: 1,
-            decay: rand(0.014, 0.021),
+            decay: rand(0.75, 1.05),
             color: innerColor,
             size: rand(1.0, 1.45),
             glitter: true,
@@ -290,6 +301,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
 
     const initPool = () => {
       clearTimers();
+      lastFireworkTickAt = 0;
       snowParticles = [];
       fireflies = [];
       rockets = [];
@@ -393,6 +405,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
 
     let rafId = 0;
     let lastFrameAt = 0;
+    let lastFireworkTickAt = 0;
     const FRAME_INTERVAL_MS = 1000 / 30;
 
     const tick = (now: number) => {
@@ -516,7 +529,13 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             ctx.restore();
           }
 
-          // 3. Festival fireworks
+          // 3. Festival fireworks (delta-time normalized physics)
+          const dt =
+            lastFireworkTickAt > 0
+              ? Math.min(0.05, Math.max(0.008, (now - lastFireworkTickAt) / 1000))
+              : 1 / 30;
+          lastFireworkTickAt = now;
+
           if (now > nextFireworkAt) {
             spawnRocket();
             if (Math.random() < 0.35) {
@@ -533,9 +552,9 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             const r = rockets[i];
             r.trail.push({ x: r.x, y: r.y });
             if (r.trail.length > 9) r.trail.shift();
-            r.x += r.vx;
-            r.y += r.vy;
-            r.vy += 0.036;
+            r.x += r.vx * dt;
+            r.y += r.vy * dt;
+            r.vy += r.gravity * dt;
 
             ctx.save();
             ctx.strokeStyle = r.color;
@@ -551,7 +570,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             ctx.stroke();
             ctx.restore();
 
-            if (r.y <= r.ty || r.vy >= -0.35) {
+            if (r.y <= r.ty || r.vy >= -42) {
               burstFirework(r.x, r.y, r.color, r.innerColor, r.sizeTier);
               rockets.splice(i, 1);
             }
@@ -559,7 +578,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
 
           for (let i = flashes.length - 1; i >= 0; i--) {
             const fl = flashes[i];
-            fl.life -= fl.decay;
+            fl.life -= fl.decay * dt;
             if (fl.life <= 0) {
               flashes.splice(i, 1);
               continue;
@@ -578,15 +597,16 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             ctx.fill();
           }
 
+          const sparkDrag = Math.pow(0.26, dt);
           for (let i = sparks.length - 1; i >= 0; i--) {
             const s = sparks[i];
             s.px = s.x;
             s.py = s.y;
-            s.vx *= 0.972;
-            s.vy = s.vy * 0.972 + 0.022;
-            s.x += s.vx;
-            s.y += s.vy;
-            s.life -= s.decay;
+            s.vx *= sparkDrag;
+            s.vy = s.vy * sparkDrag + 58 * dt;
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.life -= s.decay * dt;
 
             if (s.life <= 0) {
               sparks.splice(i, 1);

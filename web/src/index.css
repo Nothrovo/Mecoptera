@@ -198,6 +198,8 @@
     padding: 0;
     color: var(--text);
     overscroll-behavior: contain;
+    backdrop-filter: blur(22px) saturate(135%);
+    -webkit-backdrop-filter: blur(22px) saturate(135%);
     transition-property: opacity, transform, display, overlay;
     transition-duration: 240ms;
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
@@ -289,19 +291,25 @@
 
   dialog.mecoptera-dialog::backdrop {
     background-color: rgba(2, 10, 22, 0);
+    backdrop-filter: blur(0px);
+    -webkit-backdrop-filter: blur(0px);
     overflow: hidden;
     overscroll-behavior: contain;
-    transition-property: background-color, display, overlay;
+    transition-property: background-color, backdrop-filter, -webkit-backdrop-filter, display, overlay;
     transition-duration: 260ms;
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
     transition-behavior: allow-discrete;
   }
 
   :is(dialog.mecoptera-dialog[open]):where(:not([data-closing]))::backdrop {
-    background-color: rgba(2, 10, 22, 0.56);
+    background-color: rgba(2, 10, 22, 0.64);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 
     @starting-style {
       background-color: rgba(2, 10, 22, 0);
+      backdrop-filter: blur(0px);
+      -webkit-backdrop-filter: blur(0px);
     }
   }
 }

@@ -4,6 +4,7 @@ import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   Ban,
+  BookMarked,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -45,8 +46,10 @@ import {
   reportDocxUrl,
   reportPdfUrl,
   retryDeliveryChannel,
+  suggestRecommendations,
   syncApprovalClassification,
   updateApprovalInline,
+  type RecommendationItem,
 } from '../lib/api';
 import { copyToClipboard } from '../lib/clipboard';
 import { resolveCaseAttackerIPs } from '../lib/markdown';
@@ -55,6 +58,7 @@ import type { SSERevisionProgress } from '../lib/sse';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
+import { RecommendationPickerModal } from '../components/ui/RecommendationPickerModal';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
 import {
   EmptyState,
@@ -177,6 +181,9 @@ export function ApprovalView({
   const [reason, setReason] = useState('');
   const [revisionSections, setRevisionSections] = useState<string[]>([]);
   const [revPanelOpen, setRevPanelOpen] = useState(false);
+  const [recApplyOpen, setRecApplyOpen] = useState(false);
+  const [recAiPickerOpen, setRecAiPickerOpen] = useState(false);
+  const [attachedRecs, setAttachedRecs] = useState<RecommendationItem[]>([]);
   const [revGpuId, setRevGpuId] = useState<string>('');
   const [revModel, setRevModel] = useState<string>('');
   const [revProgress, setRevProgress] = useState<SSERevisionProgress | null>(null);
@@ -184,6 +191,15 @@ export function ApprovalView({
 
   const toggleRevisionSection = (id: string) => {
     setRevisionSections((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleAttachedRec = (item: RecommendationItem) => {
+    setAttachedRecs((prev) => {
+      const exists = prev.some((r) => r.id === item.id);
+      if (exists) return prev.filter((r) => r.id !== item.id);
+      setRevisionSections((secs) => (secs.includes('sec7') ? secs : [...secs, 'sec7']));
+      return [...prev, item];
+    });
   };
 
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -233,7 +249,10 @@ export function ApprovalView({
 
   useEffect(() => {
     setRevisionSections([]);
+    setAttachedRecs([]);
     setRevPanelOpen(false);
+    setRecApplyOpen(false);
+    setRecAiPickerOpen(false);
   }, [selectedId]);
 
   useEffect(() => {
@@ -497,6 +516,32 @@ export function ApprovalView({
     staleTime: 30_000,
   });
 
+  const revSuggestQ = useQuery({
+    queryKey: ['recommendations', 'suggest', detail?.id ?? ''],
+    queryFn: () => suggestRecommendations({ approvalId: detail!.id }),
+    enabled: Boolean(revPanelOpen && detail?.id),
+    staleTime: 20_000,
+  });
+
+  const applyRecMut = useMutation({
+    mutationFn: (nextMarkdown: string) => updateApprovalInline(detail!.id, { reportMarkdown: nextMarkdown }),
+    onSuccess: (res) => {
+      setRecApplyOpen(false);
+      void qc.invalidateQueries({ queryKey: ['approvals'] });
+      const dataObj = (res?.approval?.data as Record<string, unknown> | undefined) ?? {};
+      const hasGdoc = Boolean(dataObj.lastGdocUrl);
+      const gdocWarn = typeof dataObj.lastGdocWarning === 'string' ? dataObj.lastGdocWarning.trim() : '';
+      onToast(
+        'success',
+        hasGdoc
+          ? 'Rekomendasi Seksi 7 diterapkan & tersinkron ke DFIR-IRIS + Google Doc'
+          : 'Rekomendasi Seksi 7 diterapkan & tersinkron ke DFIR-IRIS',
+      );
+      if (gdocWarn) onToast('info', gdocWarn);
+    },
+    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menerapkan Seksi 7'),
+  });
+
   const defaultRevModelLabel = useMemo(() => {
     const presets = presetsQ.data?.items ?? [];
     const matching = presets.filter((p) => p.gpuHostId.toLowerCase() === effectiveRevGpu.toLowerCase());
@@ -547,10 +592,21 @@ export function ApprovalView({
         classification: draftCls,
         severity: draftSev,
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setEditing(false);
       void qc.invalidateQueries({ queryKey: ['approvals'] });
-      onToast('success', 'Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS');
+      const dataObj = (res?.approval?.data as Record<string, unknown> | undefined) ?? {};
+      const hasGdoc = Boolean(dataObj.lastGdocUrl);
+      const gdocWarn = typeof dataObj.lastGdocWarning === 'string' ? dataObj.lastGdocWarning.trim() : '';
+      onToast(
+        'success',
+        hasGdoc
+          ? 'Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS + Google Doc'
+          : 'Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS',
+      );
+      if (gdocWarn) {
+        onToast('info', gdocWarn);
+      }
     },
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal update inline'),
   });
@@ -590,12 +646,15 @@ export function ApprovalView({
         gpuHostId: args.reviseWithAi && effectiveRevGpu ? effectiveRevGpu : undefined,
         model: args.reviseWithAi && revModel ? revModel : undefined,
         sync: true,
+        injectedRecommendations: args.reviseWithAi && attachedRecs.length > 0 ? attachedRecs.map((r) => r.content) : undefined,
+        recommendationIds: args.reviseWithAi && attachedRecs.length > 0 ? attachedRecs.map((r) => r.id) : undefined,
       });
     },
     onSuccess: (res, vars) => {
       setReason('');
       if (vars.reviseWithAi) {
         setRevisionSections([]);
+        setAttachedRecs([]);
         setRevPanelOpen(false);
         if (detail?.id) {
           setRevProgress((cur) => ({
@@ -630,12 +689,18 @@ export function ApprovalView({
           `Approval disetujui, namun delivery gagal pada: ${detailSummary} — buka tab Disetujui atau Flowchart untuk Retry`,
         );
       } else {
+        const dataObj = (res?.approval?.data as Record<string, unknown> | undefined) ?? {};
+        const hasGdoc = vars.reviseWithAi && Boolean(dataObj.lastGdocUrl);
+        const gdocWarn = vars.reviseWithAi && typeof dataObj.lastGdocWarning === 'string' ? dataObj.lastGdocWarning.trim() : '';
         onToast(
           'success',
           st === 'pending'
-            ? `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui) — siap ditinjau ulang`
+            ? `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui${hasGdoc ? ' & tersinkron ke Google Doc' : ''}) — siap ditinjau ulang`
             : `Approval diproses (${st})`,
         );
+        if (gdocWarn) {
+          onToast('info', gdocWarn);
+        }
       }
     },
     onError: (err, vars) => {
@@ -893,14 +958,27 @@ export function ApprovalView({
                     </div>
 
                     {isActionable && (
-                      <button
-                        type="button"
-                        onClick={() => setEditing((v) => !v)}
-                        className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        {editing ? 'Batal Edit' : 'Edit Inline'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setEditing((v) => !v)}
+                          className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          {editing ? 'Batal Edit' : 'Edit Inline'}
+                        </button>
+                        {mdText && (
+                          <button
+                            type="button"
+                            onClick={() => setRecApplyOpen(true)}
+                            title="Buka Library Saran plug-and-play & rakit rekomendasi Seksi 7 untuk case ini"
+                            className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] hover:opacity-90 text-xs font-semibold"
+                          >
+                            <BookMarked className="w-3.5 h-3.5" />
+                            Library Saran
+                          </button>
+                        )}
+                      </>
                     )}
 
                     {detail.jobId && onInspectRun && (
@@ -1827,7 +1905,7 @@ export function ApprovalView({
         }}
         preventClose={reopenMut.isPending}
         closedBy={reopenMut.isPending ? 'none' : 'closerequest'}
-        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--amber-line)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--amber-line)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
@@ -1921,7 +1999,7 @@ export function ApprovalView({
             }}
             preventClose={revBusy}
             closedBy={revBusy ? 'none' : 'any'}
-            panelClassName="w-full max-w-xl rounded-2xl border border-[var(--amber-line)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+            panelClassName="w-full max-w-2xl rounded-2xl border border-[var(--amber-line)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5 min-w-0">
@@ -1944,7 +2022,7 @@ export function ApprovalView({
               </button>
             </div>
 
-            <div className="p-5 space-y-3.5 text-xs">
+            <div className="p-5 space-y-3.5 text-xs max-h-[72dvh] overflow-y-auto overscroll-contain">
               <div className="space-y-1.5">
                 <label htmlFor="rev-instruction-input" className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                   Instruksi Revisi AI
@@ -2018,6 +2096,71 @@ export function ApprovalView({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-[var(--line)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[var(--text-2)] inline-flex items-center gap-1.5">
+                    <BookMarked className="w-3.5 h-3.5 text-[var(--ws-accent-text)]" />
+                    Sisipkan Saran dari Library (Opsional)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={revBusy}
+                    onClick={() => setRecAiPickerOpen(true)}
+                    className="text-[var(--ws-accent-text)] hover:underline font-semibold disabled:opacity-50"
+                  >
+                    Buka Library...
+                  </button>
+                </div>
+
+                {(revSuggestQ.data?.suggested?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-[var(--muted)] mr-0.5">Rekomendasi cocok:</span>
+                    {revSuggestQ.data!.suggested.slice(0, 3).map((rec) => {
+                      const active = attachedRecs.some((a) => a.id === rec.id);
+                      return (
+                        <button
+                          key={rec.id}
+                          type="button"
+                          disabled={revBusy}
+                          onClick={() => toggleAttachedRec(rec)}
+                          title={rec.content}
+                          className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                            active
+                              ? 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] font-semibold'
+                              : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {rec.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {attachedRecs.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {attachedRecs.map((rec) => (
+                      <span
+                        key={`att-${rec.id}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-medium"
+                      >
+                        <span>{rec.title}</span>
+                        <button
+                          type="button"
+                          disabled={revBusy}
+                          onClick={() => toggleAttachedRec(rec)}
+                          aria-label={`Hapus ${rec.title}`}
+                          className="hover:opacity-75"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 pt-2 border-t border-[var(--line)]">
@@ -2098,9 +2241,9 @@ export function ApprovalView({
 
             <div className="px-5 py-3.5 border-t border-[var(--line)] bg-[var(--surface-2)] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--muted)]">
-                {!reason.trim() || revisionSections.length === 0
-                  ? 'Isi instruksi dan pilih minimal 1 seksi.'
-                  : `Siap merevisi ${revisionSections.length} seksi (${revModel || defaultRevModelLabel}).`}
+                {revisionSections.length === 0 || (!reason.trim() && attachedRecs.length === 0)
+                  ? 'Isi instruksi (atau lampirkan saran) dan pilih minimal 1 seksi.'
+                  : `Siap merevisi ${revisionSections.length} seksi${attachedRecs.length > 0 ? ` + ${attachedRecs.length} saran` : ''} (${revModel || defaultRevModelLabel}).`}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -2113,7 +2256,7 @@ export function ApprovalView({
                 </button>
                 <button
                   type="button"
-                  disabled={decideMut.isPending || revisionSections.length === 0 || !reason.trim()}
+                  disabled={decideMut.isPending || revisionSections.length === 0 || (!reason.trim() && attachedRecs.length === 0)}
                   onClick={() => decideMut.mutate({ decision: 'revise', reviseWithAi: true, sections: revisionSections })}
                   className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--amber)] text-slate-950 text-xs font-semibold hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
                 >
@@ -2129,6 +2272,42 @@ export function ApprovalView({
           </NativeDialog>
         );
       })()}
+
+      {detail && (
+        <>
+          <RecommendationPickerModal
+            open={recApplyOpen}
+            onClose={() => setRecApplyOpen(false)}
+            mode="apply"
+            approvalId={detail.id}
+            caseName={detail.caseName}
+            severity={detail.severity}
+            markdown={String(detail.data?.reportMarkdown ?? detail.data?.markdown ?? '')}
+            busy={applyRecMut.isPending}
+            onApplyMarkdown={async (nextMD) => {
+              await applyRecMut.mutateAsync(nextMD);
+            }}
+            onToast={onToast}
+          />
+
+          <RecommendationPickerModal
+            open={recAiPickerOpen}
+            onClose={() => setRecAiPickerOpen(false)}
+            mode="select"
+            approvalId={detail.id}
+            caseName={detail.caseName}
+            severity={detail.severity}
+            initialSelectedIds={attachedRecs.map((r) => r.id)}
+            onConfirmSelection={(chosen) => {
+              setAttachedRecs(chosen);
+              if (chosen.length > 0) {
+                setRevisionSections((secs) => (secs.includes('sec7') ? secs : [...secs, 'sec7']));
+              }
+            }}
+            onToast={onToast}
+          />
+        </>
+      )}
     </div>
   );
 }

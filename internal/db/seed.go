@@ -57,7 +57,10 @@ func SeedDefaults(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) er
 	if err := seedPipelineConfigs(ctx, pool, cfg); err != nil {
 		return err
 	}
-	return seedPrompts(ctx, pool)
+	if err := seedPrompts(ctx, pool); err != nil {
+		return err
+	}
+	return seedRecommendations(ctx, pool)
 }
 
 func seedGPUHosts(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) error {
@@ -565,8 +568,8 @@ SEKSI YANG HARUS DIREVISI:
 			Key:      "telegram_message",
 			Title:    "Template Notifikasi Telegram",
 			Category: "delivery",
-			Vars:     []string{"{{workspace}}", "{{case_name}}", "{{tenant}}", "{{severity}}", "{{classification}}", "{{iris_case_id}}", "{{ticket_number}}"},
-			Content:  `[Diptera {{workspace}}] {{case_name}} | Tenant: {{tenant}} | Tiket: {{ticket_number}} | Severity: {{severity}} | Class: {{classification}} | IRIS: #{{iris_case_id}}`,
+			Vars:     []string{"{{iris_case_id}}", "{{case_name}}", "{{recipient_emails}}", "{{tenant_label}}", "{{source_engine}}", "{{workspace}}", "{{tenant}}", "{{severity}}", "{{classification}}", "{{ticket_number}}"},
+			Content:  "✅ <b>Laporan case #{{iris_case_id}} - {{case_name}}</b> sudah berhasil dikirim ke email {{recipient_emails}}, {{tenant_label}}!\n\nCase ini sudah selesai diproses. Makasih ya 😁\n\n<i>This message was sent automatically with {{source_engine}}</i>",
 		},
 		{
 			Key:      "pdf_css",
@@ -930,6 +933,234 @@ func seedPrompts(ctx context.Context, pool *pgxpool.Pool) error {
 			INSERT INTO pipeline_configs (key, value_json, updated_by)
 			VALUES ('n8n_prompt_parity_v6', '{"applied":true}'::jsonb, 'system_n8n_parity')
 			ON CONFLICT (key) DO NOTHING`)
+	}
+
+	var markerV7 []byte
+	parityV7Applied := pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'n8n_prompt_parity_v7'`).Scan(&markerV7) == nil && len(markerV7) > 0
+	if !parityV7Applied {
+		const legacyTelegramTpl = `[Diptera {{workspace}}] {{case_name}} | Tenant: {{tenant}} | Tiket: {{ticket_number}} | Severity: {{severity}} | Class: {{classification}} | IRIS: #{{iris_case_id}}`
+		for _, p := range prompts {
+			if p.Key != "telegram_message" {
+				continue
+			}
+			var curVer int
+			var curContent, updatedBy string
+			if err := pool.QueryRow(ctx, `
+				SELECT current_version, content, COALESCE(updated_by,'')
+				FROM prompt_templates WHERE key = $1`, p.Key).Scan(&curVer, &curContent, &updatedBy); err != nil {
+				continue
+			}
+			isLegacyDefault := curContent == legacyTelegramTpl
+			isSystemManaged := updatedBy == "" || updatedBy == "system" || updatedBy == "system_n8n_parity"
+			if !isLegacyDefault && !isSystemManaged {
+				continue
+			}
+			if curContent == p.Content {
+				continue
+			}
+			vb, _ := json.Marshal(p.Vars)
+			nextVer := curVer + 1
+			if _, uErr := pool.Exec(ctx, `
+				UPDATE prompt_templates
+				SET title = $1, category = $2, content = $3, variables_json = $4::jsonb,
+				    current_version = $5, updated_by = 'system_n8n_parity', updated_at = NOW()
+				WHERE key = $6`,
+				p.Title, p.Category, p.Content, string(vb), nextVer, p.Key); uErr != nil {
+				return fmt.Errorf("upgrade prompt v7 %s: %w", p.Key, uErr)
+			}
+			if _, vErr := pool.Exec(ctx, `
+				INSERT INTO prompt_template_versions (template_key, version_num, content, change_note, updated_by)
+				VALUES ($1, $2, $3, 'Migrasi v7: format Telegram HTML resmi & atribusi dinamis Mecoptera/Diptera', 'system_n8n_parity')
+				ON CONFLICT (template_key, version_num) DO NOTHING`,
+				p.Key, nextVer, p.Content); vErr != nil {
+				return fmt.Errorf("upgrade prompt v7 version %s: %w", p.Key, vErr)
+			}
+		}
+		_, _ = pool.Exec(ctx, `
+			INSERT INTO pipeline_configs (key, value_json, updated_by)
+			VALUES ('n8n_prompt_parity_v7', '{"applied":true}'::jsonb, 'system_n8n_parity')
+			ON CONFLICT (key) DO NOTHING`)
+	}
+	return nil
+}
+
+func seedRecommendations(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return nil
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM recommendation_library`).Scan(&count); err == nil && count > 0 {
+		return nil
+	}
+
+	defaults := []RecommendationItem{
+		{
+			ID:           "rec_seed_sqli_param",
+			Title:        "Terapkan Parameterized Query pada Endpoint Terdampak",
+			Category:     "Web / SQLi",
+			Content:      "Perbaiki kueri basis data pada endpoint aplikasi web yang menjadi target injeksi SQL dengan menggunakan prepared statement atau parameterized query guna memisahkan input pengguna dari struktur perintah SQL.",
+			Tags:         []string{"sqli", "sql injection", "database", "query", "input validation"},
+			AlertTypes:   []string{"SQL Injection", "Web Attack", "OWASP A03"},
+			SeverityHint: "high",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_sqli_waf",
+			Title:        "Aktifkan Aturan WAF & Blokir IP Sumber Injeksi Web",
+			Category:     "Web / SQLi",
+			Content:      "Blokir alamat IP penyerang pada firewall/WAF tepi dan aktifkan aturan pencegahan SQL Injection/XSS (OWASP CRS) dalam mode block pada reverse proxy atau web gateway.",
+			Tags:         []string{"waf", "firewall", "sqli", "xss", "http 500", "web"},
+			AlertTypes:   []string{"SQL Injection", "XSS", "Web Reconnaissance"},
+			SeverityHint: "medium",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_web_200_500_audit",
+			Title:        "Audit Access Log untuk Respons HTTP 200 & 500 Mencurigakan",
+			Category:     "Post-Incident Hunting",
+			Content:      "Periksa log akses web server (Nginx/Apache) pada periode insiden khusus untuk permintaan dari IP pelaku yang menghasilkan kode respons HTTP 200, 302, atau 500 guna memastikan tidak ada kebocoran data atau error-based exploitation.",
+			Tags:         []string{"access log", "http 200", "http 500", "web", "audit", "sqli", "traversal"},
+			AlertTypes:   []string{"Web Attack", "SQL Injection", "Path Traversal"},
+			SeverityHint: "high",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_bf_ratelimit",
+			Title:        "Terapkan Rate Limiting & Fail2Ban pada Layanan Autentikasi",
+			Category:     "Brute Force / Auth",
+			Content:      "Konfigurasikan pembatasan percobaan login (rate limiting, progressive lockout, atau Fail2Ban) pada halaman login/endpoint autentikasi yang diserang, serta blokir sementara IP dengan kegagalan berulang.",
+			Tags:         []string{"brute force", "login", "fail2ban", "rate limit", "401", "authentication"},
+			AlertTypes:   []string{"Brute Force", "Credential Access", "Web Login Brute Force"},
+			SeverityHint: "medium",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_bf_mfa_ssh",
+			Title:        "Paksakan Key-Based Auth & MFA untuk Akses Administratif",
+			Category:     "Brute Force / Auth",
+			Content:      "Nonaktifkan autentikasi kata sandi jarak jauh pada SSH (PasswordAuthentication no) dan aktifkan Multi-Factor Authentication (MFA) pada panel admin web/VPN, disertai pembatasan whitelist IP manajemen.",
+			Tags:         []string{"ssh", "mfa", "pam", "rdp", "vpn", "brute force", "admin"},
+			AlertTypes:   []string{"SSH Brute Force", "RDP Brute Force", "Credential Access"},
+			SeverityHint: "high",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_bf_audit_accounts",
+			Title:        "Audit Akun Berhasil Login & Rotasi Kredensial Terpapar",
+			Category:     "Post-Incident Hunting",
+			Content:      "Periksa log autentikasi (/var/log/auth.log atau log aplikasi) untuk mendeteksi adanya login berhasil dari IP eksternal mencurigakan; segera reset kata sandi dan cabut sesi/token aktif jika ditemukan akses tidak sah.",
+			Tags:         []string{"auth.log", "login", "credential", "brute force", "session", "audit"},
+			AlertTypes:   []string{"Brute Force", "Account Compromise"},
+			SeverityHint: "high",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_rce_patch_framework",
+			Title:        "Tambal Komponen Web/Framework Rentan RCE & Path Traversal",
+			Category:     "RCE / Path Traversal",
+			Content:      "Segera perbarui CMS/framework/plugin terdampak ke versi aman terbaru dan terapkan validasi serta kanonikalisasi jalur berkas pada server guna mencegah penyalahgunaan Path Traversal maupun Remote Code Execution (RCE).",
+			Tags:         []string{"rce", "path traversal", "lfi", "cve", "cms", "wordpress", "drupal", "joomla"},
+			AlertTypes:   []string{"Path Traversal", "RCE", "Exploit Attempt"},
+			SeverityHint: "critical",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_rce_webshell_hunt",
+			Title:        "Pemindaian Webshell & File Baru pada Direktori Webroot",
+			Category:     "Post-Incident Hunting",
+			Content:      "Lakukan pemeriksaan integritas berkas pada direktori webroot dan folder upload untuk mendeteksi berkas skrip baru/termodifikasi (seperti PHP/JSP/ASP webshell) serta proses anak mencurigakan dari user web server.",
+			Tags:         []string{"webshell", "rce", "upload", "webroot", "file integrity", "traversal"},
+			AlertTypes:   []string{"RCE", "Webshell", "Path Traversal"},
+			SeverityHint: "critical",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_sensitive_file_deny",
+			Title:        "Blokir Akses Publik ke File Konfigurasi & Direktori Sensitif",
+			Category:     "RCE / Path Traversal",
+			Content:      "Tambahkan aturan penyangkalan akses HTTP (HTTP 403/404) pada konfigurasi Nginx/Apache untuk file lingkungan dan metadata (.env, .git, wp-config.php, sql dump, phpinfo) agar tidak dapat diunduh dari internet.",
+			Tags:         []string{".env", ".git", "info.php", "sensitive", "enumeration", "path traversal", "config"},
+			AlertTypes:   []string{"Sensitive Path Enumeration", "Web Reconnaissance", "Information Disclosure"},
+			SeverityHint: "medium",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_cve_kernel_upgrade",
+			Title:        "Lakukan Patching Paket OS/Kernel Terdampak Kerentanan",
+			Category:     "Vulnerability / CVE",
+			Content:      "Jalankan pembaruan keamanan paket sistem operasi atau kernel yang teridentifikasi rentan (apt/dnf upgrade ke versi fixed sesuai advisory vendor) dan jadwalkan maintenance window untuk reboot host bila diperlukan.",
+			Tags:         []string{"cve", "kernel", "linux-image", "vulnerability", "patch", "vulnerability-detector"},
+			AlertTypes:   []string{"Vulnerability", "CVE", "Critical Vulnerability"},
+			SeverityHint: "high",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_cve_mitigation",
+			Title:        "Batasi Paparan Jaringan & Verifikasi Status Patch Layanan",
+			Category:     "Vulnerability / CVE",
+			Content:      "Jika pembaruan paket belum dapat dilakukan seketika, batasi akses jaringan menuju port/layanan terdampak hanya dari segmen terpercaya lalu jalankan ulang vulnerability scan setelah patching untuk memastikan CVE berstatus resolved.",
+			Tags:         []string{"cve", "vulnerability", "hardening", "port", "segmentation"},
+			AlertTypes:   []string{"Vulnerability", "CVE"},
+			SeverityHint: "medium",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_malware_isolate",
+			Title:        "Karantina Artefak Berbahaya & Cek Mekanisme Persistensi",
+			Category:     "Malware / Persistence",
+			Content:      "Hentikan proses berbahaya serta karantina biner/skrip mencurigakan yang ditemukan, lalu audit cronjob, systemd service, authorized_keys, dan startup registry untuk menghapus jejak persistensi.",
+			Tags:         []string{"malware", "trojan", "cryptominer", "cron", "systemd", "persistence", "rootcheck"},
+			AlertTypes:   []string{"Malware", "Persistence", "Rootkit"},
+			SeverityHint: "critical",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_malware_ioc_block",
+			Title:        "Blokir Komunikasi Keluar (Egress) ke C2 & Hash IOC",
+			Category:     "Malware / Persistence",
+			Content:      "Tambahkan indikator IP/domain C2 pada firewall egress maupun DNS sinkhole guna memutus koneksi balik dari host terdampak, serta periksa lalu lintas jaringan historis dari subnet internal menuju indikator tersebut.",
+			Tags:         []string{"c2", "egress", "malware", "beacon", "dns", "ioc"},
+			AlertTypes:   []string{"Malware", "C2 Communication"},
+			SeverityHint: "critical",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_net_recon_block",
+			Title:        "Tutup Port Non-Esensial & Terapkan Rate Limit Port Scanning",
+			Category:     "Network / Recon",
+			Content:      "Blokir alamat IP pemindai agresif pada perimeter firewall/IPS dan tinjau konfigurasi aturan firewall host agar hanya port layanan produksi yang dibutuhkan publik yang tetap terbuka.",
+			Tags:         []string{"port scan", "recon", "reconnaissance", "scanner", "nmap", "probe", "404"},
+			AlertTypes:   []string{"Web Reconnaissance", "Network Scan", "Probing"},
+			SeverityHint: "low",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_net_geo_asn",
+			Title:        "Terapkan Penyaringan Reputasi IP & ASN Anomali di Perimeter",
+			Category:     "Network / Recon",
+			Content:      "Pertimbangkan penerapan threat-intelligence blocklist atau pembatasan reputasi ASN/proxy anonim (Tor/hosting scanner) pada WAF atau load balancer untuk menekan volume kebisingan serangan otomatis.",
+			Tags:         []string{"asn", "botnet", "scanner", "reputation", "abuseipdb", "tor", "proxy"},
+			AlertTypes:   []string{"Web Reconnaissance", "Distributed Brute Force", "Probing"},
+			SeverityHint: "low",
+			CreatedBy:    "system",
+		},
+		{
+			ID:           "rec_seed_fp_whitelist",
+			Title:        "Catat Aktivitas Terverifikasi Sah & Pertahankan Pemantauan",
+			Category:     "Network / Recon",
+			Content:      "Konfirmasikan dengan tim internal terkait jadwal aktivitas sah/pemindaian resmi yang memicu alert ini agar terdokumentasi sebagai baseline operasional yang diizinkan tanpa menurunkan visibilitas keamanan.",
+			Tags:         []string{"false positive", "authorized", "whitelist", "internal", "scanner"},
+			AlertTypes:   []string{"False Positive", "Authorized Activity"},
+			SeverityHint: "low",
+			CreatedBy:    "system",
+		},
+	}
+
+	for _, item := range defaults {
+		if _, err := CreateRecommendation(ctx, pool, item); err != nil {
+			// Ignore duplicate race across concurrent workers
+			continue
+		}
 	}
 	return nil
 }

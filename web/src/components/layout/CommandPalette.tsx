@@ -8,6 +8,7 @@ const MENU_OPTIONS: Array<{ key: NavKey; label: string; hint: string; adminOnly?
   { key: 'history', label: 'Riwayat Case', hint: 'Pencarian isi laporan Markdown & filter waktu WIB' },
   { key: 'approvals', label: 'Approval', hint: 'Review laporan, Enlarge reader, Revisi AI & Delivery Channels' },
   { key: 'email', label: 'Kirim Email', hint: 'Kirim ulang atau teruskan laporan PDF ke email default / khusus tenant' },
+  { key: 'recommendations', label: 'Library Saran', hint: 'Kelola & rakit blok rekomendasi plug-and-play untuk Seksi 7' },
   { key: 'stats', label: 'Statistik & Streak', hint: 'KPI personal, Burning Shield streak WIB & Leaderboard PP' },
   { key: 'wazuh', label: 'Wazuh Hit Counter', hint: 'Agregasi alert per tenant/grup, severity & Top Agent/Rule' },
   { key: 'actors', label: 'Cari Actor / IP', hint: 'Analitik serangan IPv4/IPv6/CIDR, riwayat kasus & Neuroptera' },
@@ -53,7 +54,7 @@ export function CommandPalette({
       onClose={onClose}
       ariaLabel="Pencarian cepat"
       variant="top"
-      panelClassName="w-full max-w-lg rounded-xl bg-[var(--surface)] border border-[var(--line-strong)] shadow-2xl overflow-hidden"
+      panelClassName="w-full max-w-lg rounded-xl bg-[var(--surface-solid)] backdrop-blur-2xl border border-[var(--line-strong)] shadow-2xl overflow-hidden"
     >
       <div className="px-3.5 py-2.5 border-b border-[var(--line)] flex items-center gap-2.5 bg-[var(--surface-2)] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--ws-accent)]">
         <Search className="w-4 h-4 text-[var(--muted)]" aria-hidden="true" />

@@ -17,6 +17,7 @@ func toManualEmailDoc(source, id string, doc reportDocumentPayload) delivery.Man
 		SourceType:     strings.ToLower(strings.TrimSpace(source)),
 		SourceID:       strings.TrimSpace(id),
 		RunID:          doc.RunID,
+		SourceEngine:   doc.SourceEngine,
 		Workspace:      doc.Workspace,
 		IRISCaseID:     doc.IRISCaseID,
 		TicketNumber:   doc.TicketNumber,

@@ -27,6 +27,9 @@ const QueueView = lazy(() => import('./views/QueueView').then((m) => ({ default:
 const HistoryView = lazy(() => import('./views/HistoryView').then((m) => ({ default: m.HistoryView })));
 const ApprovalView = lazy(() => import('./views/ApprovalView').then((m) => ({ default: m.ApprovalView })));
 const EmailSenderView = lazy(() => import('./views/EmailSenderView').then((m) => ({ default: m.EmailSenderView })));
+const RecommendationLibraryView = lazy(() =>
+  import('./views/RecommendationLibraryView').then((m) => ({ default: m.RecommendationLibraryView })),
+);
 const StatsView = lazy(() => import('./views/StatsView').then((m) => ({ default: m.StatsView })));
 const WazuhHitView = lazy(() => import('./views/WazuhHitView').then((m) => ({ default: m.WazuhHitView })));
 const ActorSearchView = lazy(() => import('./views/ActorSearchView').then((m) => ({ default: m.ActorSearchView })));
@@ -537,6 +540,7 @@ export function App() {
                     onToast={pushToast}
                   />
                 )}
+                {activeNav === 'recommendations' && <RecommendationLibraryView onToast={pushToast} />}
                 {activeNav === 'stats' && <StatsView workspace={workspace} />}
                 {activeNav === 'wazuh' && (
                   <WazuhHitView

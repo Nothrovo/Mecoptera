@@ -236,7 +236,7 @@ export function NativeDialog({
   closedBy = 'any',
   preventClose = false,
   variant = 'center',
-  panelClassName = 'w-full max-w-lg rounded-2xl border border-[var(--line-strong)] bg-[var(--surface)] shadow-2xl overflow-hidden',
+  panelClassName = 'w-full max-w-lg rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden',
   style,
   dataResizing = false,
   children,
