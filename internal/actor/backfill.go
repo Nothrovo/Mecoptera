@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -74,6 +75,24 @@ func ExtractIPsFromHistory(data map[string]any) []string {
 		}
 	}
 	return out
+}
+
+// BackfillFromHistoryRouted scans history_entries across all workspace DBs.
+func BackfillFromHistoryRouted(ctx context.Context, r *db.Router) (BackfillResult, error) {
+	var total BackfillResult
+	if r == nil {
+		return total, nil
+	}
+	for _, wp := range r.AllWorkspaces() {
+		sub, err := BackfillFromHistory(ctx, wp.Pool)
+		total.ScannedHistory += sub.ScannedHistory
+		total.InsertedIndicators += sub.InsertedIndicators
+		total.SkippedExisting += sub.SkippedExisting
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // BackfillFromHistory scans history_entries and inserts missing indicators into case_indicators idempotently.

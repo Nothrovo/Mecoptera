@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/enrich"
 	"github.com/HETSHI-PLAY/diptera/internal/stats"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -295,6 +296,11 @@ func isValidPortStr(s string) bool {
 
 // SearchBatch enriches and summarizes up to 50 IP/CIDR actors in a single batch call.
 func SearchBatch(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, neuropteraURL string, p BatchSearchParams) (BatchSearchResponse, error) {
+	return SearchBatchRouted(ctx, db.NewSinglePoolRouter(pool), enricher, neuropteraURL, p)
+}
+
+// SearchBatchRouted enriches and summarizes up to 50 IP/CIDR actors across workspace databases.
+func SearchBatchRouted(ctx context.Context, r *db.Router, enricher *enrich.Enricher, neuropteraURL string, p BatchSearchParams) (BatchSearchResponse, error) {
 	targets, truncated := ParseMultiActorQueries(p.Raw, p.Queries, MaxBatchActors)
 	if len(targets) == 0 {
 		return BatchSearchResponse{}, fmt.Errorf("tidak ditemukan alamat IPv4, IPv6, atau CIDR yang valid")
@@ -363,101 +369,107 @@ func SearchBatch(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enric
 	ws := strings.ToLower(strings.TrimSpace(p.Workspace))
 	tenantFilter := strings.TrimSpace(p.Tenant)
 
-	if pool != nil {
-		if len(exactIPs) > 0 {
-			where := []string{"ci.ip_address = ANY($1::inet[])"}
-			args := []any{exactIPs}
-			idx := 2
-			if ws != "" && ws != "all" {
-				where = append(where, fmt.Sprintf("ci.workspace = $%d", idx))
-				args = append(args, ws)
-				idx++
+	if r != nil {
+		for _, wp := range r.PoolsForWorkspaceParam(ws) {
+			pool := wp.Pool
+			if pool == nil {
+				continue
 			}
-			if tenantFilter != "" && !strings.EqualFold(tenantFilter, "all") {
-				where = append(where, fmt.Sprintf("LOWER(COALESCE(ci.tenant,'')) = LOWER($%d)", idx))
-				args = append(args, tenantFilter)
-			}
-			sqlQ := fmt.Sprintf(`
-				SELECT host(ci.ip_address), ci.id, COALESCE(ci.history_entry_id,''),
-				       COALESCE(ci.tenant,''), COALESCE(ci.classification,''),
-				       COALESCE(ci.severity,''), ci.seen_at
-				FROM case_indicators ci
-				WHERE %s`, strings.Join(where, " AND "))
+			if len(exactIPs) > 0 {
+				where := []string{"ci.ip_address = ANY($1::inet[])"}
+				args := []any{exactIPs}
+				idx := 2
+				if !r.MultiDB && ws != "" && ws != "all" {
+					where = append(where, fmt.Sprintf("ci.workspace = $%d", idx))
+					args = append(args, ws)
+					idx++
+				}
+				if tenantFilter != "" && !strings.EqualFold(tenantFilter, "all") {
+					where = append(where, fmt.Sprintf("LOWER(COALESCE(ci.tenant,'')) = LOWER($%d)", idx))
+					args = append(args, tenantFilter)
+				}
+				sqlQ := fmt.Sprintf(`
+					SELECT host(ci.ip_address), ci.id, COALESCE(ci.history_entry_id,''),
+					       COALESCE(ci.tenant,''), COALESCE(ci.classification,''),
+					       COALESCE(ci.severity,''), ci.seen_at
+					FROM case_indicators ci
+					WHERE %s`, strings.Join(where, " AND "))
 
-			rows, err := pool.Query(ctx, sqlQ, args...)
-			if err != nil {
-				return BatchSearchResponse{}, err
-			}
-			for rows.Next() {
-				var ipHost, histID, ten, cls, sev string
-				var indID int64
-				var seenAt time.Time
-				if err := rows.Scan(&ipHost, &indID, &histID, &ten, &cls, &sev, &seenAt); err != nil {
+				rows, err := pool.Query(ctx, sqlQ, args...)
+				if err != nil {
+					return BatchSearchResponse{}, err
+				}
+				for rows.Next() {
+					var ipHost, histID, ten, cls, sev string
+					var indID int64
+					var seenAt time.Time
+					if err := rows.Scan(&ipHost, &indID, &histID, &ten, &cls, &sev, &seenAt); err != nil {
+						rows.Close()
+						return BatchSearchResponse{}, err
+					}
+					normHost := ipHost
+					if addr, aErr := netip.ParseAddr(ipHost); aErr == nil {
+						normHost = addr.String()
+					}
+					recordRow(getBucket(buckets, normHost), indID, histID, ten, cls, sev, seenAt)
+					caseKey := histID
+					if strings.TrimSpace(caseKey) == "" {
+						caseKey = fmt.Sprintf("ind-%d", indID)
+					}
+					globalCases[caseKey] = struct{}{}
+				}
+				if err := rows.Err(); err != nil {
 					rows.Close()
 					return BatchSearchResponse{}, err
 				}
-				normHost := ipHost
-				if addr, aErr := netip.ParseAddr(ipHost); aErr == nil {
-					normHost = addr.String()
-				}
-				recordRow(getBucket(buckets, normHost), indID, histID, ten, cls, sev, seenAt)
-				caseKey := histID
-				if strings.TrimSpace(caseKey) == "" {
-					caseKey = fmt.Sprintf("ind-%d", indID)
-				}
-				globalCases[caseKey] = struct{}{}
-			}
-			if err := rows.Err(); err != nil {
 				rows.Close()
-				return BatchSearchResponse{}, err
 			}
-			rows.Close()
-		}
 
-		for _, cTgt := range cidrTargets {
-			where := []string{"ci.ip_address <<= $1::cidr"}
-			args := []any{cTgt.Normalized}
-			idx := 2
-			if ws != "" && ws != "all" {
-				where = append(where, fmt.Sprintf("ci.workspace = $%d", idx))
-				args = append(args, ws)
-				idx++
-			}
-			if tenantFilter != "" && !strings.EqualFold(tenantFilter, "all") {
-				where = append(where, fmt.Sprintf("LOWER(COALESCE(ci.tenant,'')) = LOWER($%d)", idx))
-				args = append(args, tenantFilter)
-			}
-			sqlQ := fmt.Sprintf(`
-				SELECT ci.id, COALESCE(ci.history_entry_id,''),
-				       COALESCE(ci.tenant,''), COALESCE(ci.classification,''),
-				       COALESCE(ci.severity,''), ci.seen_at
-				FROM case_indicators ci
-				WHERE %s`, strings.Join(where, " AND "))
-			rows, err := pool.Query(ctx, sqlQ, args...)
-			if err != nil {
-				return BatchSearchResponse{}, err
-			}
-			b := getBucket(buckets, cTgt.Normalized)
-			for rows.Next() {
-				var histID, ten, cls, sev string
-				var indID int64
-				var seenAt time.Time
-				if err := rows.Scan(&indID, &histID, &ten, &cls, &sev, &seenAt); err != nil {
+			for _, cTgt := range cidrTargets {
+				where := []string{"ci.ip_address <<= $1::cidr"}
+				args := []any{cTgt.Normalized}
+				idx := 2
+				if !r.MultiDB && ws != "" && ws != "all" {
+					where = append(where, fmt.Sprintf("ci.workspace = $%d", idx))
+					args = append(args, ws)
+					idx++
+				}
+				if tenantFilter != "" && !strings.EqualFold(tenantFilter, "all") {
+					where = append(where, fmt.Sprintf("LOWER(COALESCE(ci.tenant,'')) = LOWER($%d)", idx))
+					args = append(args, tenantFilter)
+				}
+				sqlQ := fmt.Sprintf(`
+					SELECT ci.id, COALESCE(ci.history_entry_id,''),
+					       COALESCE(ci.tenant,''), COALESCE(ci.classification,''),
+					       COALESCE(ci.severity,''), ci.seen_at
+					FROM case_indicators ci
+					WHERE %s`, strings.Join(where, " AND "))
+				rows, err := pool.Query(ctx, sqlQ, args...)
+				if err != nil {
+					return BatchSearchResponse{}, err
+				}
+				b := getBucket(buckets, cTgt.Normalized)
+				for rows.Next() {
+					var histID, ten, cls, sev string
+					var indID int64
+					var seenAt time.Time
+					if err := rows.Scan(&indID, &histID, &ten, &cls, &sev, &seenAt); err != nil {
+						rows.Close()
+						return BatchSearchResponse{}, err
+					}
+					recordRow(b, indID, histID, ten, cls, sev, seenAt)
+					caseKey := histID
+					if strings.TrimSpace(caseKey) == "" {
+						caseKey = fmt.Sprintf("ind-%d", indID)
+					}
+					globalCases[caseKey] = struct{}{}
+				}
+				if err := rows.Err(); err != nil {
 					rows.Close()
 					return BatchSearchResponse{}, err
 				}
-				recordRow(b, indID, histID, ten, cls, sev, seenAt)
-				caseKey := histID
-				if strings.TrimSpace(caseKey) == "" {
-					caseKey = fmt.Sprintf("ind-%d", indID)
-				}
-				globalCases[caseKey] = struct{}{}
-			}
-			if err := rows.Err(); err != nil {
 				rows.Close()
-				return BatchSearchResponse{}, err
 			}
-			rows.Close()
 		}
 	}
 
@@ -569,6 +581,11 @@ func pickDominantClassification(counts map[string]int) string {
 
 // Search queries case_indicators (using exact inet match or GiST CIDR <<= match) and enriches exact IPs.
 func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, neuropteraURL string, p SearchParams) (SearchResponse, error) {
+	return SearchRouted(ctx, db.NewSinglePoolRouter(pool), enricher, neuropteraURL, p)
+}
+
+// SearchRouted queries case_indicators across workspace databases and merges results.
+func SearchRouted(ctx context.Context, r *db.Router, enricher *enrich.Enricher, neuropteraURL string, p SearchParams) (SearchResponse, error) {
 	norm, qType, err := ParseActorQuery(p.Query)
 	if err != nil {
 		return SearchResponse{}, err
@@ -600,7 +617,11 @@ func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, 
 		}
 	}
 
-	if pool == nil {
+	if r == nil {
+		return out, nil
+	}
+	pools := r.PoolsForWorkspaceParam(p.Workspace)
+	if len(pools) == 0 {
 		return out, nil
 	}
 
@@ -613,10 +634,12 @@ func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, 
 	}
 	idx := 2
 
-	if ws := strings.ToLower(strings.TrimSpace(p.Workspace)); ws != "" && ws != "all" {
-		where = append(where, fmt.Sprintf("ci.workspace = $%d", idx))
-		args = append(args, ws)
-		idx++
+	if !r.MultiDB {
+		if ws := strings.ToLower(strings.TrimSpace(p.Workspace)); ws != "" && ws != "all" {
+			where = append(where, fmt.Sprintf("ci.workspace = $%d", idx))
+			args = append(args, ws)
+			idx++
+		}
 	}
 	if t := strings.TrimSpace(p.Tenant); t != "" && !strings.EqualFold(t, "all") {
 		where = append(where, fmt.Sprintf("LOWER(COALESCE(ci.tenant,'')) = LOWER($%d)", idx))
@@ -637,26 +660,43 @@ func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, 
 		ORDER BY ci.seen_at DESC
 		LIMIT $%d`, strings.Join(where, " AND "), idx)
 
-	rows, err := pool.Query(ctx, sqlQ, args...)
-	if err != nil {
-		return out, err
+	for _, wp := range pools {
+		if wp.Pool == nil {
+			continue
+		}
+		rows, err := wp.Pool.Query(ctx, sqlQ, args...)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var m IndicatorMatch
+			if err := rows.Scan(
+				&m.IndicatorID, &m.IPAddress, &m.Subnet24, &m.HistoryEntryID, &m.RunID,
+				&m.IRISCaseID, &m.CaseName, &m.TicketNumber, &m.Workspace, &m.Tenant,
+				&m.Classification, &m.Severity, &m.RuleDescription, &m.SeenAt,
+			); err != nil {
+				rows.Close()
+				return out, err
+			}
+			out.Matches = append(out.Matches, m)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return out, err
+		}
+		rows.Close()
 	}
-	defer rows.Close()
+
+	sort.SliceStable(out.Matches, func(i, j int) bool {
+		return out.Matches[i].SeenAt.After(out.Matches[j].SeenAt)
+	})
+	if len(out.Matches) > limit {
+		out.Matches = out.Matches[:limit]
+	}
 
 	uniqueCases := map[string]struct{}{}
 	tenantSet := map[string]struct{}{}
-
-	for rows.Next() {
-		var m IndicatorMatch
-		if err := rows.Scan(
-			&m.IndicatorID, &m.IPAddress, &m.Subnet24, &m.HistoryEntryID, &m.RunID,
-			&m.IRISCaseID, &m.CaseName, &m.TicketNumber, &m.Workspace, &m.Tenant,
-			&m.Classification, &m.Severity, &m.RuleDescription, &m.SeenAt,
-		); err != nil {
-			return out, err
-		}
-		out.Matches = append(out.Matches, m)
-
+	for _, m := range out.Matches {
 		caseKey := m.HistoryEntryID
 		if caseKey == "" {
 			caseKey = fmt.Sprintf("ind-%d", m.IndicatorID)
@@ -680,9 +720,6 @@ func Search(ctx context.Context, pool *pgxpool.Pool, enricher *enrich.Enricher, 
 			t := m.SeenAt
 			out.Summary.LastSeenAt = &t
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return out, err
 	}
 
 	out.Summary.TotalMatches = len(out.Matches)

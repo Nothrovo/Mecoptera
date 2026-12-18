@@ -24,18 +24,19 @@ func handleGetCounters(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		ws := r.URL.Query().Get("workspace")
+		rt := deps.router()
 		if strings.EqualFold(ws, "all") || ws == "" {
-			asoc, err := db.GetCounters(r.Context(), deps.Pool, "asoc")
+			asoc, err := db.GetCounters(r.Context(), rt.Workspace("asoc"), "asoc")
 			if err != nil {
 				writeError(w, err)
 				return
 			}
-			soc, err := db.GetCounters(r.Context(), deps.Pool, "soc")
+			soc, err := db.GetCounters(r.Context(), rt.Workspace("soc"), "soc")
 			if err != nil {
 				writeError(w, err)
 				return
 			}
-			poc, err := db.GetCounters(r.Context(), deps.Pool, "poc")
+			poc, err := db.GetCounters(r.Context(), rt.Workspace("poc"), "poc")
 			if err != nil {
 				writeError(w, err)
 				return
@@ -43,7 +44,7 @@ func handleGetCounters(deps Dependencies) http.HandlerFunc {
 			writeJSON(w, http.StatusOK, map[string]any{"asoc": asoc, "soc": soc, "poc": poc})
 			return
 		}
-		snap, err := db.GetCounters(r.Context(), deps.Pool, ws)
+		snap, err := db.GetCounters(r.Context(), rt.Workspace(ws), ws)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -63,7 +64,7 @@ func handleReserveCounter(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		res, err := db.ReserveCounter(r.Context(), deps.Pool, in, user.DisplayName)
+		res, err := db.ReserveCounter(r.Context(), deps.router().Workspace(in.Workspace), in, user.DisplayName)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -91,7 +92,7 @@ func handleSyncCounter(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		snap, err := db.SyncCounter(r.Context(), deps.Pool, body.Workspace, body.LastIrisCaseID, body.TicketsByTenant, body.Tenants, user.DisplayName)
+		snap, err := db.SyncCounter(r.Context(), deps.router().Workspace(body.Workspace), body.Workspace, body.LastIrisCaseID, body.TicketsByTenant, body.Tenants, user.DisplayName)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -111,7 +112,7 @@ func handleQueueList(deps Dependencies) http.HandlerFunc {
 		ws := r.URL.Query().Get("workspace")
 		gpu := r.URL.Query().Get("gpu")
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		items, err := db.ListQueueRuns(r.Context(), deps.Pool, ws, gpu, limit)
+		items, err := db.ListQueueRunsAcross(r.Context(), deps.router(), ws, gpu, limit)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -244,7 +245,7 @@ func handleQueueEnqueue(deps Dependencies) http.HandlerFunc {
 			return
 		}
 
-		res, err := db.EnqueueBatch(r.Context(), deps.Pool, batch, user.ID, user.DisplayName, deps.IsSandbox())
+		res, err := db.EnqueueBatchRouted(r.Context(), deps.router(), batch, user.ID, user.DisplayName, deps.IsSandbox())
 		if err != nil {
 			writeError(w, err)
 			return
@@ -287,7 +288,7 @@ func handleQueueCancel(deps Dependencies) http.HandlerFunc {
 		if deps.Worker != nil {
 			deps.Worker.CancelActiveRun(id)
 		}
-		draft, ok, err := db.CancelQueueRun(r.Context(), deps.Pool, id)
+		draft, ok, err := db.CancelQueueRunAcross(r.Context(), deps.router(), id)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -301,13 +302,15 @@ func handleQueueCancel(deps Dependencies) http.HandlerFunc {
 			actorID = user.ID
 			actorName = user.DisplayName
 		}
-		_, _ = deps.Pool.Exec(r.Context(), `
-			UPDATE rejections
-			SET status = 'completed',
-			    completed_by_user_id = NULLIF($1,''),
-			    completed_by = NULLIF($2,''),
-			    updated_at = NOW()
-			WHERE job_id = $3 AND status = 'open'`, actorID, actorName, id)
+		if wp := deps.router().Workspace(draft.Workspace); wp != nil {
+			_, _ = wp.Exec(r.Context(), `
+				UPDATE rejections
+				SET status = 'completed',
+				    completed_by_user_id = NULLIF($1,''),
+				    completed_by = NULLIF($2,''),
+				    updated_at = NOW()
+				WHERE job_id = $3 AND status = 'open'`, actorID, actorName, id)
+		}
 		if deps.SSE != nil {
 			deps.SSE.Publish("queue.updated", map[string]any{"cancelledRunId": id, "runId": id, "status": "cancelled"})
 			deps.SSE.Publish("rejection.updated", map[string]any{"runId": id, "status": "completed"})
@@ -322,7 +325,7 @@ func handleQueueDismiss(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		id := chi.URLParam(r, "id")
-		ok, err := db.DismissQueueRun(r.Context(), deps.Pool, id)
+		ok, err := db.DismissQueueRunAcross(r.Context(), deps.router(), id)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -344,7 +347,7 @@ func handleQueueRetry(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		id := chi.URLParam(r, "id")
-		ok, err := db.RetryQueueRun(r.Context(), deps.Pool, id)
+		ok, err := db.RetryQueueRunAcross(r.Context(), deps.router(), id)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -382,47 +385,55 @@ func handleQueuePurge(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		ws := strings.ToLower(strings.TrimSpace(body.Workspace))
-		qRuns := `SELECT id, workspace, COALESCE(iris_case_id,''), is_dry_run FROM pipeline_runs`
-		qArgs := []any{}
-		if ws != "" && ws != "all" {
-			qRuns += " WHERE workspace = $1"
-			qArgs = append(qArgs, db.NormalizeWorkspace(ws))
-		}
+		rt := deps.router()
+		pools := rt.PoolsForWorkspaceParam(ws)
 		irisDeleted := 0
 		irisPreserved := 0
-		if rows, qErr := deps.Pool.Query(r.Context(), qRuns, qArgs...); qErr == nil {
-			type runRef struct {
-				id, workspace, irisID string
-				isDry                 bool
+		var totalDeleted int64
+		for _, wp := range pools {
+			qRuns := `SELECT id, workspace, COALESCE(iris_case_id,''), is_dry_run FROM pipeline_runs`
+			qArgs := []any{}
+			purgeArg := "all"
+			if !rt.MultiDB && ws != "" && ws != "all" {
+				qRuns += " WHERE workspace = $1"
+				qArgs = append(qArgs, db.NormalizeWorkspace(ws))
+				purgeArg = ws
 			}
-			var refs []runRef
-			for rows.Next() {
-				var rr runRef
-				if rows.Scan(&rr.id, &rr.workspace, &rr.irisID, &rr.isDry) == nil {
-					refs = append(refs, rr)
+			if rows, qErr := wp.Pool.Query(r.Context(), qRuns, qArgs...); qErr == nil {
+				type runRef struct {
+					id, workspace, irisID string
+					isDry                 bool
 				}
-			}
-			rows.Close()
-			for _, rr := range refs {
-				if deps.Worker != nil {
-					deps.Worker.CancelActiveRun(rr.id)
+				var refs []runRef
+				for rows.Next() {
+					var rr runRef
+					if rows.Scan(&rr.id, &rr.workspace, &rr.irisID, &rr.isDry) == nil {
+						refs = append(refs, rr)
+					}
 				}
-				if rr.irisID != "" && deps.IRIS != nil {
-					irisCtx := iris.WithWorkspace(iris.WithDryRun(r.Context(), rr.isDry || deps.IsSandbox()), rr.workspace)
-					if det, gErr := deps.IRIS.GetCaseDetails(irisCtx, rr.irisID); gErr == nil && approval.ShouldPreserveClosedIRISCase(det) {
-						irisPreserved++
-					} else if dErr := deps.IRIS.DeleteCase(irisCtx, rr.irisID); dErr == nil {
-						irisDeleted++
+				rows.Close()
+				for _, rr := range refs {
+					if deps.Worker != nil {
+						deps.Worker.CancelActiveRun(rr.id)
+					}
+					if rr.irisID != "" && deps.IRIS != nil {
+						irisCtx := iris.WithWorkspace(iris.WithDryRun(r.Context(), rr.isDry || deps.IsSandbox()), rr.workspace)
+						if det, gErr := deps.IRIS.GetCaseDetails(irisCtx, rr.irisID); gErr == nil && approval.ShouldPreserveClosedIRISCase(det) {
+							irisPreserved++
+						} else if dErr := deps.IRIS.DeleteCase(irisCtx, rr.irisID); dErr == nil {
+							irisDeleted++
+						}
 					}
 				}
 			}
+			d, err := db.PurgeQueueRuns(r.Context(), wp.Pool, purgeArg)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			totalDeleted += d
 		}
-
-		deleted, err := db.PurgeQueueRuns(r.Context(), deps.Pool, body.Workspace)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
+		deleted := totalDeleted
 		if deps.Audit != nil {
 			_ = deps.Audit.Record(r.Context(), audit.Entry{
 				ActorID:      user.ID,
@@ -461,7 +472,7 @@ func handleHistoryList(deps Dependencies) http.HandlerFunc {
 		}
 		summary := q.Get("summary") == "1" || strings.EqualFold(q.Get("summary"), "true")
 		includeBody := !(q.Get("includeBody") == "0" || strings.EqualFold(q.Get("includeBody"), "false"))
-		items, total, err := db.ListHistoryPaginated(r.Context(), deps.Pool, db.HistoryFilter{
+		items, total, err := db.ListHistoryPaginatedAcross(r.Context(), deps.router(), db.HistoryFilter{
 			Workspace:   q.Get("workspace"),
 			Tenant:      q.Get("tenant"),
 			Mode:        q.Get("mode"),
@@ -492,7 +503,7 @@ func handleHistoryGet(deps Dependencies) http.HandlerFunc {
 		if !requireDB(deps, w) {
 			return
 		}
-		item, err := db.GetHistory(r.Context(), deps.Pool, chi.URLParam(r, "id"))
+		item, err := db.GetHistoryAcross(r.Context(), deps.router(), chi.URLParam(r, "id"), r.URL.Query().Get("workspace"))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -510,7 +521,7 @@ func handleHistoryLog(deps Dependencies) http.HandlerFunc {
 		if !requireDB(deps, w) {
 			return
 		}
-		rawLog, ok, err := db.GetHistoryRawLog(r.Context(), deps.Pool, chi.URLParam(r, "id"))
+		rawLog, ok, err := db.GetHistoryRawLogAcross(r.Context(), deps.router(), chi.URLParam(r, "id"), r.URL.Query().Get("workspace"))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -538,7 +549,7 @@ func handleHistoryUpsert(deps Dependencies) http.HandlerFunc {
 			in.CreatedByUserID = user.ID
 			in.CreatedByName = user.DisplayName
 		}
-		saved, err := db.UpsertHistory(r.Context(), deps.Pool, in)
+		saved, err := db.UpsertHistory(r.Context(), deps.router().Workspace(in.Workspace), in)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -555,7 +566,7 @@ func handleHistoryDelete(deps Dependencies) http.HandlerFunc {
 		user := auth.UserFromContext(r.Context())
 		id := chi.URLParam(r, "id")
 		reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-		prev, err := db.DeleteHistory(r.Context(), deps.Pool, id)
+		prev, err := db.DeleteHistoryAcross(r.Context(), deps.router(), id, r.URL.Query().Get("workspace"))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -591,7 +602,7 @@ func handleRejectionsList(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		q := r.URL.Query()
-		items, err := db.ListRejections(r.Context(), deps.Pool, q.Get("workspace"), q.Get("status"))
+		items, err := db.ListRejectionsAcross(r.Context(), deps.router(), q.Get("workspace"), q.Get("status"))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -614,7 +625,7 @@ func handleRejectionCreate(deps Dependencies) http.HandlerFunc {
 		if in.DecidedBy == "" {
 			in.DecidedBy = user.DisplayName
 		}
-		created, err := db.CreateRejection(r.Context(), deps.Pool, in)
+		created, err := db.CreateRejection(r.Context(), deps.router().Workspace(in.Workspace), in)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -633,7 +644,7 @@ func handleRejectionComplete(deps Dependencies) http.HandlerFunc {
 		}
 		user := auth.UserFromContext(r.Context())
 		id := chi.URLParam(r, "id")
-		ok, err := db.CompleteRejection(r.Context(), deps.Pool, id, user.ID, user.DisplayName)
+		ok, err := db.CompleteRejectionAcross(r.Context(), deps.router(), id, user.ID, user.DisplayName)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -666,7 +677,7 @@ func handleStats(deps Dependencies) http.HandlerFunc {
 		}
 		user := auth.UserFromContext(r.Context())
 		q := r.URL.Query()
-		data, err := db.GetStats(r.Context(), deps.Pool, q.Get("workspace"), q.Get("period"), user.ID)
+		data, err := db.GetStatsRouted(r.Context(), deps.router(), q.Get("workspace"), q.Get("period"), user.ID)
 		if err != nil {
 			writeError(w, err)
 			return

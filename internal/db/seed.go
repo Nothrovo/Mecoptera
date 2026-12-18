@@ -19,6 +19,26 @@ type tenantSeed struct {
 
 var defaultTenants = []tenantSeed{}
 
+// SeedRouterDefaults seeds baseline rows across CorePool and per-workspace pools.
+func SeedRouterDefaults(ctx context.Context, r *Router, cfg config.Config) error {
+	if r == nil {
+		return nil
+	}
+	if err := SeedDefaults(ctx, r.Core(), cfg); err != nil {
+		return err
+	}
+	if r.MultiDB {
+		for _, ws := range []string{"asoc", "soc", "poc"} {
+			if p := r.Workspace(ws); p != nil {
+				if err := ensureCounterRow(ctx, p, ws); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // SeedDefaults inserts idempotent v3 baseline rows (GPUs, presets, workspace profiles, configs, prompts).
 func SeedDefaults(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) error {
 	if pool == nil {

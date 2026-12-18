@@ -47,7 +47,7 @@ import {
 import { extractIPsFromText } from '../lib/markdown';
 import { formatIrisID, lookupTenantLastTicket, recomputeDraftAutoNumbers } from '../lib/numbering';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
-import { EmptyState, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
+import { EmptyState, SectionCard, SeverityBadge, SourceEngineBadge, StatusPill } from '../components/ui/Primitives';
 
 interface QueueViewProps {
   workspace: 'asoc' | 'soc' | 'poc';
@@ -1396,6 +1396,7 @@ export function QueueView({
                         </span>
                       )}
                       {r.isDryRun && <StatusPill status="sandbox" label="DRY-RUN" />}
+                      <SourceEngineBadge engine={r.sourceEngine} id={r.id} compact />
                     </div>
                     <div className="flex items-center gap-1.5">
                       {r.severity && <SeverityBadge severity={r.severity} />}
@@ -1448,8 +1449,10 @@ export function QueueView({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={r.sourceEngine === 'diptera'}
+                        title={r.sourceEngine === 'diptera' ? 'Case diproses dari Diptera (n8n)' : 'Inspeksi step pipeline Mecoptera'}
                         onClick={() => onInspectRun(r.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Eye className="w-3.5 h-3.5" />
                         Inspeksi

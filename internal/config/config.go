@@ -16,11 +16,17 @@ type Config struct {
 	DatabaseURL     string
 	PGHost          string
 	PGPort          int
-	PGDatabase      string
-	PGUser          string
-	PGPassword      string
-	PGSSL           bool
-	MasterKey       string
+	PGDatabase         string
+	PGDatabaseCore     string
+	PGDatabaseASOC     string
+	PGDatabaseSOC      string
+	PGDatabasePOC      string
+	PGUser             string
+	PGPassword         string
+	PGSSL              bool
+	DipteraPeerURL     string
+	PeerInternalSecret string
+	MasterKey          string
 	SandboxMode     bool
 	SandboxEnvSet   bool
 	A30OllamaURL    string
@@ -57,11 +63,17 @@ func Load() Config {
 		DatabaseURL:       strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		PGHost:            strings.TrimSpace(os.Getenv("PGHOST")),
 		PGPort:            envInt("PGPORT", 5432),
-		PGDatabase:        envStr("PGDATABASE", envStr("POSTGRES_DB", "mecoptera")),
-		PGUser:            envStr("PGUSER", envStr("POSTGRES_USER", "mecoptera")),
-		PGPassword:        os.Getenv("PGPASSWORD"),
-		PGSSL:             envBool("PGSSL", false),
-		MasterKey:         envStr("MECOPTERA_MASTER_KEY", strings.TrimSpace(os.Getenv("DIPTERA_MASTER_KEY"))),
+		PGDatabase:         envStr("PGDATABASE", envStr("POSTGRES_DB", "mecoptera")),
+		PGDatabaseCore:     strings.TrimSpace(os.Getenv("PGDATABASE_CORE")),
+		PGDatabaseASOC:     strings.TrimSpace(os.Getenv("PGDATABASE_ASOC")),
+		PGDatabaseSOC:      strings.TrimSpace(os.Getenv("PGDATABASE_SOC")),
+		PGDatabasePOC:      strings.TrimSpace(os.Getenv("PGDATABASE_POC")),
+		PGUser:             envStr("PGUSER", envStr("POSTGRES_USER", "mecoptera")),
+		PGPassword:         os.Getenv("PGPASSWORD"),
+		PGSSL:              envBool("PGSSL", false),
+		DipteraPeerURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("DIPTERA_PEER_URL")), "/"),
+		PeerInternalSecret: strings.TrimSpace(os.Getenv("PEER_INTERNAL_SECRET")),
+		MasterKey:          envStr("MECOPTERA_MASTER_KEY", strings.TrimSpace(os.Getenv("DIPTERA_MASTER_KEY"))),
 		SandboxMode:       envBool("SANDBOX_MODE", true),
 		SandboxEnvSet:     hasEnv("SANDBOX_MODE"),
 		A30OllamaURL:      strings.TrimRight(envStr("A30_OLLAMA_URL", "http://localhost:11434"), "/"),
@@ -90,6 +102,9 @@ func Load() Config {
 	if cfg.PGPassword == "" {
 		cfg.PGPassword = os.Getenv("POSTGRES_PASSWORD")
 	}
+	if cfg.PGDatabaseCore == "" {
+		cfg.PGDatabaseCore = cfg.PGDatabase
+	}
 	return cfg
 }
 
@@ -98,9 +113,28 @@ func (c Config) HasDatabase() bool {
 	return c.DatabaseURL != "" || c.PGHost != ""
 }
 
-// PostgresDSN returns the normalized PostgreSQL connection string.
-func (c Config) PostgresDSN() string {
+// HasSplitWorkspaceDBs reports whether separate per-workspace PostgreSQL databases are configured.
+func (c Config) HasSplitWorkspaceDBs() bool {
+	return strings.TrimSpace(c.PGDatabaseASOC) != "" ||
+		strings.TrimSpace(c.PGDatabaseSOC) != "" ||
+		strings.TrimSpace(c.PGDatabasePOC) != ""
+}
+
+// PostgresDSNForDB returns the normalized PostgreSQL DSN targeting the given database name.
+func (c Config) PostgresDSNForDB(dbName string) string {
+	targetDB := strings.TrimSpace(dbName)
+	if targetDB == "" {
+		targetDB = c.PGDatabaseCore
+	}
+	if targetDB == "" {
+		targetDB = c.PGDatabase
+	}
 	if c.DatabaseURL != "" {
+		u, err := url.Parse(c.DatabaseURL)
+		if err == nil && targetDB != "" {
+			u.Path = "/" + targetDB
+			return u.String()
+		}
 		return c.DatabaseURL
 	}
 	host := c.PGHost
@@ -115,12 +149,17 @@ func (c Config) PostgresDSN() string {
 		Scheme: "postgres",
 		User:   url.UserPassword(c.PGUser, c.PGPassword),
 		Host:   fmt.Sprintf("%s:%d", host, c.PGPort),
-		Path:   "/" + c.PGDatabase,
+		Path:   "/" + targetDB,
 	}
 	q := u.Query()
 	q.Set("sslmode", sslMode)
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// PostgresDSN returns the normalized PostgreSQL connection string for the primary/core database.
+func (c Config) PostgresDSN() string {
+	return c.PostgresDSNForDB(c.PGDatabaseCore)
 }
 
 // ListenAddr returns host:port for the HTTP server.

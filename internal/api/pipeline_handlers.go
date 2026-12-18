@@ -136,7 +136,12 @@ func handleRunSteps(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		runID := chi.URLParam(r, "id")
-		rows, err := deps.Pool.Query(r.Context(), `
+		_, runPool, found := deps.router().FindWorkspaceForID(r.Context(), "pipeline_runs", "id", runID, r.URL.Query().Get("workspace"))
+		if !found || runPool == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"runId": runID, "items": []stepRow{}})
+			return
+		}
+		rows, err := runPool.Query(r.Context(), `
 			SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
 			       COALESCE(model_used,''), tokens_per_sec, input_redacted_json,
 			       COALESCE(prompt_sent,''), COALESCE(raw_output,''), COALESCE(error_message,''), created_at

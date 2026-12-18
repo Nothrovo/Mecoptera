@@ -23,6 +23,11 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 		}
 		runID := chi.URLParam(r, "id")
 		lite := r.URL.Query().Get("lite") == "1" || strings.EqualFold(r.URL.Query().Get("lite"), "true")
+		_, runPool, found := deps.router().FindWorkspaceForID(r.Context(), "pipeline_runs", "id", runID, r.URL.Query().Get("workspace"))
+		if !found || runPool == nil {
+			writeError(w, &auth.APIError{Status: http.StatusNotFound, Message: "Pipeline run tidak ditemukan"})
+			return
+		}
 
 		var detail struct {
 			ID                  string         `json:"id"`
@@ -59,7 +64,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 		}
 
 		var ctxRaw, snapRaw []byte
-		err := deps.Pool.QueryRow(r.Context(), `
+		err := runPool.QueryRow(r.Context(), `
 			SELECT id, workspace, mode, COALESCE(tenant,''), COALESCE(ticket_number,''), COALESCE(iris_case_id,''),
 			       COALESCE(case_name,''), COALESCE(classification,''), COALESCE(severity,''), COALESCE(gpu_host_id,''),
 			       status, COALESCE(current_step,''), is_dry_run, COALESCE(error_summary,''),
@@ -114,7 +119,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 		}
 		steps := []stepLog{}
 		if lite {
-			rows, sErr := deps.Pool.Query(r.Context(), `
+			rows, sErr := runPool.Query(r.Context(), `
 				SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
 				       COALESCE(model_used,''), tokens_per_sec,
 				       (input_redacted_json IS NOT NULL),
@@ -136,7 +141,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 				rows.Close()
 			}
 		} else {
-			rows, sErr := deps.Pool.Query(r.Context(), `
+			rows, sErr := runPool.Query(r.Context(), `
 				SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
 				       COALESCE(model_used,''), tokens_per_sec, input_redacted_json,
 				       COALESCE(prompt_sent,''), COALESCE(raw_output,''), COALESCE(error_message,''), created_at
@@ -173,7 +178,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 		var approvalObj any
 		if deps.Approvals != nil {
 			var aprID string
-			if deps.Pool.QueryRow(r.Context(), `SELECT id FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&aprID) == nil {
+			if runPool.QueryRow(r.Context(), `SELECT id FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&aprID) == nil {
 				if apr, aprErr := deps.Approvals.Get(r.Context(), aprID); aprErr == nil && apr != nil {
 					apr.Data = nil
 					approvalObj = apr
@@ -202,6 +207,11 @@ func handleRunStepDetail(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		runID := chi.URLParam(r, "id")
+		_, runPool, found := deps.router().FindWorkspaceForID(r.Context(), "pipeline_runs", "id", runID, r.URL.Query().Get("workspace"))
+		if !found || runPool == nil {
+			writeError(w, &auth.APIError{Status: http.StatusNotFound, Message: "Pipeline run tidak ditemukan"})
+			return
+		}
 		stepID, err := strconv.ParseInt(chi.URLParam(r, "stepId"), 10, 64)
 		if err != nil || stepID <= 0 {
 			writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: "stepId tidak valid"})
@@ -227,7 +237,7 @@ func handleRunStepDetail(deps Dependencies) http.HandlerFunc {
 			CreatedAt    time.Time      `json:"createdAt"`
 		}
 		var inRaw []byte
-		err = deps.Pool.QueryRow(r.Context(), `
+		err = runPool.QueryRow(r.Context(), `
 			SELECT id, step_key, attempt, status, duration_ms, COALESCE(gpu_used,''),
 			       COALESCE(model_used,''), tokens_per_sec, input_redacted_json,
 			       COALESCE(prompt_sent,''), COALESCE(raw_output,''), COALESCE(error_message,''), created_at
@@ -252,7 +262,7 @@ func handleRunStepDetail(deps Dependencies) http.HandlerFunc {
 		out.HasPrompt = strings.TrimSpace(out.PromptSent) != ""
 		out.HasOutput = strings.TrimSpace(out.RawOutput) != ""
 		if out.StepKey == "parse_alert" {
-			_ = deps.Pool.QueryRow(r.Context(), `SELECT COALESCE(raw_alert,'') FROM pipeline_runs WHERE id = $1`, runID).Scan(&out.RawAlert)
+			_ = runPool.QueryRow(r.Context(), `SELECT COALESCE(raw_alert,'') FROM pipeline_runs WHERE id = $1`, runID).Scan(&out.RawAlert)
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

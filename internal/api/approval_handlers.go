@@ -1,8 +1,14 @@
 package api
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -127,12 +133,54 @@ func handleApprovalDecide(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		user := auth.UserFromContext(r.Context())
+		id := chi.URLParam(r, "id")
 		var body approval.DecideInput
 		if err := decodeJSON(w, r, &body, defaultMaxBodyBytes); err != nil {
 			writeError(w, err)
 			return
 		}
-		res, err := deps.Approvals.Decide(r.Context(), chi.URLParam(r, "id"), body, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
+
+		// Cross-app approval forwarding: cases created by Diptera (n8n) must be resumed via Diptera.
+		if r.Header.Get("X-Peer-Proxy") == "" && strings.TrimSpace(deps.Config.DipteraPeerURL) != "" {
+			if cur, getErr := deps.Approvals.Get(r.Context(), id); getErr == nil && cur != nil && strings.EqualFold(cur.SourceEngine, "diptera") {
+				dec := strings.ToLower(strings.TrimSpace(body.Decision))
+				if body.ReviseWithAI || dec == "revise" {
+					writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: "Revisi AI otomatis hanya tersedia untuk case yang diproses dari Mecoptera"})
+					return
+				}
+				mapped := ""
+				switch dec {
+				case "approve", "approved":
+					mapped = "approve"
+				case "reject", "rejected", "denied":
+					mapped = "deny"
+				default:
+					writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: "Decision harus approve atau reject"})
+					return
+				}
+				updated, fwdErr := forwardApprovalDecisionToDiptera(r.Context(), deps, r, id, mapped, body.Reason)
+				if fwdErr != nil {
+					writeError(w, fwdErr)
+					return
+				}
+				if deps.SSE != nil && updated != nil {
+					deps.SSE.Publish("approval.decided", map[string]any{
+						"approvalId": updated.ID,
+						"decision":   updated.Status,
+						"status":     updated.Status,
+						"runId":      updated.JobID,
+						"irisCaseId": updated.IRISCaseID,
+						"workspace":  updated.Workspace,
+						"decidedBy":  user.DisplayName,
+						"proxiedTo":  "diptera",
+					})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "approval": updated, "proxiedTo": "diptera"})
+				return
+			}
+		}
+
+		res, err := deps.Approvals.Decide(r.Context(), id, body, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -161,6 +209,7 @@ func handleApprovalDelete(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		user := auth.UserFromContext(r.Context())
+		id := chi.URLParam(r, "id")
 		var body struct {
 			ConfirmPhrase string `json:"confirmPhrase"`
 		}
@@ -168,7 +217,24 @@ func handleApprovalDelete(deps Dependencies) http.HandlerFunc {
 		if strings.TrimSpace(body.ConfirmPhrase) == "" {
 			body.ConfirmPhrase = r.URL.Query().Get("confirmPhrase")
 		}
-		res, err := deps.Approvals.DeleteCase(r.Context(), chi.URLParam(r, "id"), body.ConfirmPhrase, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
+		if r.Header.Get("X-Peer-Proxy") == "" && strings.TrimSpace(deps.Config.DipteraPeerURL) != "" {
+			if cur, getErr := deps.Approvals.Get(r.Context(), id); getErr == nil && cur != nil && strings.EqualFold(cur.SourceEngine, "diptera") {
+				if strings.TrimSpace(body.ConfirmPhrase) != "HAPUS CASE" {
+					writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: `Frasa konfirmasi harus persis "HAPUS CASE"`})
+					return
+				}
+				if _, fwdErr := forwardApprovalDecisionToDiptera(r.Context(), deps, r, id, "delete", "Dihapus melalui Mecoptera"); fwdErr != nil {
+					writeError(w, fwdErr)
+					return
+				}
+				if deps.SSE != nil {
+					deps.SSE.Publish("approval.deleted", map[string]any{"approvalId": id, "runId": cur.JobID, "irisCaseId": cur.IRISCaseID, "proxiedTo": "diptera"})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxiedTo": "diptera"})
+				return
+			}
+		}
+		res, err := deps.Approvals.DeleteCase(r.Context(), id, body.ConfirmPhrase, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -183,6 +249,7 @@ func handleApprovalCancel(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		user := auth.UserFromContext(r.Context())
+		id := chi.URLParam(r, "id")
 		var body struct {
 			ConfirmPhrase string `json:"confirmPhrase"`
 		}
@@ -190,13 +257,96 @@ func handleApprovalCancel(deps Dependencies) http.HandlerFunc {
 		if strings.TrimSpace(body.ConfirmPhrase) == "" {
 			body.ConfirmPhrase = r.URL.Query().Get("confirmPhrase")
 		}
-		res, err := deps.Approvals.CancelCase(r.Context(), chi.URLParam(r, "id"), body.ConfirmPhrase, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
+		if r.Header.Get("X-Peer-Proxy") == "" && strings.TrimSpace(deps.Config.DipteraPeerURL) != "" {
+			if cur, getErr := deps.Approvals.Get(r.Context(), id); getErr == nil && cur != nil && strings.EqualFold(cur.SourceEngine, "diptera") {
+				if strings.TrimSpace(body.ConfirmPhrase) != "CANCEL CASE" {
+					writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: `Frasa konfirmasi harus persis "CANCEL CASE"`})
+					return
+				}
+				if _, fwdErr := forwardApprovalDecisionToDiptera(r.Context(), deps, r, id, "cancel", "Dibatalkan melalui Mecoptera"); fwdErr != nil {
+					writeError(w, fwdErr)
+					return
+				}
+				if deps.SSE != nil {
+					deps.SSE.Publish("approval.decided", map[string]any{
+						"approvalId": id, "decision": "cancelled", "status": "cancelled",
+						"runId": cur.JobID, "irisCaseId": cur.IRISCaseID, "workspace": cur.Workspace, "proxiedTo": "diptera",
+					})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "cancelled", "irisPreserved": true, "deliverySkipped": true, "proxiedTo": "diptera"})
+				return
+			}
+		}
+		res, err := deps.Approvals.CancelCase(r.Context(), id, body.ConfirmPhrase, user.ID, user.DisplayName, clientIP(r, deps.Config.TrustProxy))
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
 	}
+}
+
+func forwardApprovalDecisionToDiptera(ctx context.Context, deps Dependencies, origReq *http.Request, id, decision, reason string) (*approval.ApprovalItem, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(deps.Config.DipteraPeerURL), "/")
+	if baseURL == "" {
+		return nil, &auth.APIError{Status: http.StatusBadGateway, Message: "DIPTERA_PEER_URL belum dikonfigurasi"}
+	}
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"decision": decision,
+		"reason":   strings.TrimSpace(reason),
+	})
+	targetURL := fmt.Sprintf("%s/api/approvals/%s/decide", baseURL, url.PathEscape(id))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return nil, &auth.APIError{Status: http.StatusBadGateway, Message: "Gagal membuat request peer Diptera: " + err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Peer-Proxy", "mecoptera")
+	if deps.Config.PeerInternalSecret != "" {
+		req.Header.Set("X-Peer-Secret", deps.Config.PeerInternalSecret)
+	}
+	if cookie := origReq.Header.Get("Cookie"); cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	if authz := origReq.Header.Get("Authorization"); authz != "" {
+		req.Header.Set("Authorization", authz)
+	}
+
+	client := &http.Client{Timeout: 25 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, &auth.APIError{Status: http.StatusBadGateway, Message: "Gagal menghubungi Diptera untuk approval case ini: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errObj struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(rawBody, &errObj)
+		msg := strings.TrimSpace(errObj.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(errObj.Message)
+		}
+		if msg == "" {
+			msg = strings.TrimSpace(string(rawBody))
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return nil, &auth.APIError{Status: resp.StatusCode, Message: "Diptera: " + msg}
+	}
+
+	if deps.Approvals == nil {
+		return nil, nil
+	}
+	refreshed, getErr := deps.Approvals.Get(ctx, id)
+	if getErr != nil {
+		return nil, nil
+	}
+	return refreshed, nil
 }
 
 func handleApprovalReopen(deps Dependencies) http.HandlerFunc {

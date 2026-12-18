@@ -197,6 +197,7 @@ export interface PipelineRunSummary {
   gpuHostId: string;
   status: string;
   currentStep: string;
+  sourceEngine?: 'mecoptera' | 'diptera' | string;
   isDryRun: boolean;
   errorSummary?: string;
   stageModelsSnapshot?: Record<string, unknown>;
@@ -315,6 +316,7 @@ export interface HistoryEntry {
   createdByName?: string;
   reviewedByName?: string;
   approvalStatus?: string;
+  sourceEngine?: 'mecoptera' | 'diptera' | string;
   hasRawLog?: boolean;
   matchSnippet?: string;
   data: {
@@ -373,6 +375,7 @@ export interface ApprovalItem {
   deadlineAt?: string;
   expiredAt?: string;
   revisionCount: number;
+  sourceEngine?: 'mecoptera' | 'diptera' | string;
   data: {
     reportMarkdown?: string;
     classification?: string;

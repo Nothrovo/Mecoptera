@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -86,6 +87,7 @@ type PipelineRunSummary struct {
 	GPUHostID           string         `json:"gpuHostId"`
 	Status              string         `json:"status"`
 	CurrentStep         string         `json:"currentStep"`
+	SourceEngine        string         `json:"sourceEngine,omitempty"`
 	IsDryRun            bool           `json:"isDryRun"`
 	ErrorSummary        string         `json:"errorSummary,omitempty"`
 	StageModelsSnapshot map[string]any `json:"stageModelsSnapshot,omitempty"`
@@ -102,10 +104,17 @@ func shouldCheckDuplicate(forceDuplicate bool, mode string) bool {
 	return !strings.EqualFold(strings.TrimSpace(mode), "repeating")
 }
 
-// EnqueueBatch processes each card independently: blank drafts are skipped, duplicates warn cleanly,
-// and valid cards receive atomic counters and isolated per-GPU queuing.
+// EnqueueBatch processes each card independently on a single pool.
 func EnqueueBatch(ctx context.Context, pool *pgxpool.Pool, batch EnqueueBatchInput, actorID, actorName string, sandboxMode bool) (EnqueueBatchResult, error) {
+	return EnqueueBatchRouted(ctx, NewSinglePoolRouter(pool), batch, actorID, actorName, sandboxMode)
+}
+
+// EnqueueBatchRouted processes each card independently and routes writes per card's workspace DB.
+func EnqueueBatchRouted(ctx context.Context, r *Router, batch EnqueueBatchInput, actorID, actorName string, sandboxMode bool) (EnqueueBatchResult, error) {
 	res := EnqueueBatchResult{OK: true, Items: make([]EnqueueItemOutcome, 0, len(batch.Jobs))}
+	if r == nil {
+		return res, fmt.Errorf("database router not initialized")
+	}
 	defaultWS := NormalizeWorkspace(batch.Workspace)
 	defaultGPU := normalizeGPUID(batch.GPUHostID)
 
@@ -114,6 +123,7 @@ func EnqueueBatch(ctx context.Context, pool *pgxpool.Pool, batch EnqueueBatchInp
 		if strings.TrimSpace(job.Workspace) != "" {
 			ws = NormalizeWorkspace(job.Workspace)
 		}
+		pool := r.Workspace(ws)
 		gpu := defaultGPU
 		if strings.TrimSpace(job.GPUHostID) != "" {
 			gpu = normalizeGPUID(job.GPUHostID)
@@ -302,7 +312,7 @@ func EnqueueBatch(ctx context.Context, pool *pgxpool.Pool, batch EnqueueBatchInp
 	return res, nil
 }
 
-// ListQueueRuns returns active and recent pipeline runs optionally filtered by workspace and GPU host.
+// ListQueueRuns returns active and recent pipeline runs and Diptera n8n jobs on one pool.
 func ListQueueRuns(ctx context.Context, pool *pgxpool.Pool, workspace, gpuHostID string, limit int) ([]PipelineRunSummary, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 100
@@ -353,12 +363,130 @@ func ListQueueRuns(ctx context.Context, pool *pgxpool.Pool, workspace, gpuHostID
 		); err != nil {
 			return nil, err
 		}
+		r.SourceEngine = "mecoptera"
 		if len(snapRaw) > 0 {
 			_ = json.Unmarshal(snapRaw, &r.StageModelsSnapshot)
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Include active/recent Diptera (n8n) queue jobs from the shared database so both apps reflect each other's queue.
+	dipWhere := []string{"dismissed_from_queue = FALSE"}
+	dipArgs := []any{}
+	dipIdx := 1
+	if ws != "" && ws != "all" {
+		dipWhere = append(dipWhere, fmt.Sprintf("workspace = $%d", dipIdx))
+		dipArgs = append(dipArgs, NormalizeWorkspace(ws))
+		dipIdx++
+	}
+	if gpu := strings.TrimSpace(strings.ToLower(gpuHostID)); gpu != "" && gpu != "all" {
+		dipWhere = append(dipWhere, fmt.Sprintf("LOWER(COALESCE(gpu_profile,'a30')) = $%d", dipIdx))
+		dipArgs = append(dipArgs, normalizeGPUID(gpu))
+		dipIdx++
+	}
+	dipArgs = append(dipArgs, limit)
+	dipQ := fmt.Sprintf(`
+		SELECT id, workspace, mode, COALESCE(tenant,''), COALESCE(ticket_number,''), COALESCE(iris_case_id,''),
+		       COALESCE(gpu_profile,'a30'), status, COALESCE(error_info->>'message',''),
+		       COALESCE(created_by_user_id,''), COALESCE(created_by_name,''), created_at, updated_at
+		FROM case_queue_jobs
+		WHERE %s
+		ORDER BY created_at DESC
+		LIMIT $%d`, strings.Join(dipWhere, " AND "), dipIdx)
+	if dipRows, dErr := pool.Query(ctx, dipQ, dipArgs...); dErr == nil {
+		for dipRows.Next() {
+			var r PipelineRunSummary
+			if dipRows.Scan(
+				&r.ID, &r.Workspace, &r.Mode, &r.Tenant, &r.TicketNumber, &r.IRISCaseID,
+				&r.GPUHostID, &r.Status, &r.ErrorSummary,
+				&r.CreatedByUserID, &r.CreatedByName, &r.CreatedAt, &r.UpdatedAt,
+			) == nil {
+				r.SourceEngine = "diptera"
+				r.CurrentStep = "diptera_n8n"
+				out = append(out, r)
+			}
+		}
+		dipRows.Close()
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// ListQueueRunsAcross merges queue runs across all workspace pools when workspace is empty/"all".
+func ListQueueRunsAcross(ctx context.Context, r *Router, workspace, gpuHostID string, limit int) ([]PipelineRunSummary, error) {
+	if r == nil {
+		return nil, fmt.Errorf("router not initialized")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	pools := r.PoolsForWorkspaceParam(workspace)
+	if len(pools) <= 1 {
+		if len(pools) == 0 {
+			return []PipelineRunSummary{}, nil
+		}
+		return ListQueueRuns(ctx, pools[0].Pool, workspace, gpuHostID, limit)
+	}
+	out := make([]PipelineRunSummary, 0, limit)
+	for _, wp := range pools {
+		items, err := ListQueueRuns(ctx, wp.Pool, wp.Name, gpuHostID, limit)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// CancelQueueRunAcross cancels a queued/running run in whichever workspace DB holds it.
+func CancelQueueRunAcross(ctx context.Context, r *Router, runID string) (*CancelledRunDraft, bool, error) {
+	if r == nil {
+		return nil, false, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "pipeline_runs", "id", runID, "")
+	if !ok || p == nil {
+		return nil, false, nil
+	}
+	return CancelQueueRun(ctx, p, runID)
+}
+
+// RetryQueueRunAcross requeues a run in whichever workspace DB holds it.
+func RetryQueueRunAcross(ctx context.Context, r *Router, runID string) (bool, error) {
+	if r == nil {
+		return false, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "pipeline_runs", "id", runID, "")
+	if !ok || p == nil {
+		return false, nil
+	}
+	return RetryQueueRun(ctx, p, runID)
+}
+
+// DismissQueueRunAcross dismisses a run in whichever workspace DB holds it.
+func DismissQueueRunAcross(ctx context.Context, r *Router, runID string) (bool, error) {
+	if r == nil {
+		return false, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "pipeline_runs", "id", runID, "")
+	if !ok || p == nil {
+		return false, nil
+	}
+	return DismissQueueRun(ctx, p, runID)
 }
 
 // CancelledRunDraft carries the original intake inputs of a cancelled queue job

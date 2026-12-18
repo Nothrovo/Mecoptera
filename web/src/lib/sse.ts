@@ -132,7 +132,11 @@ export function useDipteraSSE(
     es.addEventListener('queue.halted', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, false));
     es.addEventListener('run.step', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, false));
     es.addEventListener('counters.updated', () => void qc.invalidateQueries({ queryKey: ['counters'] }));
-    es.addEventListener('history.updated', () => void qc.invalidateQueries({ queryKey: ['history', 'list'] }));
+    es.addEventListener('history.updated', () => {
+      void qc.invalidateQueries({ queryKey: ['history', 'list'] });
+      void qc.invalidateQueries({ queryKey: ['history', 'detail'] });
+    });
+    es.addEventListener('stats.updated', () => void qc.invalidateQueries({ queryKey: ['stats'] }));
     es.addEventListener('approval.created', (ev: MessageEvent<string>) => {
       const payload = parseEventPayload<Record<string, unknown>>(ev);
       invalidateApprovalsFromPayload(payload, true);

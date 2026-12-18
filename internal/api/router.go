@@ -15,6 +15,7 @@ import (
 	"github.com/HETSHI-PLAY/diptera/internal/auth"
 	"github.com/HETSHI-PLAY/diptera/internal/config"
 	"github.com/HETSHI-PLAY/diptera/internal/console"
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/delivery"
 	"github.com/HETSHI-PLAY/diptera/internal/enrich"
 	"github.com/HETSHI-PLAY/diptera/internal/health"
@@ -34,6 +35,7 @@ type Dependencies struct {
 	Config        config.Config
 	Runtime       *config.RuntimeState
 	Pool          *pgxpool.Pool
+	DB            *db.Router
 	Auth          *auth.Store
 	Audit         *audit.Recorder
 	SSE           *sse.Hub
@@ -59,6 +61,13 @@ func (d Dependencies) IsSandbox() bool {
 		return d.Runtime.IsSandbox()
 	}
 	return d.Config.SandboxMode
+}
+
+func (d Dependencies) router() *db.Router {
+	if d.DB != nil {
+		return d.DB
+	}
+	return db.NewSinglePoolRouter(d.Pool)
 }
 
 // NewRouter constructs the chi HTTP router with security headers, gzip, API routes, and SPA fallback.
@@ -217,7 +226,23 @@ func handleHealthz(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		dbStatus := "disabled"
 		sandbox := deps.IsSandbox()
-		if deps.Pool != nil {
+		if deps.DB != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			if err := deps.DB.PingAll(ctx); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+					"ok":          false,
+					"service":     "mecoptera",
+					"db":          "error",
+					"sandboxMode": sandbox,
+				})
+				return
+			}
+			dbStatus = "connected"
+			if deps.DB.MultiDB {
+				dbStatus = "connected (core+asoc+soc+poc)"
+			}
+		} else if deps.Pool != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
 			if err := deps.Pool.Ping(ctx); err != nil {

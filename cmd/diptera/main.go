@@ -78,10 +78,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := db.ConnectWithRetry(ctx, cfg)
+	dbRouter, err := db.ConnectRouterWithRetry(ctx, cfg)
 	if err != nil {
 		log.Fatalf("connect database: %v", err)
 	}
+	var pool = dbRouter.Core()
 
 	authStore := auth.NewStore(pool, cfg.SessionTTLHours)
 	auditRec := audit.NewRecorder(pool)
@@ -202,9 +203,11 @@ func main() {
 
 	googleOAuth := delivery.NewGoogleOAuthManager(secretStore)
 	healthChecker := health.NewChecker(pool, cfg, ollamaClient, googleOAuth)
+	healthChecker.SetDBRouter(dbRouter)
 	healthChecker.SetSandboxResolver(runtimeState.IsSandbox)
 	healthChecker.SetIRISClient(irisClient)
 	pruner := retention.NewPruner(pool, auditRec, consoleRing)
+	pruner.SetDBRouter(dbRouter)
 
 	delivOrch := delivery.NewOrchestrator(
 		pool,
@@ -218,28 +221,32 @@ func main() {
 		secretStore,
 		sseHub,
 	)
+	delivOrch.SetDBRouter(dbRouter)
 	delivOrch.SetSandboxResolver(runtimeState.IsSandbox)
 	delivOrch.SetConsole(consoleRing)
 
 	worker := pipeline.NewWorker(pool, cfg, gpuSched, ollamaClient, enricher, irisClient, sseHub)
+	worker.SetDBRouter(dbRouter)
 	worker.SetSandboxResolver(runtimeState.IsSandbox)
 	worker.SetDeliveryTrigger(delivOrch)
 	worker.SetConsole(consoleRing)
 
 	approvalSvc := approval.NewService(pool, cfg, irisClient, delivOrch, gpuSched, ollamaClient, auditRec, sseHub)
+	approvalSvc.SetDBRouter(dbRouter)
 	approvalSvc.SetSandboxResolver(runtimeState.IsSandbox)
 	approvalSvc.SetWorker(worker)
 	approvalSvc.SetConsole(consoleRing)
 	deadlineSched := approval.NewDeadlineScheduler(pool, cfg, irisClient, delivOrch, auditRec, sseHub)
+	deadlineSched.SetDBRouter(dbRouter)
 	deadlineSched.SetSandboxResolver(runtimeState.IsSandbox)
 
-	if pool != nil {
-		defer pool.Close()
-		if err := db.RunMigrations(ctx, pool); err != nil {
+	if dbRouter != nil {
+		defer dbRouter.Close()
+		if err := db.RunRouterMigrations(ctx, dbRouter); err != nil {
 			log.Fatalf("run migrations: %v", err)
 		}
 		if *backfillActors {
-			res, bfErr := actor.BackfillFromHistory(ctx, pool)
+			res, bfErr := actor.BackfillFromHistoryRouted(ctx, dbRouter)
 			if bfErr != nil {
 				log.Fatalf("backfill actors: %v", bfErr)
 			}
@@ -247,10 +254,10 @@ func main() {
 				res.ScannedHistory, res.InsertedIndicators, res.SkippedExisting)
 			return
 		}
-		if err := db.SeedDefaults(ctx, pool, cfg); err != nil {
+		if err := db.SeedRouterDefaults(ctx, dbRouter, cfg); err != nil {
 			log.Fatalf("seed defaults: %v", err)
 		}
-		if recUpdated, recErr := db.ReconcileV3AlertCounts(ctx, pool); recErr != nil {
+		if recUpdated, recErr := db.ReconcileV3AlertCountsRouted(ctx, dbRouter); recErr != nil {
 			log.Printf("[WARN] reconcile v3 alert counts: %v", recErr)
 		} else if recUpdated > 0 {
 			log.Printf("[INFO] reconciled v3 daily alert counts (buckets=%d)", recUpdated)
@@ -259,17 +266,38 @@ func main() {
 		if err := authStore.EnsureBootstrapAdmin(ctx, cfg); err != nil {
 			log.Fatalf("bootstrap admin: %v", err)
 		}
+		db.StartSyncListener(ctx, dbRouter, func(workspace, table, op, id string) {
+			if sseHub == nil {
+				return
+			}
+			payload := map[string]any{"workspace": workspace, "table": table, "op": op, "id": id}
+			switch table {
+			case "history_entries":
+				sseHub.Publish("history.updated", payload)
+			case "approvals":
+				sseHub.Publish("approval.updated", payload)
+			case "rejections":
+				sseHub.Publish("rejection.updated", payload)
+			case "workspace_counters":
+				sseHub.Publish("counters.updated", payload)
+			case "case_queue_jobs", "pipeline_runs":
+				sseHub.Publish("queue.updated", payload)
+			case "user_activity_days":
+				sseHub.Publish("stats.updated", payload)
+			}
+		})
 		worker.Start(ctx)
 		deadlineSched.Start(ctx)
 		pruner.Start(ctx)
-		consoleRing.Log("info", "bootstrap", "Mecoptera Standalone Engine started", map[string]any{"sandbox": runtimeState.IsSandbox()})
-		log.Println("[INFO] PostgreSQL connected, migrations, bootstrap admin, pipeline worker, deadline scheduler & retention pruner started")
+		consoleRing.Log("info", "bootstrap", "Mecoptera Standalone Engine started", map[string]any{"sandbox": runtimeState.IsSandbox(), "multiDb": dbRouter.MultiDB})
+		log.Printf("[INFO] PostgreSQL connected (multiDb=%v), migrations, sync listener, bootstrap admin, worker & schedulers started", dbRouter.MultiDB)
 	}
 
 	router := api.NewRouter(api.Dependencies{
 		Config:        cfg,
 		Runtime:       runtimeState,
 		Pool:          pool,
+		DB:            dbRouter,
 		Auth:          authStore,
 		Audit:         auditRec,
 		SSE:           sseHub,

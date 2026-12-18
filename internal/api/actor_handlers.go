@@ -16,7 +16,7 @@ func handleActorSearch(deps Dependencies) http.HandlerFunc {
 		}
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		res, err := actor.Search(r.Context(), deps.Pool, deps.Enricher, deps.Config.NeuropteraURL, actor.SearchParams{
+		res, err := actor.SearchRouted(r.Context(), deps.router(), deps.Enricher, deps.Config.NeuropteraURL, actor.SearchParams{
 			Query:     q.Get("q"),
 			Workspace: q.Get("workspace"),
 			Tenant:    q.Get("tenant"),
@@ -45,7 +45,7 @@ func handleActorSearchBatch(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		res, err := actor.SearchBatch(r.Context(), deps.Pool, deps.Enricher, deps.Config.NeuropteraURL, actor.BatchSearchParams{
+		res, err := actor.SearchBatchRouted(r.Context(), deps.router(), deps.Enricher, deps.Config.NeuropteraURL, actor.BatchSearchParams{
 			Raw:       in.Raw,
 			Queries:   in.Queries,
 			Workspace: in.Workspace,
@@ -64,7 +64,7 @@ func handleActorBackfill(deps Dependencies) http.HandlerFunc {
 		if !requireDB(deps, w) {
 			return
 		}
-		res, err := actor.BackfillFromHistory(r.Context(), deps.Pool)
+		res, err := actor.BackfillFromHistoryRouted(r.Context(), deps.router())
 		if err != nil {
 			writeError(w, err)
 			return

@@ -13,6 +13,7 @@ import (
 
 	"github.com/HETSHI-PLAY/diptera/internal/ai"
 	"github.com/HETSHI-PLAY/diptera/internal/config"
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/delivery"
 	"github.com/HETSHI-PLAY/diptera/internal/iris"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -39,12 +40,23 @@ type MatrixReport struct {
 // Checker executes concurrent health probes against configured services.
 type Checker struct {
 	pool       *pgxpool.Pool
+	db         *db.Router
 	cfg        config.Config
 	sandboxFn  func() bool
 	iris       *iris.Client
 	ollama     *ai.OllamaClient
 	oauth      *delivery.GoogleOAuthManager
 	httpClient *http.Client
+}
+
+// SetDBRouter wires a multi-database router so PingAll checks Core, ASOC, SOC, and POC DBs.
+func (c *Checker) SetDBRouter(r *db.Router) {
+	if c != nil && r != nil {
+		c.db = r
+		if c.pool == nil {
+			c.pool = r.Core()
+		}
+	}
 }
 
 // SetSandboxResolver wires a dynamic global sandbox lookup.
@@ -200,6 +212,18 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 		}
 		pCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
+		if c.db != nil {
+			if err := c.db.PingAll(pCtx); err != nil {
+				add(ServiceHealth{Service: "postgres", Label: "PostgreSQL Database", Category: "core", Status: "unreachable", LatencyMS: time.Since(start).Milliseconds(), Details: err.Error()})
+				return
+			}
+			details := "Connected"
+			if c.db.MultiDB {
+				details = "Connected (core + asoc + soc + poc)"
+			}
+			add(ServiceHealth{Service: "postgres", Label: "PostgreSQL Database", Category: "core", Status: "ok", LatencyMS: time.Since(start).Milliseconds(), Details: details})
+			return
+		}
 		if err := c.pool.Ping(pCtx); err != nil {
 			add(ServiceHealth{Service: "postgres", Label: "PostgreSQL Database", Category: "core", Status: "unreachable", LatencyMS: time.Since(start).Milliseconds(), Details: err.Error()})
 			return

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/HETSHI-PLAY/diptera/internal/actor"
@@ -47,6 +48,7 @@ type QueueFailsafeState struct {
 // Worker executes queued pipeline_runs in the background with per-GPU scheduling and crash recovery.
 type Worker struct {
 	pool           *pgxpool.Pool
+	db             *db.Router
 	cfg            config.Config
 	sandboxFn      func() bool
 	sched          *ai.GPUScheduler
@@ -61,9 +63,78 @@ type Worker struct {
 	wg             sync.WaitGroup
 	activeMu       sync.Mutex
 	activeRuns     map[string]context.CancelFunc
+	runPoolCache   sync.Map
+	claimCursor    uint64
 	failsafeMu     sync.Mutex
 	failsafeLoaded bool
 	failsafeState  QueueFailsafeState
+}
+
+// SetDBRouter wires a multi-database router for split core/asoc/soc/poc routing.
+func (w *Worker) SetDBRouter(r *db.Router) {
+	if w != nil && r != nil {
+		w.db = r
+		if w.pool == nil {
+			w.pool = r.Core()
+		}
+	}
+}
+
+func (w *Worker) corePool() *pgxpool.Pool {
+	if w != nil && w.db != nil {
+		return w.db.Core()
+	}
+	if w != nil {
+		return w.pool
+	}
+	return nil
+}
+
+func (w *Worker) wsPool(ws string) *pgxpool.Pool {
+	if w != nil && w.db != nil {
+		return w.db.Workspace(ws)
+	}
+	if w != nil {
+		return w.pool
+	}
+	return nil
+}
+
+func (w *Worker) wsPools() []db.WorkspacePool {
+	if w != nil && w.db != nil {
+		return w.db.AllWorkspaces()
+	}
+	if w != nil && w.pool != nil {
+		return []db.WorkspacePool{{Name: "all", Pool: w.pool}}
+	}
+	return nil
+}
+
+func (w *Worker) runPool(ctx context.Context, runID, hintWS string) *pgxpool.Pool {
+	if w == nil {
+		return nil
+	}
+	if hintWS != "" && w.db != nil {
+		p := w.db.Workspace(hintWS)
+		if runID != "" && p != nil {
+			w.runPoolCache.Store(runID, p)
+		}
+		return p
+	}
+	if runID != "" {
+		if v, ok := w.runPoolCache.Load(runID); ok {
+			if p, ok := v.(*pgxpool.Pool); ok && p != nil {
+				return p
+			}
+		}
+	}
+	if w.db != nil && w.db.MultiDB && runID != "" {
+		if _, p, ok := w.db.FindWorkspaceForID(ctx, "pipeline_runs", "id", runID, hintWS); ok && p != nil {
+			w.runPoolCache.Store(runID, p)
+			return p
+		}
+	}
+	return w.wsPool(hintWS)
 }
 
 // SetConsole wires the Console RingBuffer for live error and lifecycle visibility.
@@ -127,6 +198,7 @@ func NewWorker(
 	_, _ = rand.Read(buf)
 	return &Worker{
 		pool:          pool,
+		db:            db.NewSinglePoolRouter(pool),
 		cfg:           cfg,
 		sched:         sched,
 		ollama:        ollama,
@@ -218,12 +290,14 @@ func (w *Worker) Wait() {
 }
 
 func (w *Worker) recoverExpiredLeases(ctx context.Context) {
-	tag, err := w.pool.Exec(ctx, `
-		UPDATE pipeline_runs
-		SET status = 'queued', locked_by = NULL, lease_expires_at = NULL, updated_at = NOW()
-		WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()`)
-	if err == nil && tag.RowsAffected() > 0 {
-		log.Printf("[WARN] recovered %d expired pipeline runs back to queue", tag.RowsAffected())
+	for _, wp := range w.wsPools() {
+		tag, err := wp.Pool.Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = 'queued', locked_by = NULL, lease_expires_at = NULL, updated_at = NOW()
+			WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()`)
+		if err == nil && tag.RowsAffected() > 0 {
+			log.Printf("[WARN] recovered %d expired pipeline runs back to queue (%s)", tag.RowsAffected(), wp.Name)
+		}
 	}
 }
 
@@ -248,7 +322,27 @@ func (w *Worker) drainQueue(ctx context.Context) {
 }
 
 func (w *Worker) claimNextRun(ctx context.Context) (*claimedRun, error) {
-	tx, err := w.pool.Begin(ctx)
+	pools := w.wsPools()
+	if len(pools) == 0 {
+		return nil, nil
+	}
+	startIdx := int(atomic.AddUint64(&w.claimCursor, 1) % uint64(len(pools)))
+	for offset := 0; offset < len(pools); offset++ {
+		wp := pools[(startIdx+offset)%len(pools)]
+		run, err := w.claimNextRunFromPool(ctx, wp.Pool)
+		if err != nil {
+			return nil, err
+		}
+		if run != nil {
+			w.runPoolCache.Store(run.ID, wp.Pool)
+			return run, nil
+		}
+	}
+	return nil, nil
+}
+
+func (w *Worker) claimNextRunFromPool(ctx context.Context, pool *pgxpool.Pool) (*claimedRun, error) {
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +415,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			overridePrompt = strings.TrimSpace(p)
 		}
 		delete(run.StageOverride, "_retry")
-		_, _ = w.pool.Exec(ctx, `UPDATE pipeline_runs SET stage_models_snapshot = COALESCE(stage_models_snapshot, '{}'::jsonb) - '_retry' WHERE id = $1`, run.ID)
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `UPDATE pipeline_runs SET stage_models_snapshot = COALESCE(stage_models_snapshot, '{}'::jsonb) - '_retry' WHERE id = $1`, run.ID)
 	}
 
 	repeatOpts := ResolveRepeatOptions(run.Workspace, run.Mode, run.RepeatRaw)
@@ -413,7 +507,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	// Step 4: Create DFIR-IRIS Case (if enabled) or normalize user-provided existing Case ID
 	irisCaseID := iris.NormalizeCaseID(run.IRISCaseID)
 	if irisCaseID != "" && irisCaseID != strings.TrimSpace(run.IRISCaseID) {
-		_, _ = w.pool.Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisCaseID, run.ID)
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisCaseID, run.ID)
 	}
 	if repeatOpts.CreateIrisCase && irisCaseID == "" && isStageEnabled(stageEnabled, "iris") {
 		startIRIS := time.Now()
@@ -445,13 +539,13 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 				log.Printf("[WARN] initial severity sync failed for IRIS case #%s (severity_id=%d): %v", irisCaseID, caseCtx.SeverityID, sErr)
 			}
 		}
-		_, _ = w.pool.Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisCaseID, run.ID)
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisCaseID, run.ID)
 		if !runDry {
 			var ticketsMap map[string]string
 			if strings.TrimSpace(run.Tenant) != "" && strings.TrimSpace(run.TicketNumber) != "" {
 				ticketsMap = map[string]string{strings.TrimSpace(run.Tenant): strings.TrimSpace(run.TicketNumber)}
 			}
-			_, _ = db.SyncCounter(ctx, w.pool, run.Workspace, irisCaseID, ticketsMap, nil, run.CreatedByName)
+			_, _ = db.SyncCounter(ctx, w.wsPool(run.Workspace), run.Workspace, irisCaseID, ticketsMap, nil, run.CreatedByName)
 		}
 		createInput := map[string]any{
 			"customerId":     caseCtx.CustomerID,
@@ -481,7 +575,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	}
 
 	// Step 5: Index Source IPs into case_indicators (for Actor Search)
-	if _, idxErr := actor.IndexCaseIndicators(ctx, w.pool, actor.IndexParams{
+	if _, idxErr := actor.IndexCaseIndicators(ctx, w.wsPool(run.Workspace), actor.IndexParams{
 		RunID:           run.ID,
 		HistoryEntryID:  run.ID,
 		IRISCaseID:      irisCaseID,
@@ -539,7 +633,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		st3Cfg.Enabled = false
 	}
 	if snapB, sErr := json.Marshal(mergedOverride); sErr == nil && len(snapB) > 2 {
-		_, _ = w.pool.Exec(ctx, `UPDATE pipeline_runs SET stage_models_snapshot = $1::jsonb WHERE id = $2`, string(snapB), run.ID)
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `UPDATE pipeline_runs SET stage_models_snapshot = $1::jsonb WHERE id = $2`, string(snapB), run.ID)
 	}
 
 	stage1System := "Kamu adalah Analis Triage CTI L1/L2 SOC untuk ACAD CSIRT. Evaluasi seluruh ringkasan batch alert dan pola serangan berikut secara objektif untuk memetakan profil aktor, motif operasional, metodologi & payload, aset/endpoint target, serta rekomendasi mitigasi spesifik tenant dalam Bahasa Indonesia formal CSIRT."
@@ -692,7 +786,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	}
 
 	// Persist composed report before Step 8 so retrying a failed iris_update_summary has the full markdown ready.
-	_, _ = w.pool.Exec(ctx, `
+	_, _ = w.wsPool(run.Workspace).Exec(ctx, `
 		UPDATE pipeline_runs
 		SET case_name = $1, classification = $2, severity = $3,
 		    parsed_context_json = $4::jsonb, report_markdown = $5, updated_at = NOW()
@@ -741,7 +835,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		finalStep = "waiting_approval"
 	}
 
-	_, _ = db.UpsertHistory(ctx, w.pool, db.HistoryEntry{
+	_, _ = db.UpsertHistory(ctx, w.wsPool(run.Workspace), db.HistoryEntry{
 		ID:              run.ID,
 		Workspace:       run.Workspace,
 		Mode:            run.Mode,
@@ -754,6 +848,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		CreatedByUserID: run.CreatedByID,
 		CreatedByName:   run.CreatedByName,
 		ApprovalStatus:  approvalStatus,
+		SourceEngine:    "mecoptera",
 		Data: map[string]any{
 			"reportMarkdown":       cleanedMD,
 			"markdown":             cleanedMD,
@@ -767,6 +862,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			"sourceIps":            batch.SourceIPs,
 			"ipIndicators":         rankedIndicators,
 			"gpuHostId":            primaryGPU.ID,
+			"sourceEngine":         "mecoptera",
 		},
 	})
 
@@ -785,11 +881,12 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			"ipIndicators":         rankedIndicators,
 			"isDryRun":             runDry,
 			"gpuHostId":            primaryGPU.ID,
+			"sourceEngine":         "mecoptera",
 			"deadlineAt":           deadlineAt.Format(time.RFC3339),
 		})
-		_, _ = w.pool.Exec(ctx, `
-			INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, data)
-			VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `
+			INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, source_engine, data)
+			VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, 'mecoptera', $11::jsonb)
 			ON CONFLICT (id) DO UPDATE SET
 				status = 'pending',
 				iris_case_id = COALESCE(NULLIF(EXCLUDED.iris_case_id,''), approvals.iris_case_id),
@@ -801,6 +898,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 				decided_by_user_id = NULL,
 				decided_by = NULL,
 				decided_at = NULL,
+				source_engine = 'mecoptera',
 				data = EXCLUDED.data,
 				updated_at = NOW()`,
 			approvalID, run.Workspace, run.ID, irisCaseID, caseCtx.CaseName,
@@ -821,7 +919,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		}
 	}
 
-	_, _ = w.pool.Exec(ctx, `
+	_, _ = w.wsPool(run.Workspace).Exec(ctx, `
 		UPDATE pipeline_runs
 		SET status = $1, current_step = $2, iris_case_id = COALESCE(NULLIF($3,''), iris_case_id),
 		    report_markdown = $4, classification = $5, severity = $6, case_name = $7,
@@ -855,18 +953,19 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 
 func (w *Worker) handleAbortedRun(run claimedRun) {
 	bg := context.Background()
-	_, _ = w.pool.Exec(bg, `
+	_, _ = w.wsPool(run.Workspace).Exec(bg, `
 		UPDATE pipeline_runs
 		SET status = CASE WHEN status IN ('deleted','cancelled') THEN status ELSE 'cancelled' END,
 		    current_step = 'cancelled', locked_by = NULL, lease_expires_at = NULL, finished_at = NOW(), updated_at = NOW()
 		WHERE id = $1`, run.ID)
+	w.runPoolCache.Delete(run.ID)
 	if w.sseHub != nil {
 		w.sseHub.Publish("queue.updated", map[string]any{"runId": run.ID, "status": "cancelled"})
 	}
 }
 
 func (w *Worker) updateCurrentStep(ctx context.Context, runID, step string) {
-	_, _ = w.pool.Exec(ctx, `UPDATE pipeline_runs SET current_step = $1, lease_expires_at = NOW() + INTERVAL '5 minutes', updated_at = NOW() WHERE id = $2`, step, runID)
+	_, _ = w.runPool(ctx, runID, "").Exec(ctx, `UPDATE pipeline_runs SET current_step = $1, lease_expires_at = NOW() + INTERVAL '5 minutes', updated_at = NOW() WHERE id = $2`, step, runID)
 	if w.sseHub != nil {
 		w.sseHub.Publish("run.step", map[string]any{"runId": runID, "step": step})
 	}
@@ -878,10 +977,11 @@ func (w *Worker) failRun(ctx context.Context, run claimedRun, msg string) {
 		return
 	}
 	bg := context.Background()
-	_, _ = w.pool.Exec(bg, `
+	_, _ = w.runPool(bg, run.ID, run.Workspace).Exec(bg, `
 		UPDATE pipeline_runs
 		SET status = 'failed', error_summary = $1, locked_by = NULL, lease_expires_at = NULL, finished_at = NOW(), updated_at = NOW()
 		WHERE id = $2 AND status NOT IN ('cancelled', 'deleted')`, msg, run.ID)
+	w.runPoolCache.Delete(run.ID)
 	if w.console != nil {
 		w.console.Log("error", "pipeline", fmt.Sprintf("Pipeline %s gagal", run.ID), map[string]any{
 			"runId":  run.ID,
@@ -902,9 +1002,9 @@ func (w *Worker) loadFailsafeLocked(ctx context.Context) {
 		return
 	}
 	w.failsafeState = QueueFailsafeState{HaltOnFailure: true}
-	if w.pool != nil {
+	if cp := w.corePool(); cp != nil {
 		var raw []byte
-		if err := w.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'queue_failsafe'`).Scan(&raw); err == nil && len(raw) > 0 {
+		if err := cp.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'queue_failsafe'`).Scan(&raw); err == nil && len(raw) > 0 {
 			var saved QueueFailsafeState
 			if json.Unmarshal(raw, &saved) == nil {
 				w.failsafeState = saved
@@ -915,14 +1015,15 @@ func (w *Worker) loadFailsafeLocked(ctx context.Context) {
 }
 
 func (w *Worker) persistFailsafeLocked(ctx context.Context, actor string) error {
-	if w.pool == nil {
+	cp := w.corePool()
+	if cp == nil {
 		return nil
 	}
 	b, err := json.Marshal(w.failsafeState)
 	if err != nil {
 		return err
 	}
-	_, err = w.pool.Exec(ctx, `
+	_, err = cp.Exec(ctx, `
 		INSERT INTO pipeline_configs (key, value_json, updated_by, updated_at)
 		VALUES ('queue_failsafe', $1::jsonb, NULLIF($2,''), NOW())
 		ON CONFLICT (key) DO UPDATE SET
@@ -1056,7 +1157,7 @@ func (w *Worker) recordStep(ctx context.Context, runID, stepKey, status string, 
 		b, _ := json.Marshal(crypto.RedactMap(inputMap))
 		inputJSON = string(b)
 	}
-	_, _ = w.pool.Exec(ctx, `
+	_, _ = w.runPool(ctx, runID, "").Exec(ctx, `
 		INSERT INTO pipeline_step_logs (
 			run_id, step_key, attempt, status, duration_ms, gpu_used, model_used,
 			tokens_per_sec, input_redacted_json, prompt_sent, raw_output, error_message
@@ -1101,11 +1202,12 @@ func (w *Worker) recordStep(ctx context.Context, runID, stepKey, status string, 
 }
 
 func (w *Worker) loadLatestStepOutput(ctx context.Context, runID, stepKey string) string {
-	if w == nil || w.pool == nil {
+	p := w.runPool(ctx, runID, "")
+	if w == nil || p == nil {
 		return ""
 	}
 	var out string
-	_ = w.pool.QueryRow(ctx, `
+	_ = p.QueryRow(ctx, `
 		SELECT COALESCE(raw_output,'')
 		FROM pipeline_step_logs
 		WHERE run_id = $1 AND step_key = $2 AND status IN ('ok', 'sandbox_simulated')
@@ -1119,7 +1221,11 @@ func (w *Worker) loadGPUHosts(ctx context.Context, gpuID string) (ai.GPUHost, *a
 	if strings.EqualFold(gpuID, "gtx") {
 		primary = ai.GPUHost{ID: "gtx", Name: "GPU GTX", BaseURL: w.cfg.GTXOllamaURL, ConcurrencyLimit: 1}
 	}
-	rows, err := w.pool.Query(ctx, `SELECT id, name, base_url, concurrency_limit, auto_failover, COALESCE(fallback_gpu_id,'') FROM gpu_hosts WHERE is_active = TRUE`)
+	cp := w.corePool()
+	if cp == nil {
+		return primary, nil
+	}
+	rows, err := cp.Query(ctx, `SELECT id, name, base_url, concurrency_limit, auto_failover, COALESCE(fallback_gpu_id,'') FROM gpu_hosts WHERE is_active = TRUE`)
 	if err != nil {
 		return primary, nil
 	}
@@ -1144,10 +1250,11 @@ func (w *Worker) loadGPUHosts(ctx context.Context, gpuID string) (ai.GPUHost, *a
 
 func (w *Worker) loadPromptTemplates(ctx context.Context) map[string]string {
 	out := db.DefaultPromptTemplateMap()
-	if w == nil || w.pool == nil {
+	cp := w.corePool()
+	if w == nil || cp == nil {
 		return out
 	}
-	rows, err := w.pool.Query(ctx, `SELECT key, content FROM prompt_templates`)
+	rows, err := cp.Query(ctx, `SELECT key, content FROM prompt_templates`)
 	if err != nil {
 		return out
 	}
@@ -1167,13 +1274,14 @@ func (w *Worker) resolveWorkspaceMeta(ctx context.Context, workspace, tenant str
 		headerKey = "header_soc"
 	}
 	orgName := nonEmptyStr(tenant, strings.ToUpper(nonEmptyStr(workspace, "ASOC")))
-	if w == nil || w.pool == nil {
+	cp := w.corePool()
+	if w == nil || cp == nil {
 		return orgName, headerKey
 	}
 	ws := db.NormalizeWorkspace(workspace)
 	var dbHeaderKey string
 	var tenRaw []byte
-	if err := w.pool.QueryRow(ctx, `SELECT COALESCE(header_template_key,''), tenants_json FROM workspace_profiles WHERE workspace = $1`, ws).Scan(&dbHeaderKey, &tenRaw); err == nil {
+	if err := cp.QueryRow(ctx, `SELECT COALESCE(header_template_key,''), tenants_json FROM workspace_profiles WHERE workspace = $1`, ws).Scan(&dbHeaderKey, &tenRaw); err == nil {
 		if strings.TrimSpace(dbHeaderKey) != "" {
 			headerKey = strings.TrimSpace(dbHeaderKey)
 		}
@@ -1197,8 +1305,12 @@ func (w *Worker) resolveWorkspaceMeta(ctx context.Context, workspace, tenant str
 
 func (w *Worker) loadStageEnabledMap(ctx context.Context) map[string]bool {
 	out := map[string]bool{}
+	cp := w.corePool()
+	if cp == nil {
+		return out
+	}
 	var raw []byte
-	if err := w.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'stages'`).Scan(&raw); err != nil {
+	if err := cp.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'stages'`).Scan(&raw); err != nil {
 		return out
 	}
 	var items []struct {
@@ -1227,8 +1339,12 @@ func isStageEnabled(m map[string]bool, key string) bool {
 }
 
 func (w *Worker) loadDefaultStagesForGPU(ctx context.Context, gpuID string) map[string]any {
+	cp := w.corePool()
+	if cp == nil {
+		return nil
+	}
 	var raw []byte
-	err := w.pool.QueryRow(ctx, `
+	err := cp.QueryRow(ctx, `
 		SELECT stages_json FROM ai_presets
 		WHERE LOWER(gpu_host_id) = LOWER($1)
 		ORDER BY is_default DESC, updated_at DESC
@@ -1358,11 +1474,13 @@ func applyStageOverride(dst *ai.StageConfig, raw any) {
 func (w *Worker) computeApprovalDeadline(ctx context.Context) time.Time {
 	hhmm := "18:00"
 	var raw []byte
-	if err := w.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil {
-		var rt map[string]any
-		if json.Unmarshal(raw, &rt) == nil {
-			if s, ok := rt["approvalDeadlineWib"].(string); ok && strings.TrimSpace(s) != "" {
-				hhmm = strings.TrimSpace(s)
+	if cp := w.corePool(); cp != nil {
+		if err := cp.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil {
+			var rt map[string]any
+			if json.Unmarshal(raw, &rt) == nil {
+				if s, ok := rt["approvalDeadlineWib"].(string); ok && strings.TrimSpace(s) != "" {
+					hhmm = strings.TrimSpace(s)
+				}
 			}
 		}
 	}
@@ -1490,10 +1608,14 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		return RetryStepResult{}, errors.New("worker not initialized")
 	}
 
+	runPool := w.runPool(ctx, runID, "")
+	if runPool == nil {
+		return RetryStepResult{}, errors.New("pipeline run tidak ditemukan")
+	}
 	var ws, mode, tenant, ticket, irisID, status, md, cls, sev, caseName, curStep, gpuHostID, createdByID, createdByName string
 	var runDry bool
 	var repRaw, ctxRaw, snapRaw []byte
-	err := w.pool.QueryRow(ctx, `
+	err := runPool.QueryRow(ctx, `
 		SELECT workspace, mode, COALESCE(tenant,''), COALESCE(ticket_number,''), COALESCE(iris_case_id,''),
 		       status, COALESCE(report_markdown,''), COALESCE(classification,''), COALESCE(severity,''),
 		       COALESCE(case_name,''), COALESCE(current_step,''), COALESCE(gpu_host_id,'a30'), is_dry_run,
@@ -1513,7 +1635,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		targetStep = "parse_alert"
 	} else if targetStep == "" {
 		var failedStep string
-		_ = w.pool.QueryRow(ctx, `
+		_ = runPool.QueryRow(ctx, `
 			SELECT step_key FROM pipeline_step_logs
 			WHERE run_id = $1 AND status = 'failed'
 			ORDER BY id DESC LIMIT 1`, runID).Scan(&failedStep)
@@ -1529,12 +1651,12 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		}
 		irisID = newCID
 		normIRISID = newCID
-		if _, uErr := w.pool.Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisID, runID); uErr != nil {
+		if _, uErr := runPool.Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisID, runID); uErr != nil {
 			return RetryStepResult{}, uErr
 		}
 	} else if normIRISID != "" && normIRISID != strings.TrimSpace(irisID) {
 		irisID = normIRISID
-		_, _ = w.pool.Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisID, runID)
+		_, _ = runPool.Exec(ctx, `UPDATE pipeline_runs SET iris_case_id = $1, updated_at = NOW() WHERE id = $2`, irisID, runID)
 	}
 
 	if !opts.RestartFromBeginning && targetStep == "iris_update_summary" && strings.TrimSpace(md) != "" && normIRISID != "" && w.iris != nil {
@@ -1543,7 +1665,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		stepInput, uErr := w.syncIRISSummaryAndMetadata(ctx, retryIrisCtx, ws, mode, normIRISID, md, caseName, sev, cls, true)
 		if uErr != nil {
 			w.recordStep(ctx, runID, "iris_update_summary", "failed", time.Since(start).Milliseconds(), "", "", 0, stepInput, "", "", uErr.Error())
-			w.failRun(ctx, claimedRun{ID: runID, TicketNumber: ticket, Tenant: tenant, CreatedByName: createdByName}, "Retry DFIR-IRIS summary gagal: "+uErr.Error())
+			w.failRun(ctx, claimedRun{ID: runID, Workspace: ws, TicketNumber: ticket, Tenant: tenant, CreatedByName: createdByName}, "Retry DFIR-IRIS summary gagal: "+uErr.Error())
 			return RetryStepResult{}, uErr
 		}
 		w.recordStep(ctx, runID, "iris_update_summary", "ok", time.Since(start).Milliseconds(), "", "", 0, stepInput, "", "updated_on_retry", "")
@@ -1564,7 +1686,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		if len(ctxRaw) > 0 {
 			_ = json.Unmarshal(ctxRaw, &ctxMap)
 		}
-		_, _ = db.UpsertHistory(ctx, w.pool, db.HistoryEntry{
+		_, _ = db.UpsertHistory(ctx, runPool, db.HistoryEntry{
 			ID:              runID,
 			Workspace:       ws,
 			Mode:            mode,
@@ -1577,11 +1699,13 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 			CreatedByUserID: createdByID,
 			CreatedByName:   createdByName,
 			ApprovalStatus:  approvalStatus,
+			SourceEngine:    "mecoptera",
 			Data: map[string]any{
 				"reportMarkdown":       md,
 				"reportClassification": cls,
 				"lockedClassification": cls,
 				"caseContext":          ctxMap,
+				"sourceEngine":         "mecoptera",
 			},
 		})
 		if repeatOpts.RequireApproval {
@@ -1592,11 +1716,12 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 				"classification":       cls,
 				"lockedClassification": cls,
 				"ticketNumber":         ticket,
+				"sourceEngine":         "mecoptera",
 				"deadlineAt":           dl.Format(time.RFC3339),
 			})
-			_, _ = w.pool.Exec(ctx, `
-				INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, data)
-				VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+			_, _ = runPool.Exec(ctx, `
+				INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, source_engine, data)
+				VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, 'mecoptera', $11::jsonb)
 				ON CONFLICT (id) DO UPDATE SET
 					status = 'pending',
 					iris_case_id = COALESCE(NULLIF(EXCLUDED.iris_case_id,''), approvals.iris_case_id),
@@ -1608,6 +1733,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 					decided_by_user_id = NULL,
 					decided_by = NULL,
 					decided_at = NULL,
+					source_engine = 'mecoptera',
 					data = EXCLUDED.data,
 					updated_at = NOW()`,
 				approvalID, ws, runID, irisID, caseName, tenant, sev,
@@ -1627,7 +1753,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 			}
 		}
 
-		_, _ = w.pool.Exec(ctx, `
+		_, _ = runPool.Exec(ctx, `
 			UPDATE pipeline_runs
 			SET status = $1, current_step = $1, error_summary = NULL, locked_by = NULL, lease_expires_at = NULL, finished_at = NOW(), updated_at = NOW()
 			WHERE id = $2`, finalStatus, runID)
@@ -1660,7 +1786,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 	hasRawAlertOverride := trimmedRawAlert != ""
 	if hasRawAlertOverride {
 		fp := db.ComputeAlertFingerprint(trimmedRawAlert)
-		if _, uErr := w.pool.Exec(ctx, `
+		if _, uErr := runPool.Exec(ctx, `
 			UPDATE pipeline_runs
 			SET raw_alert = $1, alert_fingerprint = $2, updated_at = NOW()
 			WHERE id = $3`, trimmedRawAlert, fp, runID); uErr != nil {
@@ -1716,7 +1842,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		return RetryStepResult{}, err
 	}
 
-	if _, err := w.pool.Exec(ctx, `
+	if _, err := runPool.Exec(ctx, `
 		UPDATE pipeline_runs
 		SET gpu_host_id = $1,
 		    stage_models_snapshot = $2::jsonb,
@@ -1732,7 +1858,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		return RetryStepResult{}, err
 	}
 	if status == "completed" || status == "delivery_partial_failed" {
-		_, _ = w.pool.Exec(ctx, `UPDATE delivery_channel_states SET status = 'pending', last_error = NULL, updated_at = NOW() WHERE run_id = $1`, runID)
+		_, _ = runPool.Exec(ctx, `UPDATE delivery_channel_states SET status = 'pending', last_error = NULL, updated_at = NOW() WHERE run_id = $1`, runID)
 	}
 	w.recordStep(ctx, runID, "retry_scheduled", "ok", 0, nonEmptyStr(nextGPU, "a30"), "", 0, map[string]any{
 		"targetStep":          effectiveResumeStep,
@@ -1758,12 +1884,13 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 }
 
 func (w *Worker) resolveTenantCustomerID(ctx context.Context, workspace, tenant string, fallback int) int {
-	if w == nil || w.pool == nil || strings.TrimSpace(tenant) == "" {
+	cp := w.corePool()
+	if w == nil || cp == nil || strings.TrimSpace(tenant) == "" {
 		return fallback
 	}
 	ws := db.NormalizeWorkspace(workspace)
 	var raw []byte
-	if err := w.pool.QueryRow(ctx, `SELECT tenants_json FROM workspace_profiles WHERE workspace = $1`, ws).Scan(&raw); err != nil || len(raw) == 0 {
+	if err := cp.QueryRow(ctx, `SELECT tenants_json FROM workspace_profiles WHERE workspace = $1`, ws).Scan(&raw); err != nil || len(raw) == 0 {
 		return fallback
 	}
 	var tenants []struct {

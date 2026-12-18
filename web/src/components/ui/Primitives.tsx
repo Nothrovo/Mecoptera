@@ -72,6 +72,33 @@ export function StatusPill({ status, label, tooltip }: { status?: string; label?
   );
 }
 
+export function SourceEngineBadge({
+  engine,
+  id,
+  compact = false,
+}: {
+  engine?: string;
+  id?: string;
+  compact?: boolean;
+}) {
+  const norm = (engine || (id?.startsWith('run_') || id?.startsWith('apr_20') ? 'mecoptera' : 'diptera')).toLowerCase();
+  const isDiptera = norm === 'diptera';
+  const label = isDiptera ? 'Diproses dari Diptera' : 'Diproses dari Mecoptera';
+  const cls = isDiptera
+    ? 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)]'
+    : 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]';
+  return (
+    <span
+      title={label}
+      className={`inline-flex items-center rounded-full font-mono-tabular border ${cls} ${
+        compact ? 'px-2 py-0.5 text-[10px] font-semibold' : 'px-2.5 py-0.5 text-[11px] font-semibold'
+      }`}
+    >
+      {label}
+    </span>
+  );
+}
+
 export function UserAvatar({
   displayName,
   avatarUrl,

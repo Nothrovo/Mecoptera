@@ -12,11 +12,13 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HETSHI-PLAY/diptera/internal/config"
 	"github.com/HETSHI-PLAY/diptera/internal/console"
 	"github.com/HETSHI-PLAY/diptera/internal/crypto"
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/iris"
 	"github.com/HETSHI-PLAY/diptera/internal/secrets"
 	"github.com/HETSHI-PLAY/diptera/internal/sse"
@@ -106,18 +108,71 @@ type wsProfile struct {
 
 // Orchestrator executes independent, idempotent post-approval and SOC delivery channels.
 type Orchestrator struct {
-	pool      *pgxpool.Pool
-	cfg       config.Config
-	sandboxFn func() bool
-	iris      *iris.Client
-	gotenberg *GotenbergClient
-	oauth     *GoogleOAuthManager
-	drive     *GoogleDriveClient
-	sheets    *GoogleSheetsClient
-	telegram  *TelegramClient
-	secrets   *secrets.Store
-	sseHub    *sse.Hub
-	console   *console.RingBuffer
+	pool         *pgxpool.Pool
+	db           *db.Router
+	runPoolCache sync.Map
+	cfg          config.Config
+	sandboxFn    func() bool
+	iris         *iris.Client
+	gotenberg    *GotenbergClient
+	oauth        *GoogleOAuthManager
+	drive        *GoogleDriveClient
+	sheets       *GoogleSheetsClient
+	telegram     *TelegramClient
+	secrets      *secrets.Store
+	sseHub       *sse.Hub
+	console      *console.RingBuffer
+}
+
+// SetDBRouter wires a multi-database router for split core/asoc/soc/poc routing.
+func (o *Orchestrator) SetDBRouter(r *db.Router) {
+	if o != nil && r != nil {
+		o.db = r
+		if o.pool == nil {
+			o.pool = r.Core()
+		}
+	}
+}
+
+func (o *Orchestrator) corePool() *pgxpool.Pool {
+	if o != nil && o.db != nil {
+		return o.db.Core()
+	}
+	if o != nil {
+		return o.pool
+	}
+	return nil
+}
+
+func (o *Orchestrator) wsPool(ws string) *pgxpool.Pool {
+	if o != nil && o.db != nil {
+		return o.db.Workspace(ws)
+	}
+	if o != nil {
+		return o.pool
+	}
+	return nil
+}
+
+func (o *Orchestrator) runPool(ctx context.Context, runID string) *pgxpool.Pool {
+	if o == nil {
+		return nil
+	}
+	cleanID := strings.TrimSpace(runID)
+	if cleanID != "" {
+		if v, ok := o.runPoolCache.Load(cleanID); ok {
+			if p, ok := v.(*pgxpool.Pool); ok && p != nil {
+				return p
+			}
+		}
+		if o.db != nil && o.db.MultiDB {
+			if _, p, ok := o.db.FindWorkspaceForID(ctx, "pipeline_runs", "id", cleanID, ""); ok && p != nil {
+				o.runPoolCache.Store(cleanID, p)
+				return p
+			}
+		}
+	}
+	return o.pool
 }
 
 // SetConsole wires the operational ring-buffer logger for Console troubleshooting visibility.
@@ -159,6 +214,7 @@ func NewOrchestrator(
 ) *Orchestrator {
 	return &Orchestrator{
 		pool:      pool,
+		db:        db.NewSinglePoolRouter(pool),
 		cfg:       cfg,
 		iris:      irisClient,
 		gotenberg: gotenberg,
@@ -245,8 +301,9 @@ func (o *Orchestrator) DeliverRunChannels(ctx context.Context, runID string) ([]
 			"tenant": snap.Tenant,
 		})
 	}
-	_, _ = o.pool.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
-	_, _ = o.pool.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
+	rp := o.runPool(ctx, runID)
+	_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	_, _ = rp.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
 	if o.sseHub != nil {
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
 	}
@@ -306,8 +363,9 @@ func (o *Orchestrator) RetryChannelWithOptions(ctx context.Context, runID, chann
 		o.dispatchTelegramWithStates(ctx, snap, sandbox, channel, states)
 	}
 
-	_, _ = o.pool.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
-	_, _ = o.pool.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
+	rp := o.runPool(ctx, runID)
+	_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	_, _ = rp.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
 	if o.sseHub != nil {
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
 	}
@@ -367,8 +425,9 @@ func (o *Orchestrator) RetryAllChannels(ctx context.Context, runID string, force
 	if !allOK {
 		finalStatus = "delivery_partial_failed"
 	}
-	_, _ = o.pool.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
-	_, _ = o.pool.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
+	rp := o.runPool(ctx, runID)
+	_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	_, _ = rp.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
 	if o.sseHub != nil {
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
 	}
@@ -391,10 +450,11 @@ func (o *Orchestrator) RetryAllChannels(ctx context.Context, runID string, force
 
 // ListChannelStates returns persisted delivery states for a given run.
 func (o *Orchestrator) ListChannelStates(ctx context.Context, runID string) ([]ChannelState, error) {
-	if o == nil || o.pool == nil {
+	rp := o.runPool(ctx, runID)
+	if o == nil || rp == nil {
 		return []ChannelState{}, nil
 	}
-	rows, err := o.pool.Query(ctx, `
+	rows, err := rp.Query(ctx, `
 		SELECT id, run_id, channel, status, idempotency_key, attempt_count, COALESCE(external_ref,''), COALESCE(last_error,''), updated_at
 		FROM delivery_channel_states
 		WHERE run_id = $1
@@ -842,10 +902,11 @@ func (o *Orchestrator) saveChannelSkip(ctx context.Context, snap runSnapshot, ch
 }
 
 func (o *Orchestrator) persistChannelState(ctx context.Context, runID, channel, status, idemKey, extRef, errMsg string) {
-	if o == nil || o.pool == nil {
+	rp := o.runPool(ctx, runID)
+	if o == nil || rp == nil {
 		return
 	}
-	_, _ = o.pool.Exec(ctx, `
+	_, _ = rp.Exec(ctx, `
 		INSERT INTO delivery_channel_states (run_id, channel, status, idempotency_key, attempt_count, external_ref, last_error, updated_at)
 		VALUES ($1, $2, $3, $4, 1, NULLIF($5,''), NULLIF($6,''), NOW())
 		ON CONFLICT (run_id, channel) DO UPDATE SET
@@ -859,11 +920,12 @@ func (o *Orchestrator) persistChannelState(ctx context.Context, runID, channel, 
 }
 
 func (o *Orchestrator) recordDeliveryStep(ctx context.Context, runID, channel, status string, durMS int64, outRef, errMsg string) {
-	if o == nil || o.pool == nil {
+	rp := o.runPool(ctx, runID)
+	if o == nil || rp == nil {
 		return
 	}
 	stepKey := "delivery_" + channel
-	_, _ = o.pool.Exec(ctx, `
+	_, _ = rp.Exec(ctx, `
 		INSERT INTO pipeline_step_logs (run_id, step_key, attempt, status, duration_ms, raw_output, error_message)
 		VALUES (
 			$1, $2,
@@ -876,8 +938,12 @@ func (o *Orchestrator) recordDeliveryStep(ctx context.Context, runID, channel, s
 
 func (o *Orchestrator) loadRunSnapshot(ctx context.Context, runID string) (runSnapshot, error) {
 	var s runSnapshot
+	rp := o.runPool(ctx, runID)
+	if rp == nil {
+		return s, fmt.Errorf("pipeline run %s tidak ditemukan", runID)
+	}
 	var repRaw, ctxRaw []byte
-	err := o.pool.QueryRow(ctx, `
+	err := rp.QueryRow(ctx, `
 		SELECT id, workspace, mode, COALESCE(tenant,''), COALESCE(ticket_number,''), COALESCE(iris_case_id,''),
 		       COALESCE(case_name,''), COALESCE(classification,''), COALESCE(severity,''),
 		       COALESCE(report_markdown,''), COALESCE(raw_alert,''), COALESCE(created_by_name,''),
@@ -899,10 +965,10 @@ func (o *Orchestrator) loadRunSnapshot(ctx context.Context, runID string) (runSn
 	if len(ctxRaw) > 0 {
 		_ = json.Unmarshal(ctxRaw, &s.ParsedCtx)
 	}
-	_ = o.pool.QueryRow(ctx, `SELECT COALESCE(decided_by,'') FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&s.DecidedBy)
+	_ = rp.QueryRow(ctx, `SELECT COALESCE(decided_by,'') FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&s.DecidedBy)
 	if strings.TrimSpace(s.ReportMarkdown) == "" {
 		var hRaw []byte
-		if err := o.pool.QueryRow(ctx, `SELECT data FROM history_entries WHERE id = $1`, runID).Scan(&hRaw); err == nil {
+		if err := rp.QueryRow(ctx, `SELECT data FROM history_entries WHERE id = $1`, runID).Scan(&hRaw); err == nil {
 			var m map[string]any
 			if json.Unmarshal(hRaw, &m) == nil {
 				if md, ok := m["reportMarkdown"].(string); ok {
@@ -928,46 +994,48 @@ func (o *Orchestrator) loadWorkspaceProfile(ctx context.Context, workspace strin
 		},
 	}
 	var tenRaw, delRaw, shRaw []byte
-	if err := o.pool.QueryRow(ctx, `
-		SELECT tenants_json, delivery_defaults_json, sheet_config_json
-		FROM workspace_profiles WHERE workspace = $1`, strings.ToLower(strings.TrimSpace(workspace))).Scan(&tenRaw, &delRaw, &shRaw); err == nil {
-		_ = json.Unmarshal(tenRaw, &wp.Tenants)
-		_ = json.Unmarshal(delRaw, &wp.DeliveryDefaults)
-		if len(shRaw) > 0 {
-			var sh SheetConfig
-			if json.Unmarshal(shRaw, &sh) == nil {
-				if id := ExtractGoogleID(sh.SpreadsheetID); id != "" {
-					wp.Sheet.SpreadsheetID = id
+	if cp := o.corePool(); cp != nil {
+		if err := cp.QueryRow(ctx, `
+			SELECT tenants_json, delivery_defaults_json, sheet_config_json
+			FROM workspace_profiles WHERE workspace = $1`, strings.ToLower(strings.TrimSpace(workspace))).Scan(&tenRaw, &delRaw, &shRaw); err == nil {
+			_ = json.Unmarshal(tenRaw, &wp.Tenants)
+			_ = json.Unmarshal(delRaw, &wp.DeliveryDefaults)
+			if len(shRaw) > 0 {
+				var sh SheetConfig
+				if json.Unmarshal(shRaw, &sh) == nil {
+					if id := ExtractGoogleID(sh.SpreadsheetID); id != "" {
+						wp.Sheet.SpreadsheetID = id
+					}
+					if strings.TrimSpace(sh.SheetName) != "" {
+						wp.Sheet.SheetName = strings.TrimSpace(sh.SheetName)
+					}
+					if len(sh.Columns) > 0 {
+						wp.Sheet.Columns = sh.Columns
+					}
+					wp.Sheet.SortColumnIndex = sh.SortColumnIndex
+					if strings.TrimSpace(sh.SortOrder) != "" {
+						wp.Sheet.SortOrder = strings.TrimSpace(sh.SortOrder)
+					}
 				}
-				if strings.TrimSpace(sh.SheetName) != "" {
-					wp.Sheet.SheetName = strings.TrimSpace(sh.SheetName)
+				var rawMap struct {
+					DriveConfig *DriveStorageConfig `json:"driveConfig"`
 				}
-				if len(sh.Columns) > 0 {
-					wp.Sheet.Columns = sh.Columns
-				}
-				wp.Sheet.SortColumnIndex = sh.SortColumnIndex
-				if strings.TrimSpace(sh.SortOrder) != "" {
-					wp.Sheet.SortOrder = strings.TrimSpace(sh.SortOrder)
-				}
-			}
-			var rawMap struct {
-				DriveConfig *DriveStorageConfig `json:"driveConfig"`
-			}
-			if json.Unmarshal(shRaw, &rawMap) == nil && rawMap.DriveConfig != nil {
-				if fid := ExtractGoogleID(rawMap.DriveConfig.DefaultReportFolderID); fid != "" {
-					wp.Drive.DefaultReportFolderID = fid
-				}
-				if fid := ExtractGoogleID(rawMap.DriveConfig.DefaultRawFolderID); fid != "" {
-					wp.Drive.DefaultRawFolderID = fid
-				}
-				if f := strings.TrimSpace(rawMap.DriveConfig.ReportFormat); f != "" {
-					wp.Drive.ReportFormat = f
-				}
-				if t := strings.TrimSpace(rawMap.DriveConfig.ReportFileNameTemplate); t != "" {
-					wp.Drive.ReportFileNameTemplate = t
-				}
-				if t := strings.TrimSpace(rawMap.DriveConfig.RawFileNameTemplate); t != "" {
-					wp.Drive.RawFileNameTemplate = t
+				if json.Unmarshal(shRaw, &rawMap) == nil && rawMap.DriveConfig != nil {
+					if fid := ExtractGoogleID(rawMap.DriveConfig.DefaultReportFolderID); fid != "" {
+						wp.Drive.DefaultReportFolderID = fid
+					}
+					if fid := ExtractGoogleID(rawMap.DriveConfig.DefaultRawFolderID); fid != "" {
+						wp.Drive.DefaultRawFolderID = fid
+					}
+					if f := strings.TrimSpace(rawMap.DriveConfig.ReportFormat); f != "" {
+						wp.Drive.ReportFormat = f
+					}
+					if t := strings.TrimSpace(rawMap.DriveConfig.ReportFileNameTemplate); t != "" {
+						wp.Drive.ReportFileNameTemplate = t
+					}
+					if t := strings.TrimSpace(rawMap.DriveConfig.RawFileNameTemplate); t != "" {
+						wp.Drive.RawFileNameTemplate = t
+					}
 				}
 			}
 		}
@@ -1032,8 +1100,8 @@ func (o *Orchestrator) orderedChannels(ctx context.Context) []channelOrderCfg {
 		{Key: "telegram_notif", Enabled: true, Order: 7},
 	}
 	var raw []byte
-	if o.pool != nil {
-		if err := o.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'delivery_channels'`).Scan(&raw); err == nil {
+	if cp := o.corePool(); cp != nil {
+		if err := cp.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'delivery_channels'`).Scan(&raw); err == nil {
 			var parsed []channelOrderCfg
 			if json.Unmarshal(raw, &parsed) == nil && len(parsed) > 0 {
 				sort.SliceStable(parsed, func(i, j int) bool { return parsed[i].Order < parsed[j].Order })
@@ -1233,11 +1301,12 @@ func (o *Orchestrator) loadExistingStates(ctx context.Context, runID string) map
 }
 
 func (o *Orchestrator) loadPromptContent(ctx context.Context, key string) string {
-	if o == nil || o.pool == nil {
+	cp := o.corePool()
+	if o == nil || cp == nil {
 		return ""
 	}
 	var content string
-	_ = o.pool.QueryRow(ctx, `SELECT content FROM prompt_templates WHERE key = $1`, key).Scan(&content)
+	_ = cp.QueryRow(ctx, `SELECT content FROM prompt_templates WHERE key = $1`, key).Scan(&content)
 	return content
 }
 
@@ -1849,7 +1918,7 @@ func (o *Orchestrator) SendManualEmail(ctx context.Context, req ManualEmailReque
 		errStr = crypto.RedactString(sendErr.Error())
 	}
 
-	_, dbErr := o.pool.Exec(ctx, `
+	_, dbErr := o.wsPool(ws).Exec(ctx, `
 		INSERT INTO manual_email_dispatches (
 			id, workspace, source_type, source_id, run_id, iris_case_id, ticket_number, case_name,
 			case_tenant, target_tenant, recipient_mode, to_emails_json, cc_emails_json,
@@ -1947,7 +2016,7 @@ func (o *Orchestrator) RetryManualEmail(ctx context.Context, id string, doc Manu
 		errStr = crypto.RedactString(sendErr.Error())
 	}
 
-	_, _ = o.pool.Exec(ctx, `
+	_, _ = o.wsPool(cur.Workspace).Exec(ctx, `
 		UPDATE manual_email_dispatches
 		SET status = $1,
 		    external_ref = COALESCE(NULLIF($2,''), external_ref),
@@ -2065,7 +2134,7 @@ func (o *Orchestrator) logManualEmailSideEffects(
 	}
 }
 
-// ListManualEmails returns paginated manual email dispatch history for the workspace.
+// ListManualEmails returns paginated manual email dispatch history for the workspace(s).
 func (o *Orchestrator) ListManualEmails(ctx context.Context, workspace, q string, limit, offset int) (ManualEmailListResult, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 10
@@ -2078,11 +2147,20 @@ func (o *Orchestrator) ListManualEmails(ctx context.Context, workspace, q string
 		return res, nil
 	}
 
+	pools := []db.WorkspacePool{{Name: normalizeDeliveryWorkspace(workspace), Pool: o.wsPool(workspace)}}
+	if o.db != nil {
+		pools = o.db.PoolsForWorkspaceParam(workspace)
+	}
+	perPoolLimit := limit + offset
+	if len(pools) <= 1 {
+		perPoolLimit = limit
+	}
+
 	where := []string{"1=1"}
 	args := []any{}
 	idx := 1
 	ws := strings.ToLower(strings.TrimSpace(workspace))
-	if ws != "" && ws != "all" {
+	if ws != "" && ws != "all" && (o.db == nil || !o.db.MultiDB) {
 		ws = normalizeDeliveryWorkspace(ws)
 		where = append(where, fmt.Sprintf("workspace = $%d", idx))
 		args = append(args, ws)
@@ -2101,36 +2179,65 @@ func (o *Orchestrator) ListManualEmails(ctx context.Context, workspace, q string
 		args = append(args, "%"+trimmedQ+"%")
 		idx++
 	}
-
 	whereSQL := strings.Join(where, " AND ")
-	if err := o.pool.QueryRow(ctx, `SELECT COUNT(*) FROM manual_email_dispatches WHERE `+whereSQL, args...).Scan(&res.Total); err != nil {
-		return res, err
-	}
 
-	qArgs := append(append([]any(nil), args...), limit, offset)
-	rows, err := o.pool.Query(ctx, fmt.Sprintf(`
-		SELECT id, workspace, source_type, source_id, COALESCE(run_id,''), COALESCE(iris_case_id,''),
-		       COALESCE(ticket_number,''), COALESCE(case_name,''), COALESCE(case_tenant,''), COALESCE(target_tenant,''),
-		       recipient_mode, to_emails_json, cc_emails_json, subject, COALESCE(intro_note,''),
-		       notify_telegram, status, COALESCE(external_ref,''), COALESCE(error_message,''),
-		       COALESCE(sent_by_user_id,''), COALESCE(sent_by_name,''), created_at, updated_at
-		FROM manual_email_dispatches
-		WHERE %s
-		ORDER BY created_at DESC
-		LIMIT $%d OFFSET $%d`, whereSQL, idx, idx+1), qArgs...)
-	if err != nil {
-		return res, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		item, scanErr := scanManualEmailRow(rows)
-		if scanErr != nil {
-			return res, scanErr
+	allItems := make([]ManualEmailDispatch, 0, perPoolLimit)
+	for _, wp := range pools {
+		var subTotal int
+		if err := wp.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM manual_email_dispatches WHERE `+whereSQL, args...).Scan(&subTotal); err != nil {
+			return res, err
 		}
-		res.Items = append(res.Items, item)
+		res.Total += subTotal
+
+		poolOffset := 0
+		if len(pools) == 1 {
+			poolOffset = offset
+		}
+		qArgs := append(append([]any(nil), args...), perPoolLimit, poolOffset)
+		rows, err := wp.Pool.Query(ctx, fmt.Sprintf(`
+			SELECT id, workspace, source_type, source_id, COALESCE(run_id,''), COALESCE(iris_case_id,''),
+			       COALESCE(ticket_number,''), COALESCE(case_name,''), COALESCE(case_tenant,''), COALESCE(target_tenant,''),
+			       recipient_mode, to_emails_json, cc_emails_json, subject, COALESCE(intro_note,''),
+			       notify_telegram, status, COALESCE(external_ref,''), COALESCE(error_message,''),
+			       COALESCE(sent_by_user_id,''), COALESCE(sent_by_name,''), created_at, updated_at
+			FROM manual_email_dispatches
+			WHERE %s
+			ORDER BY created_at DESC
+			LIMIT $%d OFFSET $%d`, whereSQL, idx, idx+1), qArgs...)
+		if err != nil {
+			return res, err
+		}
+		for rows.Next() {
+			item, scanErr := scanManualEmailRow(rows)
+			if scanErr != nil {
+				rows.Close()
+				return res, scanErr
+			}
+			allItems = append(allItems, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return res, err
+		}
+		rows.Close()
 	}
-	return res, rows.Err()
+	if len(pools) > 1 {
+		sort.SliceStable(allItems, func(i, j int) bool {
+			return allItems[i].CreatedAt.After(allItems[j].CreatedAt)
+		})
+		if offset >= len(allItems) {
+			res.Items = []ManualEmailDispatch{}
+			return res, nil
+		}
+		end := offset + limit
+		if end > len(allItems) {
+			end = len(allItems)
+		}
+		res.Items = allItems[offset:end]
+		return res, nil
+	}
+	res.Items = allItems
+	return res, nil
 }
 
 // GetManualEmail fetches a single manual email dispatch by ID.
@@ -2138,13 +2245,22 @@ func (o *Orchestrator) GetManualEmail(ctx context.Context, id string) (*ManualEm
 	if o == nil || o.pool == nil {
 		return nil, nil
 	}
-	row := o.pool.QueryRow(ctx, `
+	cleanID := strings.TrimSpace(id)
+	targetPool := o.pool
+	if o.db != nil && o.db.MultiDB {
+		if _, p, ok := o.db.FindWorkspaceForID(ctx, "manual_email_dispatches", "id", cleanID, ""); ok && p != nil {
+			targetPool = p
+		} else {
+			return nil, nil
+		}
+	}
+	row := targetPool.QueryRow(ctx, `
 		SELECT id, workspace, source_type, source_id, COALESCE(run_id,''), COALESCE(iris_case_id,''),
 		       COALESCE(ticket_number,''), COALESCE(case_name,''), COALESCE(case_tenant,''), COALESCE(target_tenant,''),
 		       recipient_mode, to_emails_json, cc_emails_json, subject, COALESCE(intro_note,''),
 		       notify_telegram, status, COALESCE(external_ref,''), COALESCE(error_message,''),
 		       COALESCE(sent_by_user_id,''), COALESCE(sent_by_name,''), created_at, updated_at
-		FROM manual_email_dispatches WHERE id = $1`, strings.TrimSpace(id))
+		FROM manual_email_dispatches WHERE id = $1`, cleanID)
 	item, err := scanManualEmailRow(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

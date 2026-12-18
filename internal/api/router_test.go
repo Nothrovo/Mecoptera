@@ -293,3 +293,61 @@ func TestWriteErrorSanitizesInternalErrors(t *testing.T) {
 		t.Fatalf("writeError leaked internal DB details: %s", rec.Body.String())
 	}
 }
+
+func TestForwardApprovalDecisionToDiptera(t *testing.T) {
+	origReq := httptest.NewRequest(http.MethodPost, "/api/approvals/appr_1/decide", nil)
+	origReq.Header.Set("Cookie", "diptera_session=abc123")
+	origReq.Header.Set("Authorization", "Bearer tok_xyz")
+
+	// Missing peer URL should return 502 APIError.
+	_, err := forwardApprovalDecisionToDiptera(origReq.Context(), Dependencies{Config: config.Load()}, origReq, "appr_1", "approve", "ok")
+	var apiErr *auth.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadGateway {
+		t.Fatalf("expected 502 APIError when DipteraPeerURL is empty, got %v", err)
+	}
+
+	var gotPath, gotProxy, gotSecret, gotCookie, gotAuth string
+	var gotPayload map[string]any
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotProxy = r.Header.Get("X-Peer-Proxy")
+		gotSecret = r.Header.Get("X-Peer-Secret")
+		gotCookie = r.Header.Get("Cookie")
+		gotAuth = r.Header.Get("Authorization")
+		bodyBytes, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(bodyBytes, &gotPayload)
+		if r.URL.Path == "/api/approvals/missing_id/decide" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found in diptera"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer peer.Close()
+
+	cfg := config.Load()
+	cfg.DipteraPeerURL = peer.URL
+	cfg.PeerInternalSecret = "shared_test_secret"
+	deps := Dependencies{Config: cfg}
+
+	if _, err := forwardApprovalDecisionToDiptera(origReq.Context(), deps, origReq, "appr_1", "approve", "  looks valid  "); err != nil {
+		t.Fatalf("expected forward success, got %v", err)
+	}
+	if gotPath != "/api/approvals/appr_1/decide" || gotProxy != "mecoptera" || gotSecret != "shared_test_secret" {
+		t.Fatalf("unexpected peer request headers/path: path=%s proxy=%s secret=%s", gotPath, gotProxy, gotSecret)
+	}
+	if gotCookie != "diptera_session=abc123" || gotAuth != "Bearer tok_xyz" {
+		t.Fatalf("expected auth headers forwarded, got cookie=%q auth=%q", gotCookie, gotAuth)
+	}
+	if gotPayload["decision"] != "approve" || gotPayload["reason"] != "looks valid" {
+		t.Fatalf("unexpected forwarded payload: %#v", gotPayload)
+	}
+
+	// Peer 404 propagation
+	_, err = forwardApprovalDecisionToDiptera(origReq.Context(), deps, origReq, "missing_id", "reject", "bad")
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || !strings.Contains(apiErr.Message, "not found in diptera") {
+		t.Fatalf("expected 404 propagated from peer, got %v", err)
+	}
+}

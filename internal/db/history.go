@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ type HistoryEntry struct {
 	CreatedByName   string         `json:"createdByName,omitempty"`
 	ReviewedByName  string         `json:"reviewedByName,omitempty"`
 	ApprovalStatus  string         `json:"approvalStatus,omitempty"`
+	SourceEngine    string         `json:"sourceEngine,omitempty"`
 	HasRawLog       bool           `json:"hasRawLog"`
 	MatchSnippet    string         `json:"matchSnippet,omitempty"`
 	Data            map[string]any `json:"data"`
@@ -64,6 +66,7 @@ type RejectionItem struct {
 	Tenant          string         `json:"tenant,omitempty"`
 	DecidedBy       string         `json:"decidedBy,omitempty"`
 	CompletedByName string         `json:"completedByName,omitempty"`
+	SourceEngine    string         `json:"sourceEngine,omitempty"`
 	Data            map[string]any `json:"data"`
 	CreatedAt       time.Time      `json:"createdAt"`
 	UpdatedAt       time.Time      `json:"updatedAt"`
@@ -254,7 +257,7 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		WITH paged AS (
 			SELECT id, workspace, mode, tenant, ticket_number, iris_case_id,
 			       case_name, severity, status, created_by_user_id, created_by_name,
-			       reviewed_by_name, approval_status, data, created_at, updated_at
+			       reviewed_by_name, approval_status, source_engine, data, created_at, updated_at
 			FROM history_entries
 			WHERE %s
 			ORDER BY created_at DESC
@@ -265,6 +268,7 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		       COALESCE(paged.case_name,''), COALESCE(paged.severity,''), COALESCE(paged.status,''),
 		       COALESCE(paged.created_by_user_id,''), COALESCE(paged.created_by_name,''), COALESCE(paged.reviewed_by_name,''),
 		       COALESCE(paged.approval_status,''),
+		       COALESCE(NULLIF(paged.source_engine,''), NULLIF(paged.data->>'sourceEngine',''), CASE WHEN paged.id LIKE 'run_%%' THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
 		       (COALESCE(LENGTH(pr.raw_alert), 0) > 0 OR COALESCE(LENGTH(paged.data->>'rawAlert'), 0) > 0) AS has_raw_log,
 		       jsonb_build_object(
 		         'ticketNumber', COALESCE(paged.data->>'ticketNumber', ''),
@@ -272,6 +276,7 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		         'reportClassification', COALESCE(paged.data->>'reportClassification', paged.data->>'classification', ''),
 		         'lockedClassification', COALESCE(paged.data->>'lockedClassification', ''),
 		         'gpuHostId', COALESCE(paged.data->>'gpuHostId', ''),
+		         'sourceEngine', COALESCE(NULLIF(paged.source_engine,''), NULLIF(paged.data->>'sourceEngine',''), CASE WHEN paged.id LIKE 'run_%%' THEN 'mecoptera' ELSE 'diptera' END),
 		         'hasReport', (COALESCE(paged.data->>'reportMarkdown', paged.data->>'markdown', '') <> '')
 		       ) AS data,
 		       %s AS raw_md_for_snippet,
@@ -294,13 +299,16 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 			if err := rows.Scan(
 				&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
 				&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
-				&h.ReviewedByName, &h.ApprovalStatus, &h.HasRawLog, &dataRaw, &snippetMD, &h.CreatedAt, &h.UpdatedAt,
+				&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &snippetMD, &h.CreatedAt, &h.UpdatedAt,
 			); err != nil {
 				return nil, 0, err
 			}
 			h.Data = map[string]any{}
 			if len(dataRaw) > 0 {
 				_ = json.Unmarshal(dataRaw, &h.Data)
+			}
+			if h.SourceEngine != "" && h.Data["sourceEngine"] == nil {
+				h.Data["sourceEngine"] = h.SourceEngine
 			}
 			if q != "" && snippetMD != "" {
 				h.MatchSnippet = ExtractReportSnippet(snippetMD, q)
@@ -316,6 +324,7 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		       COALESCE(history_entries.case_name,''), COALESCE(history_entries.severity,''), COALESCE(history_entries.status,''),
 		       COALESCE(history_entries.created_by_user_id,''), COALESCE(history_entries.created_by_name,''), COALESCE(history_entries.reviewed_by_name,''),
 		       COALESCE(history_entries.approval_status,''),
+		       COALESCE(NULLIF(history_entries.source_engine,''), NULLIF(history_entries.data->>'sourceEngine',''), CASE WHEN history_entries.id LIKE 'run_%%' THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
 		       (COALESCE(LENGTH(pr.raw_alert), 0) > 0 OR COALESCE(LENGTH(history_entries.data->>'rawAlert'), 0) > 0) AS has_raw_log,
 		       history_entries.data, history_entries.created_at, history_entries.updated_at
 		FROM history_entries
@@ -337,7 +346,7 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		if err := rows.Scan(
 			&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
 			&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
-			&h.ReviewedByName, &h.ApprovalStatus, &h.HasRawLog, &dataRaw, &h.CreatedAt, &h.UpdatedAt,
+			&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &h.CreatedAt, &h.UpdatedAt,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -346,6 +355,9 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 			_ = json.Unmarshal(dataRaw, &h.Data)
 		}
 		h.Data = NormalizeHistoryData(h.Data)
+		if h.SourceEngine != "" && h.Data["sourceEngine"] == nil {
+			h.Data["sourceEngine"] = h.SourceEngine
+		}
 		if q != "" {
 			if md, _ := h.Data["reportMarkdown"].(string); md != "" {
 				h.MatchSnippet = ExtractReportSnippet(md, q)
@@ -366,6 +378,7 @@ func GetHistory(ctx context.Context, pool *pgxpool.Pool, id string) (*HistoryEnt
 		       COALESCE(history_entries.case_name,''), COALESCE(history_entries.severity,''), COALESCE(history_entries.status,''),
 		       COALESCE(history_entries.created_by_user_id,''), COALESCE(history_entries.created_by_name,''), COALESCE(history_entries.reviewed_by_name,''),
 		       COALESCE(history_entries.approval_status,''),
+		       COALESCE(NULLIF(history_entries.source_engine,''), NULLIF(history_entries.data->>'sourceEngine',''), CASE WHEN history_entries.id LIKE 'run_%' THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
 		       (COALESCE(LENGTH(pr.raw_alert), 0) > 0 OR COALESCE(LENGTH(history_entries.data->>'rawAlert'), 0) > 0) AS has_raw_log,
 		       history_entries.data, history_entries.created_at, history_entries.updated_at
 		FROM history_entries
@@ -374,7 +387,7 @@ func GetHistory(ctx context.Context, pool *pgxpool.Pool, id string) (*HistoryEnt
 	err := pool.QueryRow(ctx, q, id).Scan(
 		&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
 		&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
-		&h.ReviewedByName, &h.ApprovalStatus, &h.HasRawLog, &dataRaw, &h.CreatedAt, &h.UpdatedAt,
+		&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -387,6 +400,9 @@ func GetHistory(ctx context.Context, pool *pgxpool.Pool, id string) (*HistoryEnt
 		_ = json.Unmarshal(dataRaw, &h.Data)
 	}
 	h.Data = NormalizeHistoryData(h.Data)
+	if h.SourceEngine != "" && h.Data["sourceEngine"] == nil {
+		h.Data["sourceEngine"] = h.SourceEngine
+	}
 	return &h, nil
 }
 
@@ -419,16 +435,25 @@ func UpsertHistory(ctx context.Context, pool *pgxpool.Pool, in HistoryEntry) (*H
 	if ws != "soc" && strings.EqualFold(strings.TrimSpace(in.Mode), "repeating") {
 		mode = "repeating"
 	}
+	srcEngine := strings.TrimSpace(strings.ToLower(in.SourceEngine))
+	if srcEngine == "" {
+		if v, _ := in.Data["sourceEngine"].(string); strings.TrimSpace(v) != "" {
+			srcEngine = strings.TrimSpace(strings.ToLower(v))
+		} else {
+			srcEngine = "mecoptera"
+		}
+	}
 	dataMap := NormalizeHistoryData(in.Data)
+	dataMap["sourceEngine"] = srcEngine
 	dataBytes, _ := json.Marshal(dataMap)
 
 	const q = `
 		INSERT INTO history_entries (
 			id, workspace, mode, tenant, ticket_number, iris_case_id,
 			case_name, severity, status, created_by_user_id, created_by_name,
-			approval_status, data
+			approval_status, source_engine, data
 		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb)
 		ON CONFLICT (id) DO UPDATE SET
 			tenant = COALESCE(EXCLUDED.tenant, history_entries.tenant),
 			ticket_number = COALESCE(EXCLUDED.ticket_number, history_entries.ticket_number),
@@ -437,13 +462,14 @@ func UpsertHistory(ctx context.Context, pool *pgxpool.Pool, in HistoryEntry) (*H
 			severity = COALESCE(EXCLUDED.severity, history_entries.severity),
 			status = COALESCE(EXCLUDED.status, history_entries.status),
 			approval_status = COALESCE(EXCLUDED.approval_status, history_entries.approval_status),
+			source_engine = COALESCE(NULLIF(history_entries.source_engine,''), EXCLUDED.source_engine),
 			data = EXCLUDED.data,
 			updated_at = NOW()`
 	if _, err := pool.Exec(ctx, q,
 		id, ws, mode, nullIfEmptyStr(in.Tenant), nullIfEmptyStr(in.TicketNumber), nullIfEmptyStr(in.IRISCaseID),
 		nullIfEmptyStr(in.CaseName), nullIfEmptyStr(in.Severity), nullIfEmptyStr(in.Status),
 		nullIfEmptyStr(in.CreatedByUserID), nullIfEmptyStr(in.CreatedByName),
-		nullIfEmptyStr(in.ApprovalStatus), string(dataBytes),
+		nullIfEmptyStr(in.ApprovalStatus), srcEngine, string(dataBytes),
 	); err != nil {
 		return nil, err
 	}
@@ -490,7 +516,9 @@ func ListRejections(ctx context.Context, pool *pgxpool.Pool, workspace, status s
 	q := fmt.Sprintf(`
 		SELECT id, workspace, status, COALESCE(approval_id,''), COALESCE(job_id,''),
 		       COALESCE(iris_case_id,''), COALESCE(case_name,''), COALESCE(tenant,''),
-		       COALESCE(decided_by,''), COALESCE(completed_by,''), data, created_at, updated_at
+		       COALESCE(decided_by,''), COALESCE(completed_by,''),
+		       COALESCE(NULLIF(source_engine,''), NULLIF(data->>'sourceEngine',''), CASE WHEN COALESCE(job_id,'') LIKE 'run_%%' THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
+		       data, created_at, updated_at
 		FROM rejections
 		WHERE %s
 		ORDER BY created_at DESC
@@ -509,7 +537,7 @@ func ListRejections(ctx context.Context, pool *pgxpool.Pool, workspace, status s
 		if err := rows.Scan(
 			&item.ID, &item.Workspace, &item.Status, &item.ApprovalID, &item.JobID,
 			&item.IRISCaseID, &item.CaseName, &item.Tenant, &item.DecidedBy,
-			&item.CompletedByName, &dataRaw, &item.CreatedAt, &item.UpdatedAt,
+			&item.CompletedByName, &item.SourceEngine, &dataRaw, &item.CreatedAt, &item.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -529,27 +557,33 @@ func CreateRejection(ctx context.Context, pool *pgxpool.Pool, in RejectionItem) 
 		id = randomPrefixedID("rej_")
 	}
 	ws := NormalizeWorkspace(in.Workspace)
+	srcEngine := strings.TrimSpace(strings.ToLower(in.SourceEngine))
+	if srcEngine == "" {
+		srcEngine = "mecoptera"
+	}
 	dataMap := in.Data
 	if dataMap == nil {
 		dataMap = map[string]any{}
 	}
+	dataMap["sourceEngine"] = srcEngine
 	dataBytes, _ := json.Marshal(dataMap)
 
 	const q = `
-		INSERT INTO rejections (id, workspace, status, approval_id, job_id, iris_case_id, case_name, tenant, decided_by, data)
-		VALUES ($1, $2, 'open', $3, $4, $5, $6, $7, $8, $9::jsonb)
+		INSERT INTO rejections (id, workspace, status, approval_id, job_id, iris_case_id, case_name, tenant, decided_by, source_engine, data)
+		VALUES ($1, $2, 'open', $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
 		RETURNING created_at, updated_at`
 	var createdAt, updatedAt time.Time
 	if err := pool.QueryRow(ctx, q,
 		id, ws, nullIfEmptyStr(in.ApprovalID), nullIfEmptyStr(in.JobID),
 		nullIfEmptyStr(in.IRISCaseID), nullIfEmptyStr(in.CaseName),
-		nullIfEmptyStr(in.Tenant), nullIfEmptyStr(in.DecidedBy), string(dataBytes),
+		nullIfEmptyStr(in.Tenant), nullIfEmptyStr(in.DecidedBy), srcEngine, string(dataBytes),
 	).Scan(&createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
 	in.ID = id
 	in.Workspace = ws
 	in.Status = "open"
+	in.SourceEngine = srcEngine
 	in.CreatedAt = createdAt
 	in.UpdatedAt = updatedAt
 	return &in, nil
@@ -562,6 +596,136 @@ func CompleteRejection(ctx context.Context, pool *pgxpool.Pool, id, actorID, act
 		SET status = 'completed', completed_by_user_id = $1, completed_by = $2, updated_at = NOW()
 		WHERE id = $3 AND status = 'open'`, nullIfEmptyStr(actorID), nullIfEmptyStr(actorName), id)
 	return tag.RowsAffected() > 0, err
+}
+
+// ListHistoryPaginatedAcross merges paginated history across all workspace pools when workspace is empty/"all", or queries one pool.
+func ListHistoryPaginatedAcross(ctx context.Context, r *Router, f HistoryFilter) ([]HistoryEntry, int, error) {
+	if r == nil {
+		return nil, 0, fmt.Errorf("router not initialized")
+	}
+	pools := r.PoolsForWorkspaceParam(f.Workspace)
+	if len(pools) <= 1 {
+		if len(pools) == 0 {
+			return []HistoryEntry{}, 0, nil
+		}
+		return ListHistoryPaginated(ctx, pools[0].Pool, f)
+	}
+
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 10
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	perPoolLimit := limit + offset
+	if perPoolLimit > 200 {
+		perPoolLimit = 200
+	}
+
+	totalAll := 0
+	merged := make([]HistoryEntry, 0, perPoolLimit)
+	for _, wp := range pools {
+		sub := f
+		sub.Workspace = wp.Name
+		sub.Limit = perPoolLimit
+		sub.Offset = 0
+		items, subTotal, err := ListHistoryPaginated(ctx, wp.Pool, sub)
+		if err != nil {
+			return nil, 0, err
+		}
+		totalAll += subTotal
+		merged = append(merged, items...)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		return merged[i].CreatedAt.After(merged[j].CreatedAt)
+	})
+	if offset >= len(merged) {
+		return []HistoryEntry{}, totalAll, nil
+	}
+	end := offset + limit
+	if end > len(merged) {
+		end = len(merged)
+	}
+	return merged[offset:end], totalAll, nil
+}
+
+// GetHistoryAcross fetches a history entry across workspace databases.
+func GetHistoryAcross(ctx context.Context, r *Router, id, hintWS string) (*HistoryEntry, error) {
+	if r == nil {
+		return nil, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "history_entries", "id", id, hintWS)
+	if !ok || p == nil {
+		return nil, nil
+	}
+	return GetHistory(ctx, p, id)
+}
+
+// GetHistoryRawLogAcross fetches raw log for a history entry across workspace databases.
+func GetHistoryRawLogAcross(ctx context.Context, r *Router, id, hintWS string) (string, bool, error) {
+	if r == nil {
+		return "", false, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "history_entries", "id", id, hintWS)
+	if !ok || p == nil {
+		return "", false, nil
+	}
+	return GetHistoryRawLog(ctx, p, id)
+}
+
+// DeleteHistoryAcross deletes a history entry across workspace databases.
+func DeleteHistoryAcross(ctx context.Context, r *Router, id, hintWS string) (*HistoryEntry, error) {
+	if r == nil {
+		return nil, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "history_entries", "id", id, hintWS)
+	if !ok || p == nil {
+		return nil, nil
+	}
+	return DeleteHistory(ctx, p, id)
+}
+
+// ListRejectionsAcross merges rejection items across workspace databases.
+func ListRejectionsAcross(ctx context.Context, r *Router, workspace, status string) ([]RejectionItem, error) {
+	if r == nil {
+		return nil, fmt.Errorf("router not initialized")
+	}
+	pools := r.PoolsForWorkspaceParam(workspace)
+	if len(pools) <= 1 {
+		if len(pools) == 0 {
+			return []RejectionItem{}, nil
+		}
+		return ListRejections(ctx, pools[0].Pool, workspace, status)
+	}
+	out := make([]RejectionItem, 0, 32)
+	for _, wp := range pools {
+		items, err := ListRejections(ctx, wp.Pool, wp.Name, status)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if len(out) > 200 {
+		out = out[:200]
+	}
+	return out, nil
+}
+
+// CompleteRejectionAcross marks a rejection completed in whichever workspace DB holds it.
+func CompleteRejectionAcross(ctx context.Context, r *Router, id, actorID, actorName string) (bool, error) {
+	if r == nil {
+		return false, nil
+	}
+	_, p, ok := r.FindWorkspaceForID(ctx, "rejections", "id", id, "")
+	if !ok || p == nil {
+		return false, nil
+	}
+	return CompleteRejection(ctx, p, id, actorID, actorName)
 }
 
 func randomPrefixedID(prefix string) string {

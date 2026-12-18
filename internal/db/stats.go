@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -63,8 +64,19 @@ func PeriodSinceKey(period string, nowWIB time.Time) (canonical string, sinceKey
 	}
 }
 
-// GetStats computes operational metrics, personal 4-period summary, avatar-linked leaderboard, weekday streaks, and recent activities.
+// GetStats computes operational metrics on a single pool.
 func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string, currentUserIDs ...string) (map[string]any, error) {
+	return GetStatsRouted(ctx, NewSinglePoolRouter(pool), workspace, period, currentUserIDs...)
+}
+
+// GetStatsRouted computes operational metrics across CorePool (users, streaks) and workspace DB(s) (activity, recent history).
+func GetStatsRouted(ctx context.Context, r *Router, workspace, period string, currentUserIDs ...string) (map[string]any, error) {
+	if r == nil || r.Core() == nil {
+		return nil, fmt.Errorf("database router not initialized")
+	}
+	corePool := r.Core()
+	wsPools := r.PoolsForWorkspaceParam(workspace)
+
 	nowWIB := time.Now().In(stats.WIBLocation())
 	todayKey := stats.TodayWIBKey(nowWIB)
 	canonicalPeriod, sinceKey := PeriodSinceKey(period, nowWIB)
@@ -76,9 +88,11 @@ func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string,
 
 	wsFilter := ""
 	wsArgs := []any{}
-	if ws := strings.ToLower(strings.TrimSpace(workspace)); ws != "" && ws != "all" {
-		wsFilter = " AND workspace = $2"
-		wsArgs = append(wsArgs, NormalizeWorkspace(ws))
+	if !r.MultiDB {
+		if ws := strings.ToLower(strings.TrimSpace(workspace)); ws != "" && ws != "all" {
+			wsFilter = " AND workspace = $2"
+			wsArgs = append(wsArgs, NormalizeWorkspace(ws))
+		}
 	}
 
 	type agg struct {
@@ -86,28 +100,43 @@ func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string,
 		durTotal               int64
 	}
 	loadAgg := func(since string) (map[string]*agg, error) {
-		args := append([]any{since}, wsArgs...)
-		q := fmt.Sprintf(`
-			SELECT user_id, COALESCE(SUM(alerts_submitted),0), COALESCE(SUM(cases_created),0),
-			       COALESCE(SUM(reviews_completed),0), COALESCE(SUM(review_duration_ms_total),0)
-			FROM user_activity_days
-			WHERE activity_date >= $1%s
-			GROUP BY user_id`, wsFilter)
-		rows, err := pool.Query(ctx, q, args...)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
 		out := map[string]*agg{}
-		for rows.Next() {
-			var uid string
-			var a agg
-			if err := rows.Scan(&uid, &a.alerts, &a.cases, &a.reviews, &a.durTotal); err != nil {
+		for _, wp := range wsPools {
+			args := append([]any{since}, wsArgs...)
+			q := fmt.Sprintf(`
+				SELECT user_id, COALESCE(SUM(alerts_submitted),0), COALESCE(SUM(cases_created),0),
+				       COALESCE(SUM(reviews_completed),0), COALESCE(SUM(review_duration_ms_total),0)
+				FROM user_activity_days
+				WHERE activity_date >= $1%s
+				GROUP BY user_id`, wsFilter)
+			rows, err := wp.Pool.Query(ctx, q, args...)
+			if err != nil {
 				return nil, err
 			}
-			out[uid] = &a
+			for rows.Next() {
+				var uid string
+				var a agg
+				if err := rows.Scan(&uid, &a.alerts, &a.cases, &a.reviews, &a.durTotal); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				cur := out[uid]
+				if cur == nil {
+					cur = &agg{}
+					out[uid] = cur
+				}
+				cur.alerts += a.alerts
+				cur.cases += a.cases
+				cur.reviews += a.reviews
+				cur.durTotal += a.durTotal
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			rows.Close()
 		}
-		return out, rows.Err()
+		return out, nil
 	}
 
 	byUser, err := loadAgg(sinceKey)
@@ -140,21 +169,35 @@ func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string,
 		}
 	}
 
-	activeDates := map[string][]string{}
-	dRows, err := pool.Query(ctx, `SELECT DISTINCT user_id, activity_date FROM user_activity_days ORDER BY activity_date ASC`)
-	if err != nil {
-		return nil, err
-	}
-	for dRows.Next() {
-		var uid, dk string
-		if err := dRows.Scan(&uid, &dk); err == nil {
-			activeDates[uid] = append(activeDates[uid], dk)
+	activeDatesSet := map[string]map[string]struct{}{}
+	for _, wp := range r.AllWorkspaces() {
+		dRows, dErr := wp.Pool.Query(ctx, `SELECT DISTINCT user_id, activity_date FROM user_activity_days`)
+		if dErr != nil {
+			return nil, dErr
 		}
+		for dRows.Next() {
+			var uid, dk string
+			if dRows.Scan(&uid, &dk) == nil {
+				if activeDatesSet[uid] == nil {
+					activeDatesSet[uid] = map[string]struct{}{}
+				}
+				activeDatesSet[uid][dk] = struct{}{}
+			}
+		}
+		dRows.Close()
 	}
-	dRows.Close()
+	activeDates := make(map[string][]string, len(activeDatesSet))
+	for uid, set := range activeDatesSet {
+		list := make([]string, 0, len(set))
+		for dk := range set {
+			list = append(list, dk)
+		}
+		sort.Strings(list)
+		activeDates[uid] = list
+	}
 
 	bestMap := map[string]int{}
-	bRows, err := pool.Query(ctx, `SELECT user_id, best_streak FROM user_streak_stats`)
+	bRows, err := corePool.Query(ctx, `SELECT user_id, best_streak FROM user_streak_stats`)
 	if err == nil {
 		for bRows.Next() {
 			var uid string
@@ -166,7 +209,7 @@ func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string,
 		bRows.Close()
 	}
 
-	uRows, err := pool.Query(ctx, `
+	uRows, err := corePool.Query(ctx, `
 		SELECT id, username, display_name, role, (avatar_data IS NOT NULL),
 		       COALESCE(EXTRACT(EPOCH FROM avatar_updated_at)::bigint, 0)
 		FROM users WHERE is_active = TRUE
@@ -207,26 +250,36 @@ func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string,
 		leaderboard = append(leaderboard, row)
 	}
 
-	// Recent operational activities from history_entries
+	// Recent operational activities from history_entries across selected workspace DB(s)
 	recent := []RecentActivityItem{}
-	actSQL := `
-		SELECT id, COALESCE(status,'completed'), workspace, COALESCE(tenant,''), COALESCE(created_by_name,'Analis'),
-		       COALESCE(case_name, ticket_number, id), COALESCE(ticket_number,''), COALESCE(iris_case_id,''), created_at
-		FROM history_entries`
-	actArgs := []any{}
-	if ws := strings.ToLower(strings.TrimSpace(workspace)); ws != "" && ws != "all" {
-		actSQL += " WHERE workspace = $1"
-		actArgs = append(actArgs, NormalizeWorkspace(ws))
-	}
-	actSQL += " ORDER BY created_at DESC LIMIT 15"
-	if rRows, rErr := pool.Query(ctx, actSQL, actArgs...); rErr == nil {
-		for rRows.Next() {
-			var it RecentActivityItem
-			if rRows.Scan(&it.ID, &it.Type, &it.Workspace, &it.Tenant, &it.ActorName, &it.Summary, &it.Ticket, &it.IRISID, &it.CreatedAt) == nil {
-				recent = append(recent, it)
+	for _, wp := range wsPools {
+		actSQL := `
+			SELECT id, COALESCE(status,'completed'), workspace, COALESCE(tenant,''), COALESCE(created_by_name,'Analis'),
+			       COALESCE(case_name, ticket_number, id), COALESCE(ticket_number,''), COALESCE(iris_case_id,''), created_at
+			FROM history_entries`
+		actArgs := []any{}
+		if !r.MultiDB {
+			if ws := strings.ToLower(strings.TrimSpace(workspace)); ws != "" && ws != "all" {
+				actSQL += " WHERE workspace = $1"
+				actArgs = append(actArgs, NormalizeWorkspace(ws))
 			}
 		}
-		rRows.Close()
+		actSQL += " ORDER BY created_at DESC LIMIT 15"
+		if rRows, rErr := wp.Pool.Query(ctx, actSQL, actArgs...); rErr == nil {
+			for rRows.Next() {
+				var it RecentActivityItem
+				if rRows.Scan(&it.ID, &it.Type, &it.Workspace, &it.Tenant, &it.ActorName, &it.Summary, &it.Ticket, &it.IRISID, &it.CreatedAt) == nil {
+					recent = append(recent, it)
+				}
+			}
+			rRows.Close()
+		}
+	}
+	sort.SliceStable(recent, func(i, j int) bool {
+		return recent[i].CreatedAt.After(recent[j].CreatedAt)
+	})
+	if len(recent) > 15 {
+		recent = recent[:15]
 	}
 
 	var personalPayload map[string]any
@@ -253,10 +306,14 @@ func GetStats(ctx context.Context, pool *pgxpool.Pool, workspace, period string,
 	}, nil
 }
 
-// ReconcileV3AlertCounts idempotently recomputes per-user daily alert counts from stored
-// pipeline_runs payloads so historical multi-alert cases are not undercounted as 1 alert/case.
+// ReconcileV3AlertCounts idempotently recomputes per-user daily alert counts on a single pool.
 func ReconcileV3AlertCounts(ctx context.Context, pool *pgxpool.Pool) (int, error) {
-	if pool == nil {
+	return ReconcileV3AlertCountsRouted(ctx, NewSinglePoolRouter(pool))
+}
+
+// ReconcileV3AlertCountsRouted recomputes per-user daily alert counts across all workspace DBs.
+func ReconcileV3AlertCountsRouted(ctx context.Context, r *Router) (int, error) {
+	if r == nil {
 		return 0, nil
 	}
 	type dayKey struct {
@@ -264,66 +321,70 @@ func ReconcileV3AlertCounts(ctx context.Context, pool *pgxpool.Pool) (int, error
 		dayWIB    string
 		workspace string
 	}
-	rows, err := pool.Query(ctx, `
-		SELECT created_by_user_id,
-		       to_char(created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS day_wib,
-		       workspace,
-		       COALESCE(raw_alert, '')
-		FROM pipeline_runs
-		WHERE COALESCE(created_by_user_id, '') <> ''`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-
-	alertTotals := make(map[dayKey]int)
-	caseTotals := make(map[dayKey]int)
-	for rows.Next() {
-		var uid, dayWIB, ws, rawAlert string
-		if err := rows.Scan(&uid, &dayWIB, &ws, &rawAlert); err != nil {
-			return 0, err
-		}
-		k := dayKey{
-			userID:    strings.TrimSpace(uid),
-			dayWIB:    strings.TrimSpace(dayWIB),
-			workspace: NormalizeWorkspace(ws),
-		}
-		if k.userID == "" || k.dayWIB == "" {
-			continue
-		}
-		cnt := CountRawAlerts(rawAlert)
-		if cnt < 1 {
-			cnt = 1
-		}
-		alertTotals[k] += cnt
-		caseTotals[k]++
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-
-	updated := 0
-	for k, alerts := range alertTotals {
-		cases := caseTotals[k]
-		tag, err := pool.Exec(ctx, `
-			INSERT INTO user_activity_days (user_id, activity_date, workspace, alerts_submitted, cases_created)
-			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (user_id, activity_date, workspace)
-			DO UPDATE SET
-				alerts_submitted = GREATEST(user_activity_days.alerts_submitted, $4),
-				cases_created = GREATEST(user_activity_days.cases_created, $5),
-				updated_at = CASE
-					WHEN user_activity_days.alerts_submitted < $4 OR user_activity_days.cases_created < $5 THEN NOW()
-					ELSE user_activity_days.updated_at
-				END`,
-			k.userID, k.dayWIB, k.workspace, alerts, cases,
-		)
+	totalUpdated := 0
+	for _, wp := range r.AllWorkspaces() {
+		rows, err := wp.Pool.Query(ctx, `
+			SELECT created_by_user_id,
+			       to_char(created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS day_wib,
+			       workspace,
+			       COALESCE(raw_alert, '')
+			FROM pipeline_runs
+			WHERE COALESCE(created_by_user_id, '') <> ''`)
 		if err != nil {
-			return updated, err
+			return totalUpdated, err
 		}
-		if tag.RowsAffected() > 0 {
-			updated++
+
+		alertTotals := make(map[dayKey]int)
+		caseTotals := make(map[dayKey]int)
+		for rows.Next() {
+			var uid, dayWIB, ws, rawAlert string
+			if err := rows.Scan(&uid, &dayWIB, &ws, &rawAlert); err != nil {
+				rows.Close()
+				return totalUpdated, err
+			}
+			k := dayKey{
+				userID:    strings.TrimSpace(uid),
+				dayWIB:    strings.TrimSpace(dayWIB),
+				workspace: NormalizeWorkspace(ws),
+			}
+			if k.userID == "" || k.dayWIB == "" {
+				continue
+			}
+			cnt := CountRawAlerts(rawAlert)
+			if cnt < 1 {
+				cnt = 1
+			}
+			alertTotals[k] += cnt
+			caseTotals[k]++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return totalUpdated, err
+		}
+		rows.Close()
+
+		for k, alerts := range alertTotals {
+			cases := caseTotals[k]
+			tag, err := wp.Pool.Exec(ctx, `
+				INSERT INTO user_activity_days (user_id, activity_date, workspace, alerts_submitted, cases_created)
+				VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (user_id, activity_date, workspace)
+				DO UPDATE SET
+					alerts_submitted = GREATEST(user_activity_days.alerts_submitted, $4),
+					cases_created = GREATEST(user_activity_days.cases_created, $5),
+					updated_at = CASE
+						WHEN user_activity_days.alerts_submitted < $4 OR user_activity_days.cases_created < $5 THEN NOW()
+						ELSE user_activity_days.updated_at
+					END`,
+				k.userID, k.dayWIB, k.workspace, alerts, cases,
+			)
+			if err != nil {
+				return totalUpdated, err
+			}
+			if tag.RowsAffected() > 0 {
+				totalUpdated++
+			}
 		}
 	}
-	return updated, nil
+	return totalUpdated, nil
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/HETSHI-PLAY/diptera/internal/audit"
 	"github.com/HETSHI-PLAY/diptera/internal/console"
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -86,14 +87,25 @@ func ParsePolicyFromRuntime(raw []byte) Policy {
 // Pruner periodically prunes heavy step log payloads and finalized run raw alerts while keeping audit_logs intact.
 type Pruner struct {
 	pool    *pgxpool.Pool
+	db      *db.Router
 	audit   *audit.Recorder
 	console *console.RingBuffer
 	wg      sync.WaitGroup
 }
 
+// SetDBRouter wires a multi-database router for split core/workspace pruning.
+func (p *Pruner) SetDBRouter(r *db.Router) {
+	if p != nil && r != nil {
+		p.db = r
+		if p.pool == nil {
+			p.pool = r.Core()
+		}
+	}
+}
+
 // NewPruner initializes the background retention pruner.
 func NewPruner(pool *pgxpool.Pool, aud *audit.Recorder, cons *console.RingBuffer) *Pruner {
-	return &Pruner{pool: pool, audit: aud, console: cons}
+	return &Pruner{pool: pool, db: db.NewSinglePoolRouter(pool), audit: aud, console: cons}
 }
 
 // Start launches the adaptive background retention loop with an initial sweep 2 minutes after startup.
@@ -166,36 +178,51 @@ func (p *Pruner) RunOnce(ctx context.Context, overrideDays int) (PruneResult, er
 	}
 
 	stepCutoff := now.AddDate(0, 0, -pol.StepPayloadRetentionDays)
-	tag1, err := p.pool.Exec(ctx, `
-		UPDATE pipeline_step_logs
-		SET input_redacted_json = NULL, prompt_sent = NULL, raw_output = NULL, payload_pruned_at = NOW()
-		WHERE created_at < $1
-		  AND payload_pruned_at IS NULL
-		  AND (input_redacted_json IS NOT NULL OR prompt_sent IS NOT NULL OR raw_output IS NOT NULL)`, stepCutoff)
-	if err != nil {
-		return res, err
-	}
-	res.StepPayloadsPruned = tag1.RowsAffected()
-
 	rawCutoff := now.AddDate(0, 0, -pol.RawAlertRetentionDays)
-	tagRaw, err := p.pool.Exec(ctx, `
-		UPDATE pipeline_runs
-		SET raw_alert = NULL, parsed_context_json = NULL
-		WHERE status IN ('completed', 'failed', 'cancelled')
-		  AND COALESCE(finished_at, updated_at, created_at) < $1
-		  AND (raw_alert IS NOT NULL OR parsed_context_json IS NOT NULL)`, rawCutoff)
-	if err != nil {
-		return res, err
+	var wsPools []db.WorkspacePool
+	if p.db != nil {
+		wsPools = p.db.AllWorkspaces()
+	} else {
+		wsPools = []db.WorkspacePool{{Name: "all", Pool: p.pool}}
 	}
-	res.RunRawAlertsPruned = tagRaw.RowsAffected()
+	for _, wp := range wsPools {
+		if wp.Pool == nil {
+			continue
+		}
+		tag1, err := wp.Pool.Exec(ctx, `
+			UPDATE pipeline_step_logs
+			SET input_redacted_json = NULL, prompt_sent = NULL, raw_output = NULL, payload_pruned_at = NOW()
+			WHERE created_at < $1
+			  AND payload_pruned_at IS NULL
+			  AND (input_redacted_json IS NOT NULL OR prompt_sent IS NOT NULL OR raw_output IS NOT NULL)`, stepCutoff)
+		if err != nil {
+			return res, err
+		}
+		res.StepPayloadsPruned += tag1.RowsAffected()
 
-	tag2, err := p.pool.Exec(ctx, `DELETE FROM history_raw_logs WHERE expires_at < NOW()`)
-	if err != nil {
-		return res, err
+		tagRaw, err := wp.Pool.Exec(ctx, `
+			UPDATE pipeline_runs
+			SET raw_alert = NULL, parsed_context_json = NULL
+			WHERE status IN ('completed', 'failed', 'cancelled')
+			  AND COALESCE(finished_at, updated_at, created_at) < $1
+			  AND (raw_alert IS NOT NULL OR parsed_context_json IS NOT NULL)`, rawCutoff)
+		if err != nil {
+			return res, err
+		}
+		res.RunRawAlertsPruned += tagRaw.RowsAffected()
+
+		tag2, err := wp.Pool.Exec(ctx, `DELETE FROM history_raw_logs WHERE expires_at < NOW()`)
+		if err != nil {
+			return res, err
+		}
+		res.ExpiredRawLogsClean += tag2.RowsAffected()
 	}
-	res.ExpiredRawLogsClean = tag2.RowsAffected()
 
-	tag3, err := p.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at < NOW()`)
+	corePool := p.pool
+	if p.db != nil && p.db.Core() != nil {
+		corePool = p.db.Core()
+	}
+	tag3, err := corePool.Exec(ctx, `DELETE FROM sessions WHERE expires_at < NOW()`)
 	if err != nil {
 		return res, err
 	}
@@ -235,9 +262,13 @@ func (p *Pruner) RunOnce(ctx context.Context, overrideDays int) (PruneResult, er
 }
 
 func (p *Pruner) resolvePolicy(ctx context.Context) Policy {
-	if p != nil && p.pool != nil {
+	corePool := p.pool
+	if p != nil && p.db != nil && p.db.Core() != nil {
+		corePool = p.db.Core()
+	}
+	if p != nil && corePool != nil {
 		var raw []byte
-		if err := p.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil {
+		if err := corePool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil {
 			return ParsePolicyFromRuntime(raw)
 		}
 	}

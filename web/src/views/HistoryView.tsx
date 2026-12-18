@@ -44,6 +44,7 @@ import {
   SectionCard,
   SeverityBadge,
   SlideDrawer,
+  SourceEngineBadge,
   StatusPill,
 } from '../components/ui/Primitives';
 
@@ -488,7 +489,10 @@ export function HistoryView({
                       </td>
                       <td className="py-3 px-3 max-w-md">
                         <div className="font-medium text-[var(--text)] line-clamp-1">{h.caseName || 'Incident Case'}</div>
-                        <div className="text-xs font-mono-tabular text-[var(--muted)] mt-0.5 capitalize">{h.mode}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span className="text-xs font-mono-tabular text-[var(--muted)] capitalize">{h.mode}</span>
+                          <SourceEngineBadge engine={h.sourceEngine} id={h.id} compact />
+                        </div>
                         {h.matchSnippet && (
                           <div className="mt-1 px-2 py-1 rounded bg-[var(--ws-accent-soft)] border border-[var(--ws-accent-line)] text-xs text-[var(--ws-accent-text)] font-mono-tabular line-clamp-2">
                             {h.matchSnippet}
@@ -628,6 +632,7 @@ export function HistoryView({
                     <SeverityBadge severity={drawerEntry.severity} />
                     <StatusPill status={drawerCls} label={drawerCls} />
                     <StatusPill status={drawerEntry.approvalStatus || drawerEntry.status} />
+                    <SourceEngineBadge engine={drawerEntry.sourceEngine} id={drawerEntry.id} />
                   </div>
                   <div className="text-xs font-mono-tabular text-[var(--muted)]">
                     Pembuat: <strong className="text-[var(--text)]">{drawerEntry.createdByName || '-'}</strong>
@@ -704,18 +709,20 @@ export function HistoryView({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetId = drawerEntry.id;
-                      setLocalReportId(null);
-                      onInspectRun(targetId);
-                    }}
-                    className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    Inspeksi Step
-                  </button>
+                  {(drawerEntry.sourceEngine || (drawerEntry.id.startsWith('run_') ? 'mecoptera' : 'diptera')) === 'mecoptera' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = drawerEntry.id;
+                        setLocalReportId(null);
+                        onInspectRun(targetId);
+                      }}
+                      className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Inspeksi Step
+                    </button>
+                  )}
 
                   {drawerEntry.id.startsWith('run_') &&
                     drawerEntry.status !== 'waiting_approval' &&

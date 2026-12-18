@@ -63,6 +63,7 @@ import {
   SafeMarkdown,
   SectionCard,
   SeverityBadge,
+  SourceEngineBadge,
   StatusPill,
 } from '../components/ui/Primitives';
 
@@ -786,7 +787,10 @@ export function ApprovalView({
                 {/* Row 1: Case identity + IRIS link + Quick Classification */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <h2 className="text-base font-bold text-[var(--text)] font-display leading-snug">{detail.caseName}</h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base font-bold text-[var(--text)] font-display leading-snug">{detail.caseName}</h2>
+                      <SourceEngineBadge engine={detail.sourceEngine} id={detail.jobId || detail.id} />
+                    </div>
                     <div className="text-xs font-mono-tabular text-[var(--muted)] mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span>{detail.tenant || '-'}</span>
                       <span>
@@ -1218,8 +1222,12 @@ export function ApprovalView({
                   </button>
                   <button
                     type="button"
-                    disabled={decideMut.isPending}
-                    title="Buka pop-up Revisi Laporan dengan AI"
+                    disabled={decideMut.isPending || detail.sourceEngine === 'diptera'}
+                    title={
+                      detail.sourceEngine === 'diptera'
+                        ? 'Revisi AI hanya untuk case Mecoptera'
+                        : 'Buka pop-up Revisi Laporan dengan AI'
+                    }
                     onClick={() => setRevPanelOpen(true)}
                     className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90 text-xs font-semibold transition-all disabled:opacity-45 disabled:cursor-not-allowed"
                   >
@@ -1674,14 +1682,17 @@ export function ApprovalView({
                           </div>
                         </div>
                         <div className="text-xs font-semibold text-[var(--text)] line-clamp-2">{a.caseName}</div>
-                        <div className="flex items-center justify-between text-xs font-mono-tabular text-[var(--muted)]">
-                          <span>
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-mono-tabular text-[var(--muted)]">
+                          <span className="truncate">
                             {a.tenant || '-'} · Oleh {a.createdByName || 'Otomatis'}
                             {a.decidedBy ? ` · Rev ${a.decidedBy}` : ''}
                           </span>
-                          <span>
+                          <span className="shrink-0">
                             {a.deadlineAt ? `${new Date(a.deadlineAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB` : '-'}
                           </span>
+                        </div>
+                        <div>
+                          <SourceEngineBadge engine={a.sourceEngine} id={a.jobId || a.id} compact />
                         </div>
                       </button>
                     );

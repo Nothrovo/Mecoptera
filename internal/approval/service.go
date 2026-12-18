@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,8 @@ type ApprovalItem struct {
 	DeadlineAt       *time.Time              `json:"deadlineAt,omitempty"`
 	ExpiredAt        *time.Time              `json:"expiredAt,omitempty"`
 	RevisionCount    int                     `json:"revisionCount"`
+	SourceEngine     string                  `json:"sourceEngine,omitempty"`
+	ResumeURL        string                  `json:"-"`
 	Data             map[string]any          `json:"data"`
 	DeliveryChannels []delivery.ChannelState `json:"deliveryChannels,omitempty"`
 	CreatedAt        time.Time               `json:"createdAt"`
@@ -93,6 +96,7 @@ type DecideInput struct {
 // Service implements Diptera v3 native approvals, inline IRIS sync, AI revision, 3FA delete/purge, and delivery orchestration.
 type Service struct {
 	pool      *pgxpool.Pool
+	db        *db.Router
 	cfg       config.Config
 	sandboxFn func() bool
 	iris      *iris.Client
@@ -105,6 +109,59 @@ type Service struct {
 	console   *console.RingBuffer
 
 	bgWg sync.WaitGroup
+}
+
+// SetDBRouter wires a multi-database router for split core/asoc/soc/poc routing.
+func (s *Service) SetDBRouter(r *db.Router) {
+	if s != nil && r != nil {
+		s.db = r
+		if s.pool == nil {
+			s.pool = r.Core()
+		}
+	}
+}
+
+func (s *Service) corePool() *pgxpool.Pool {
+	if s != nil && s.db != nil {
+		return s.db.Core()
+	}
+	if s != nil {
+		return s.pool
+	}
+	return nil
+}
+
+func (s *Service) wsPool(ws string) *pgxpool.Pool {
+	if s != nil && s.db != nil {
+		return s.db.Workspace(ws)
+	}
+	if s != nil {
+		return s.pool
+	}
+	return nil
+}
+
+func (s *Service) wsPools() []db.WorkspacePool {
+	if s != nil && s.db != nil {
+		return s.db.AllWorkspaces()
+	}
+	if s != nil && s.pool != nil {
+		return []db.WorkspacePool{{Name: "all", Pool: s.pool}}
+	}
+	return nil
+}
+
+func (s *Service) approvalPool(ctx context.Context, id string) *pgxpool.Pool {
+	if s != nil && s.db != nil && s.db.MultiDB {
+		if _, p, ok := s.db.FindWorkspaceForID(ctx, "approvals", "id", id, ""); ok && p != nil {
+			return p
+		}
+		return nil
+	}
+	if s != nil {
+		return s.pool
+	}
+	return nil
 }
 
 // SetWorker wires pipeline.Worker for active run cancellation during 3FA delete/purge.
@@ -149,8 +206,10 @@ func (s *Service) isRunDry(ctx context.Context, cur *ApprovalItem) bool {
 	}
 	if cur != nil && cur.JobID != "" && s.pool != nil {
 		var runDry bool
-		if err := s.pool.QueryRow(ctx, `SELECT is_dry_run FROM pipeline_runs WHERE id = $1`, cur.JobID).Scan(&runDry); err == nil {
-			return runDry
+		if wp := s.wsPool(cur.Workspace); wp != nil {
+			if err := wp.QueryRow(ctx, `SELECT is_dry_run FROM pipeline_runs WHERE id = $1`, cur.JobID).Scan(&runDry); err == nil {
+				return runDry
+			}
 		}
 	}
 	return false
@@ -169,6 +228,7 @@ func NewService(
 ) *Service {
 	return &Service{
 		pool:     pool,
+		db:       db.NewSinglePoolRouter(pool),
 		cfg:      cfg,
 		iris:     irisClient,
 		delivery: deliv,
@@ -318,91 +378,153 @@ func (s *Service) ListFiltered(ctx context.Context, f ApprovalListFilter) (Appro
 	}
 	res := ApprovalListResult{Items: []ApprovalItem{}, Limit: limit, Offset: offset}
 
-	whereSQL, orderSQL, args, idx := buildApprovalQueryParts(f)
-	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM approvals WHERE %s`, whereSQL)
-	if err := s.pool.QueryRow(ctx, countQ, args...).Scan(&res.Total); err != nil {
-		return res, err
-	}
-
-	dataSelect := "data"
-	if f.SummaryOnly {
-		dataSelect = `jsonb_build_object(
-			'ticketNumber', COALESCE(data->>'ticketNumber', ''),
-			'classification', COALESCE(data->>'classification', data->>'lockedClassification', data->>'reportClassification', ''),
-			'lockedClassification', COALESCE(data->>'lockedClassification', ''),
-			'reportClassification', COALESCE(data->>'reportClassification', data->>'classification', ''),
-			'gpuHostId', COALESCE(data->>'gpuHostId', ''),
-			'hasReport', (COALESCE(data->>'reportMarkdown', data->>'markdown', '') <> '')
-		) AS data`
-	}
-
-	queryArgs := append(append([]any(nil), args...), limit, offset)
-	sqlQ := fmt.Sprintf(`
-		SELECT id, workspace, status, COALESCE(job_id,''), COALESCE(iris_case_id,''), COALESCE(case_name,''),
-		       COALESCE(tenant,''), COALESCE(severity,''), COALESCE(created_by_user_id,''), COALESCE(created_by_name,''),
-		       COALESCE(decided_by_user_id,''), COALESCE(decided_by,''), decided_at, COALESCE(decision,''),
-		       COALESCE(reason,''), deadline_at, expired_at, revision_count, %s, created_at, updated_at
-		FROM approvals
-		WHERE %s
-		ORDER BY %s
-		LIMIT $%d OFFSET $%d`, dataSelect, whereSQL, orderSQL, idx, idx+1)
-
-	rows, err := s.pool.Query(ctx, sqlQ, queryArgs...)
-	if err != nil {
-		return res, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		item, scanErr := scanApprovalRow(rows)
-		if scanErr != nil {
-			return res, scanErr
-		}
-		res.Items = append(res.Items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return res, err
-	}
-
 	ws := strings.ToLower(strings.TrimSpace(f.Workspace))
-	countWhere := ""
-	countArgs := []any{}
-	if ws != "" && ws != "all" {
-		countWhere = " WHERE workspace = $1"
-		countArgs = append(countArgs, db.NormalizeWorkspace(ws))
+	var pools []db.WorkspacePool
+	if s.db != nil {
+		pools = s.db.PoolsForWorkspaceParam(ws)
+	} else if s.pool != nil {
+		pools = []db.WorkspacePool{{Name: ws, Pool: s.pool}}
 	}
-	cRows, err := s.pool.Query(ctx, `SELECT status, COUNT(*) FROM approvals`+countWhere+` GROUP BY status`, countArgs...)
-	if err == nil {
-		for cRows.Next() {
-			var k string
-			var cnt int
-			if cRows.Scan(&k, &cnt) == nil {
-				switch k {
-				case "pending", "revising":
-					res.Counts.Pending += cnt
-				case "approved":
-					res.Counts.Approved += cnt
-				case "rejected", "denied":
-					res.Counts.Rejected += cnt
-				case "expired", "expired_preserved":
-					res.Counts.Expired += cnt
-				case "cancelled":
-					res.Counts.Cancelled += cnt
+	if len(pools) == 0 {
+		return res, nil
+	}
+
+	perPoolLimit := limit
+	perPoolOffset := offset
+	if len(pools) > 1 {
+		perPoolLimit = limit + offset
+		if perPoolLimit > 200 {
+			perPoolLimit = 200
+		}
+		perPoolOffset = 0
+	}
+
+	allItems := make([]ApprovalItem, 0, perPoolLimit)
+	for _, wp := range pools {
+		subFilter := f
+		if len(pools) > 1 {
+			subFilter.Workspace = wp.Name
+		}
+		whereSQL, orderSQL, args, idx := buildApprovalQueryParts(subFilter)
+
+		var subTotal int
+		countQ := fmt.Sprintf(`SELECT COUNT(*) FROM approvals WHERE %s`, whereSQL)
+		if err := wp.Pool.QueryRow(ctx, countQ, args...).Scan(&subTotal); err != nil {
+			return res, err
+		}
+		res.Total += subTotal
+
+		srcExpr := `COALESCE(NULLIF(source_engine,''), NULLIF(data->>'sourceEngine',''), CASE WHEN COALESCE(job_id,'') LIKE 'run_%%' OR (COALESCE(resume_url,'') = '' AND id LIKE 'apr_20%%') THEN 'mecoptera' ELSE 'diptera' END)`
+		dataSelect := "data"
+		if f.SummaryOnly {
+			dataSelect = fmt.Sprintf(`jsonb_build_object(
+				'ticketNumber', COALESCE(data->>'ticketNumber', ''),
+				'classification', COALESCE(data->>'classification', data->>'lockedClassification', data->>'reportClassification', ''),
+				'lockedClassification', COALESCE(data->>'lockedClassification', ''),
+				'reportClassification', COALESCE(data->>'reportClassification', data->>'classification', ''),
+				'gpuHostId', COALESCE(data->>'gpuHostId', ''),
+				'sourceEngine', %s,
+				'hasReport', (COALESCE(data->>'reportMarkdown', data->>'markdown', '') <> '')
+			) AS data`, srcExpr)
+		}
+
+		queryArgs := append(append([]any(nil), args...), perPoolLimit, perPoolOffset)
+		sqlQ := fmt.Sprintf(`
+			SELECT id, workspace, status, COALESCE(job_id,''), COALESCE(iris_case_id,''), COALESCE(case_name,''),
+			       COALESCE(tenant,''), COALESCE(severity,''), COALESCE(created_by_user_id,''), COALESCE(created_by_name,''),
+			       COALESCE(decided_by_user_id,''), COALESCE(decided_by,''), decided_at, COALESCE(decision,''),
+			       COALESCE(reason,''), deadline_at, expired_at, revision_count,
+			       %s AS source_engine, COALESCE(resume_url,''),
+			       %s, created_at, updated_at
+			FROM approvals
+			WHERE %s
+			ORDER BY %s
+			LIMIT $%d OFFSET $%d`, srcExpr, dataSelect, whereSQL, orderSQL, idx, idx+1)
+
+		rows, err := wp.Pool.Query(ctx, sqlQ, queryArgs...)
+		if err != nil {
+			return res, err
+		}
+		for rows.Next() {
+			item, scanErr := scanApprovalRow(rows)
+			if scanErr != nil {
+				rows.Close()
+				return res, scanErr
+			}
+			allItems = append(allItems, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return res, err
+		}
+		rows.Close()
+
+		countWhere := ""
+		countArgs := []any{}
+		if len(pools) == 1 && ws != "" && ws != "all" {
+			countWhere = " WHERE workspace = $1"
+			countArgs = append(countArgs, db.NormalizeWorkspace(ws))
+		}
+		cRows, cErr := wp.Pool.Query(ctx, `SELECT status, COUNT(*) FROM approvals`+countWhere+` GROUP BY status`, countArgs...)
+		if cErr == nil {
+			for cRows.Next() {
+				var k string
+				var cnt int
+				if cRows.Scan(&k, &cnt) == nil {
+					switch k {
+					case "pending", "revising":
+						res.Counts.Pending += cnt
+					case "approved":
+						res.Counts.Approved += cnt
+					case "rejected", "denied":
+						res.Counts.Rejected += cnt
+					case "expired", "expired_preserved":
+						res.Counts.Expired += cnt
+					case "cancelled":
+						res.Counts.Cancelled += cnt
+					}
 				}
 			}
+			cRows.Close()
 		}
-		cRows.Close()
 	}
+
+	if len(pools) > 1 {
+		sortAsc := strings.EqualFold(strings.TrimSpace(f.SortDir), "asc")
+		sort.SliceStable(allItems, func(i, j int) bool {
+			if sortAsc {
+				return allItems[i].CreatedAt.Before(allItems[j].CreatedAt)
+			}
+			return allItems[i].CreatedAt.After(allItems[j].CreatedAt)
+		})
+		if offset >= len(allItems) {
+			res.Items = []ApprovalItem{}
+			return res, nil
+		}
+		end := offset + limit
+		if end > len(allItems) {
+			end = len(allItems)
+		}
+		res.Items = allItems[offset:end]
+		return res, nil
+	}
+	res.Items = allItems
 	return res, nil
 }
 
 // Get returns one approval record with its post-approval channel delivery states.
 func (s *Service) Get(ctx context.Context, id string) (*ApprovalItem, error) {
-	row := s.pool.QueryRow(ctx, `
+	p := s.approvalPool(ctx, id)
+	if p == nil {
+		return nil, nil
+	}
+	row := p.QueryRow(ctx, `
 		SELECT id, workspace, status, COALESCE(job_id,''), COALESCE(iris_case_id,''), COALESCE(case_name,''),
 		       COALESCE(tenant,''), COALESCE(severity,''), COALESCE(created_by_user_id,''), COALESCE(created_by_name,''),
 		       COALESCE(decided_by_user_id,''), COALESCE(decided_by,''), decided_at, COALESCE(decision,''),
-		       COALESCE(reason,''), deadline_at, expired_at, revision_count, data, created_at, updated_at
+		       COALESCE(reason,''), deadline_at, expired_at, revision_count,
+		       COALESCE(NULLIF(source_engine,''), NULLIF(data->>'sourceEngine',''), CASE WHEN COALESCE(job_id,'') LIKE 'run_%' OR (COALESCE(resume_url,'') = '' AND id LIKE 'apr_20%') THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
+		       COALESCE(resume_url,''), data, created_at, updated_at
 		FROM approvals WHERE id = $1`, id)
 	item, err := scanApprovalRow(row)
 	if err != nil {
@@ -411,7 +533,7 @@ func (s *Service) Get(ctx context.Context, id string) (*ApprovalItem, error) {
 		}
 		return nil, err
 	}
-	if item.JobID != "" && s.delivery != nil {
+	if item.JobID != "" && s.delivery != nil && item.SourceEngine != "diptera" {
 		if ch, chErr := s.delivery.ListChannelStates(ctx, item.JobID); chErr == nil {
 			item.DeliveryChannels = ch
 		}
@@ -474,7 +596,8 @@ func (s *Service) UpdateInline(ctx context.Context, id string, in InlineUpdateIn
 	cur.Data["lockedClassification"] = newCls
 	dataBytes, _ := json.Marshal(cur.Data)
 
-	_, err = s.pool.Exec(ctx, `
+	wp := s.wsPool(cur.Workspace)
+	_, err = wp.Exec(ctx, `
 		UPDATE approvals SET case_name = $1, severity = $2, data = $3::jsonb, updated_at = NOW() WHERE id = $4`,
 		newCaseName, newSev, string(dataBytes), id)
 	if err != nil {
@@ -482,16 +605,16 @@ func (s *Service) UpdateInline(ctx context.Context, id string, in InlineUpdateIn
 	}
 
 	if cur.JobID != "" {
-		_, _ = s.pool.Exec(ctx, `
+		_, _ = wp.Exec(ctx, `
 			UPDATE pipeline_runs SET case_name = $1, severity = $2, classification = $3, report_markdown = $4, updated_at = NOW() WHERE id = $5`,
 			newCaseName, newSev, newCls, newMD, cur.JobID)
-		_, _ = s.pool.Exec(ctx, `
+		_, _ = wp.Exec(ctx, `
 			UPDATE history_entries
 			SET case_name = $1, severity = $2,
 			    data = jsonb_set(jsonb_set(jsonb_set(data, '{reportMarkdown}', to_jsonb($3::text)), '{markdown}', to_jsonb($3::text)), '{reportClassification}', to_jsonb($4::text)),
 			    updated_at = NOW()
 			WHERE id = $5`, newCaseName, newSev, newMD, newCls, cur.JobID)
-		_, _ = s.pool.Exec(ctx, `UPDATE case_indicators SET classification = $1, severity = $2 WHERE run_id = $3`, newCls, newSev, cur.JobID)
+		_, _ = wp.Exec(ctx, `UPDATE case_indicators SET classification = $1, severity = $2 WHERE run_id = $3`, newCls, newSev, cur.JobID)
 	}
 
 	if cur.IRISCaseID != "" && s.iris != nil {
@@ -563,8 +686,10 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 		return nil, &auth.APIError{Status: 404, Message: "Approval tidak ditemukan"}
 	}
 
+	wp := s.wsPool(cur.Workspace)
+
 	// Atomic compare-and-swap on pending/expired status prevents concurrent double-approval races.
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := wp.Exec(ctx, `
 		UPDATE approvals
 		SET status = $1, decision = $1, reason = NULLIF($2,''),
 		    decided_by_user_id = $3, decided_by = $4, decided_at = NOW(), updated_at = NOW()
@@ -585,7 +710,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 	if dec == "approved" {
 		if actorID != "" {
 			todayWIB := stats.TodayWIBKey(time.Now())
-			_, _ = s.pool.Exec(ctx, `
+			_, _ = wp.Exec(ctx, `
 				INSERT INTO user_activity_days (user_id, activity_date, workspace, reviews_completed, review_duration_ms_total, updated_at)
 				VALUES ($1, $2, $3, 1, $4, NOW())
 				ON CONFLICT (user_id, activity_date, workspace) DO UPDATE SET
@@ -595,8 +720,8 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 				actorID, todayWIB, cur.Workspace, durMS)
 		}
 		if cur.JobID != "" {
-			_, _ = s.pool.Exec(ctx, `UPDATE pipeline_runs SET status = 'delivering', current_step = 'delivering', updated_at = NOW() WHERE id = $1`, cur.JobID)
-			_, _ = s.pool.Exec(ctx, `
+			_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET status = 'delivering', current_step = 'delivering', updated_at = NOW() WHERE id = $1`, cur.JobID)
+			_, _ = wp.Exec(ctx, `
 				UPDATE history_entries
 				SET approval_status = 'approved', status = 'delivering',
 				    reviewed_by_user_id = $1, reviewed_by_name = $2, reviewed_at = NOW(), updated_at = NOW()
@@ -614,7 +739,7 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 				IPAddress:    ip,
 			})
 		}
-		if _, rejErr := s.pool.Exec(ctx, `
+		if _, rejErr := wp.Exec(ctx, `
 			UPDATE rejections
 			SET status = 'completed',
 			    completed_by_user_id = $1,
@@ -658,14 +783,14 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 
 	// Standard Reject path -> Global Rejection Banner
 	if cur.JobID != "" {
-		_, _ = s.pool.Exec(ctx, `UPDATE pipeline_runs SET status = 'rejected', current_step = 'rejected', updated_at = NOW() WHERE id = $1`, cur.JobID)
-		_, _ = s.pool.Exec(ctx, `
+		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET status = 'rejected', current_step = 'rejected', updated_at = NOW() WHERE id = $1`, cur.JobID)
+		_, _ = wp.Exec(ctx, `
 			UPDATE history_entries
 			SET approval_status = 'rejected', status = 'rejected',
 			    reviewed_by_user_id = $1, reviewed_by_name = $2, reviewed_at = NOW(), updated_at = NOW()
 			WHERE id = $3`, nullIfEmptyStr(actorID), nonEmptyStr(actorName, "Reviewer"), cur.JobID)
 	}
-	rej, _ := db.CreateRejection(ctx, s.pool, db.RejectionItem{
+	rej, _ := db.CreateRejection(ctx, wp, db.RejectionItem{
 		Workspace:  cur.Workspace,
 		ApprovalID: id,
 		JobID:      cur.JobID,
@@ -738,6 +863,9 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 		lockedCls = "True Positive"
 	}
 
+	wp := s.wsPool(cur.Workspace)
+	cp := s.corePool()
+
 	gpu := ai.GPUHost{ID: "a30", Name: "GPU A30", BaseURL: s.cfg.A30OllamaURL, ConcurrencyLimit: 1}
 	runGPUID, _ := cur.Data["gpuHostId"].(string)
 	isDryRun := s.isRunDry(ctx, cur)
@@ -745,7 +873,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	if cur.JobID != "" {
 		var dbGPU string
 		var runDry bool
-		if qErr := s.pool.QueryRow(ctx, `SELECT COALESCE(gpu_host_id,'a30'), is_dry_run, stage_models_snapshot FROM pipeline_runs WHERE id = $1`, cur.JobID).Scan(&dbGPU, &runDry, &snapRaw); qErr == nil {
+		if qErr := wp.QueryRow(ctx, `SELECT COALESCE(gpu_host_id,'a30'), is_dry_run, stage_models_snapshot FROM pipeline_runs WHERE id = $1`, cur.JobID).Scan(&dbGPU, &runDry, &snapRaw); qErr == nil {
 			if strings.TrimSpace(dbGPU) != "" {
 				runGPUID = dbGPU
 			}
@@ -765,9 +893,11 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 		targetGPUID = runGPUID
 	}
 
-	if qErr := s.pool.QueryRow(ctx, `SELECT id, name, base_url, concurrency_limit FROM gpu_hosts WHERE LOWER(id) = LOWER($1)`, targetGPUID).Scan(&gpu.ID, &gpu.Name, &gpu.BaseURL, &gpu.ConcurrencyLimit); qErr != nil {
-		if strings.TrimSpace(overrideGPU) != "" {
-			return nil, &auth.APIError{Status: 400, Message: fmt.Sprintf("GPU AI %q tidak ditemukan", strings.TrimSpace(overrideGPU))}
+	if cp != nil {
+		if qErr := cp.QueryRow(ctx, `SELECT id, name, base_url, concurrency_limit FROM gpu_hosts WHERE LOWER(id) = LOWER($1)`, targetGPUID).Scan(&gpu.ID, &gpu.Name, &gpu.BaseURL, &gpu.ConcurrencyLimit); qErr != nil {
+			if strings.TrimSpace(overrideGPU) != "" {
+				return nil, &auth.APIError{Status: 400, Message: fmt.Sprintf("GPU AI %q tidak ditemukan", strings.TrimSpace(overrideGPU))}
+			}
 		}
 	}
 
@@ -853,7 +983,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}
 
 	prevStatus := cur.Status
-	tag, err := s.pool.Exec(ctx, `UPDATE approvals SET status = 'revising', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'expired', 'expired_preserved')`, id)
+	tag, err := wp.Exec(ctx, `UPDATE approvals SET status = 'revising', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'expired', 'expired_preserved')`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -866,7 +996,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	defer func() {
 		if !restoredPending {
 			emitProgress(0, "failed", "Revisi AI gagal", 0, 0)
-			_, _ = s.pool.Exec(context.Background(), `UPDATE approvals SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'revising'`, prevStatus, id)
+			_, _ = wp.Exec(context.Background(), `UPDATE approvals SET status = $1, updated_at = NOW() WHERE id = $2 AND status = 'revising'`, prevStatus, id)
 		}
 	}()
 
@@ -985,7 +1115,7 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	cur.Data["lastRevisedModel"] = st3.Model
 	dataBytes, _ := json.Marshal(cur.Data)
 
-	_, err = s.pool.Exec(ctx, `
+	_, err = wp.Exec(ctx, `
 		UPDATE approvals
 		SET status = 'pending', revision_count = revision_count + 1, data = $1::jsonb, updated_at = NOW()
 		WHERE id = $2`, string(dataBytes), id)
@@ -995,8 +1125,8 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	restoredPending = true
 
 	if cur.JobID != "" {
-		_, _ = s.pool.Exec(ctx, `UPDATE pipeline_runs SET report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)
-		_, _ = s.pool.Exec(ctx, `
+		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)
+		_, _ = wp.Exec(ctx, `
 			UPDATE history_entries
 			SET data = jsonb_set(jsonb_set(data, '{reportMarkdown}', to_jsonb($1::text)), '{markdown}', to_jsonb($1::text)), updated_at = NOW()
 			WHERE id = $2`, cleanedMD, cur.JobID)
@@ -1042,12 +1172,14 @@ func (s *Service) DeleteCase(ctx context.Context, id, confirmPhrase, actorID, ac
 		return nil, &auth.APIError{Status: 404, Message: "Approval tidak ditemukan"}
 	}
 
+	wp := s.wsPool(cur.Workspace)
+
 	cancelled := false
 	if cur.JobID != "" {
 		if s.worker != nil {
 			cancelled = s.worker.CancelActiveRun(cur.JobID)
 		}
-		_, _ = s.pool.Exec(ctx, `UPDATE pipeline_runs SET status = 'deleted', current_step = 'deleted', finished_at = NOW(), updated_at = NOW() WHERE id = $1`, cur.JobID)
+		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET status = 'deleted', current_step = 'deleted', finished_at = NOW(), updated_at = NOW() WHERE id = $1`, cur.JobID)
 	}
 
 	irisDeleted := false
@@ -1069,8 +1201,8 @@ func (s *Service) DeleteCase(ctx context.Context, id, confirmPhrase, actorID, ac
 		}
 	}
 
-	_, _ = s.pool.Exec(ctx, `DELETE FROM rejections WHERE approval_id = $1`, id)
-	if _, err := s.pool.Exec(ctx, `DELETE FROM approvals WHERE id = $1`, id); err != nil {
+	_, _ = wp.Exec(ctx, `DELETE FROM rejections WHERE approval_id = $1`, id)
+	if _, err := wp.Exec(ctx, `DELETE FROM approvals WHERE id = $1`, id); err != nil {
 		return nil, err
 	}
 
@@ -1122,16 +1254,18 @@ func (s *Service) CancelCase(ctx context.Context, id, confirmPhrase, actorID, ac
 		return nil, &auth.APIError{Status: 409, Message: "Case sudah disetujui dan delivery sudah berjalan; gunakan Hapus Case jika ingin membersihkan"}
 	}
 
+	wp := s.wsPool(cur.Workspace)
+
 	cancelledRun := false
 	if cur.JobID != "" {
 		if s.worker != nil {
 			cancelledRun = s.worker.CancelActiveRun(cur.JobID)
 		}
-		_, _ = s.pool.Exec(ctx, `UPDATE pipeline_runs SET status = 'cancelled', current_step = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE id = $1`, cur.JobID)
+		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET status = 'cancelled', current_step = 'cancelled', finished_at = NOW(), updated_at = NOW() WHERE id = $1`, cur.JobID)
 	}
 
 	reasonText := "Dibatalkan via Cancel Case (3FA) — DFIR-IRIS dipertahankan tanpa delivery lanjutan"
-	if _, err := s.pool.Exec(ctx, `
+	if _, err := wp.Exec(ctx, `
 		UPDATE approvals
 		SET status = 'cancelled',
 			decided_by_user_id = $1,
@@ -1144,11 +1278,11 @@ func (s *Service) CancelCase(ctx context.Context, id, confirmPhrase, actorID, ac
 		return nil, err
 	}
 
-	_, _ = s.pool.Exec(ctx, `
+	_, _ = wp.Exec(ctx, `
 		UPDATE history_entries
 		SET status = 'cancelled', completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
 		WHERE id = $1 OR approval_id = $2`, cur.JobID, id)
-	if _, rejErr := s.pool.Exec(ctx, `
+	if _, rejErr := wp.Exec(ctx, `
 		UPDATE rejections
 		SET status = 'completed',
 		    completed_by_user_id = $1,
@@ -1200,9 +1334,9 @@ func (s *Service) CancelCase(ctx context.Context, id, confirmPhrase, actorID, ac
 
 func (s *Service) computeDeadline(ctx context.Context) time.Time {
 	hours := 24
-	if s.pool != nil {
+	if cp := s.corePool(); cp != nil {
 		var raw []byte
-		if err := s.pool.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'approval_deadline_hours'`).Scan(&raw); err == nil && len(raw) > 0 {
+		if err := cp.QueryRow(ctx, `SELECT value_json FROM pipeline_configs WHERE key = 'approval_deadline_hours'`).Scan(&raw); err == nil && len(raw) > 0 {
 			var h float64
 			if json.Unmarshal(raw, &h) == nil && h > 0 {
 				hours = int(math.Round(h))
@@ -1235,10 +1369,13 @@ func (s *Service) ReopenCase(ctx context.Context, id, reason, actorID, actorName
 	}
 	if cur == nil && strings.HasPrefix(cleanID, "run_") {
 		var resolvedID string
-		if qErr := s.pool.QueryRow(ctx, `SELECT id FROM approvals WHERE job_id = $1 LIMIT 1`, cleanID).Scan(&resolvedID); qErr == nil && strings.TrimSpace(resolvedID) != "" {
-			cur, err = s.Get(ctx, resolvedID)
-			if err != nil {
-				return nil, nil, err
+		for _, wp := range s.wsPools() {
+			if qErr := wp.Pool.QueryRow(ctx, `SELECT id FROM approvals WHERE job_id = $1 LIMIT 1`, cleanID).Scan(&resolvedID); qErr == nil && strings.TrimSpace(resolvedID) != "" {
+				cur, err = s.Get(ctx, resolvedID)
+				if err != nil {
+					return nil, nil, err
+				}
+				break
 			}
 		}
 	}
@@ -1292,7 +1429,8 @@ func (s *Service) ReopenCase(ctx context.Context, id, reason, actorID, actorName
 	}
 	dataBytes, _ := json.Marshal(cur.Data)
 
-	if _, err := s.pool.Exec(ctx, `
+	wp := s.wsPool(cur.Workspace)
+	if _, err := wp.Exec(ctx, `
 		UPDATE approvals
 		SET status = 'pending',
 		    decision = NULL,
@@ -1309,20 +1447,20 @@ func (s *Service) ReopenCase(ctx context.Context, id, reason, actorID, actorName
 
 	deliveryReset := false
 	if cur.JobID != "" {
-		_, _ = s.pool.Exec(ctx, `
+		_, _ = wp.Exec(ctx, `
 			UPDATE pipeline_runs
 			SET status = 'waiting_approval',
 			    current_step = 'waiting_approval',
 			    finished_at = NULL,
 			    updated_at = NOW()
 			WHERE id = $1`, cur.JobID)
-		_, _ = s.pool.Exec(ctx, `
+		_, _ = wp.Exec(ctx, `
 			UPDATE history_entries
 			SET status = 'waiting_approval',
 			    approval_status = 'pending',
 			    updated_at = NOW()
 			WHERE id = $1 OR approval_id = $2`, cur.JobID, targetID)
-		if tag, dErr := s.pool.Exec(ctx, `
+		if tag, dErr := wp.Exec(ctx, `
 			UPDATE delivery_channel_states
 			SET status = 'pending',
 			    last_error = NULL,
@@ -1332,7 +1470,7 @@ func (s *Service) ReopenCase(ctx context.Context, id, reason, actorID, actorName
 		}
 	}
 
-	_, _ = s.pool.Exec(ctx, `
+	_, _ = wp.Exec(ctx, `
 		UPDATE rejections
 		SET status = 'completed',
 		    completed_by_user_id = $1,
@@ -1404,59 +1542,70 @@ func (s *Service) Purge(ctx context.Context, workspace, status, confirmPhrase, a
 		return res, &auth.APIError{Status: 400, Message: `Frasa konfirmasi harus persis "PURGE APPROVAL"`}
 	}
 
-	where := []string{"1=1"}
-	args := []any{}
-	idx := 1
-	if ws := strings.ToLower(strings.TrimSpace(workspace)); ws != "" && ws != "all" {
-		where = append(where, fmt.Sprintf("workspace = $%d", idx))
-		args = append(args, db.NormalizeWorkspace(ws))
-		idx++
-	}
-	if st := strings.ToLower(strings.TrimSpace(status)); st != "" && st != "all" {
-		where = append(where, fmt.Sprintf("status = $%d", idx))
-		args = append(args, st)
-		idx++
+	var pools []db.WorkspacePool
+	if s.db != nil {
+		pools = s.db.PoolsForWorkspaceParam(workspace)
+	} else if s.pool != nil {
+		pools = []db.WorkspacePool{{Name: workspace, Pool: s.pool}}
 	}
 
-	q := fmt.Sprintf(`SELECT id, workspace, COALESCE(job_id,''), COALESCE(iris_case_id,''), data FROM approvals WHERE %s`, strings.Join(where, " AND "))
-	rows, err := s.pool.Query(ctx, q, args...)
-	if err != nil {
-		return res, err
-	}
-	type purgeRow struct {
-		id, workspace, jobID, irisID string
-		dataRaw                      []byte
-	}
-	var list []purgeRow
-	for rows.Next() {
-		var r purgeRow
-		if rows.Scan(&r.id, &r.workspace, &r.jobID, &r.irisID, &r.dataRaw) == nil {
-			list = append(list, r)
+	for _, wp := range pools {
+		where := []string{"1=1"}
+		args := []any{}
+		idx := 1
+		if len(pools) == 1 {
+			if ws := strings.ToLower(strings.TrimSpace(workspace)); ws != "" && ws != "all" {
+				where = append(where, fmt.Sprintf("workspace = $%d", idx))
+				args = append(args, db.NormalizeWorkspace(ws))
+				idx++
+			}
 		}
-	}
-	rows.Close()
+		if st := strings.ToLower(strings.TrimSpace(status)); st != "" && st != "all" {
+			where = append(where, fmt.Sprintf("status = $%d", idx))
+			args = append(args, st)
+			idx++
+		}
 
-	for _, item := range list {
-		if item.jobID != "" {
-			if s.worker != nil && s.worker.CancelActiveRun(item.jobID) {
-				res.CancelledRuns++
-			}
-			_, _ = s.pool.Exec(ctx, `UPDATE pipeline_runs SET status = 'deleted', current_step = 'deleted', finished_at = NOW(), updated_at = NOW() WHERE id = $1`, item.jobID)
+		q := fmt.Sprintf(`SELECT id, workspace, COALESCE(job_id,''), COALESCE(iris_case_id,''), data FROM approvals WHERE %s`, strings.Join(where, " AND "))
+		rows, err := wp.Pool.Query(ctx, q, args...)
+		if err != nil {
+			return res, err
 		}
-		if item.irisID != "" && s.iris != nil {
-			var dm map[string]any
-			_ = json.Unmarshal(item.dataRaw, &dm)
-			cur := &ApprovalItem{JobID: item.jobID, IRISCaseID: item.irisID, Data: dm}
-			irisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, s.isRunDry(ctx, cur)), item.workspace)
-			if det, gErr := s.iris.GetCaseDetails(irisCtx, item.irisID); gErr == nil && ShouldPreserveClosedIRISCase(det) {
-				res.IRISPreservedCount++
-			} else if dErr := s.iris.DeleteCase(irisCtx, item.irisID); dErr == nil {
-				res.IRISDeletedCount++
+		type purgeRow struct {
+			id, workspace, jobID, irisID string
+			dataRaw                      []byte
+		}
+		var list []purgeRow
+		for rows.Next() {
+			var r purgeRow
+			if rows.Scan(&r.id, &r.workspace, &r.jobID, &r.irisID, &r.dataRaw) == nil {
+				list = append(list, r)
 			}
 		}
-		_, _ = s.pool.Exec(ctx, `DELETE FROM rejections WHERE approval_id = $1`, item.id)
-		if tag, dErr := s.pool.Exec(ctx, `DELETE FROM approvals WHERE id = $1`, item.id); dErr == nil {
-			res.DeletedCount += int(tag.RowsAffected())
+		rows.Close()
+
+		for _, item := range list {
+			if item.jobID != "" {
+				if s.worker != nil && s.worker.CancelActiveRun(item.jobID) {
+					res.CancelledRuns++
+				}
+				_, _ = wp.Pool.Exec(ctx, `UPDATE pipeline_runs SET status = 'deleted', current_step = 'deleted', finished_at = NOW(), updated_at = NOW() WHERE id = $1`, item.jobID)
+			}
+			if item.irisID != "" && s.iris != nil {
+				var dm map[string]any
+				_ = json.Unmarshal(item.dataRaw, &dm)
+				cur := &ApprovalItem{JobID: item.jobID, IRISCaseID: item.irisID, Workspace: item.workspace, Data: dm}
+				irisCtx := iris.WithWorkspace(iris.WithDryRun(ctx, s.isRunDry(ctx, cur)), item.workspace)
+				if det, gErr := s.iris.GetCaseDetails(irisCtx, item.irisID); gErr == nil && ShouldPreserveClosedIRISCase(det) {
+					res.IRISPreservedCount++
+				} else if dErr := s.iris.DeleteCase(irisCtx, item.irisID); dErr == nil {
+					res.IRISDeletedCount++
+				}
+			}
+			_, _ = wp.Pool.Exec(ctx, `DELETE FROM rejections WHERE approval_id = $1`, item.id)
+			if tag, dErr := wp.Pool.Exec(ctx, `DELETE FROM approvals WHERE id = $1`, item.id); dErr == nil {
+				res.DeletedCount += int(tag.RowsAffected())
+			}
 		}
 	}
 
@@ -1488,7 +1637,8 @@ func (s *Service) resolveRevisionStage3Config(ctx context.Context, gpuID string,
 		}
 	}
 	var presetRaw []byte
-	if err := s.pool.QueryRow(ctx, `
+	if cp := s.corePool(); cp != nil {
+		if err := cp.QueryRow(ctx, `
 		SELECT stages_json FROM ai_presets
 		WHERE LOWER(gpu_host_id) = LOWER($1)
 		ORDER BY is_default DESC, updated_at DESC LIMIT 1`, gpuID).Scan(&presetRaw); err == nil && len(presetRaw) > 0 {
@@ -1496,6 +1646,7 @@ func (s *Service) resolveRevisionStage3Config(ctx context.Context, gpuID string,
 		if json.Unmarshal(presetRaw, &pMap) == nil {
 			applyRevisionStage(&st, pMap["stage3"])
 		}
+	}
 	}
 	return st
 }
@@ -1537,8 +1688,10 @@ func applyRevisionStage(dst *ai.StageConfig, raw any) bool {
 
 func (s *Service) loadPromptTemplate(ctx context.Context, key, fallback string) string {
 	var c string
-	if err := s.pool.QueryRow(ctx, `SELECT content FROM prompt_templates WHERE key = $1`, key).Scan(&c); err == nil && strings.TrimSpace(c) != "" {
-		return c
+	if cp := s.corePool(); cp != nil {
+		if err := cp.QueryRow(ctx, `SELECT content FROM prompt_templates WHERE key = $1`, key).Scan(&c); err == nil && strings.TrimSpace(c) != "" {
+			return c
+		}
 	}
 	return fallback
 }
@@ -1610,7 +1763,8 @@ func scanApprovalRow(r approvalScanner) (ApprovalItem, error) {
 		&a.ID, &a.Workspace, &a.Status, &a.JobID, &a.IRISCaseID, &a.CaseName,
 		&a.Tenant, &a.Severity, &a.CreatedByUserID, &a.CreatedByName,
 		&a.DecidedByUserID, &a.DecidedBy, &a.DecidedAt, &a.Decision,
-		&a.Reason, &a.DeadlineAt, &a.ExpiredAt, &a.RevisionCount, &dataRaw,
+		&a.Reason, &a.DeadlineAt, &a.ExpiredAt, &a.RevisionCount,
+		&a.SourceEngine, &a.ResumeURL, &dataRaw,
 		&a.CreatedAt, &a.UpdatedAt,
 	); err != nil {
 		return a, err
@@ -1620,6 +1774,9 @@ func scanApprovalRow(r approvalScanner) (ApprovalItem, error) {
 		_ = json.Unmarshal(dataRaw, &a.Data)
 	}
 	a.Data = db.NormalizeHistoryData(a.Data)
+	if a.SourceEngine != "" && a.Data["sourceEngine"] == nil {
+		a.Data["sourceEngine"] = a.SourceEngine
+	}
 	return a, nil
 }
 

@@ -147,7 +147,7 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 		}
 
 	case "history":
-		item, err := db.GetHistory(ctx, deps.Pool, targetID)
+		item, err := db.GetHistoryAcross(ctx, deps.router(), targetID, "")
 		if err != nil {
 			return out, err
 		}
@@ -181,7 +181,11 @@ func loadReportDocument(ctx context.Context, deps Dependencies, source, id strin
 
 	case "run":
 		var md, caseName, ws, ticket, tenant, irisID, sev, cls, st string
-		err := deps.Pool.QueryRow(ctx, `
+		_, runPool, found := deps.router().FindWorkspaceForID(ctx, "pipeline_runs", "id", targetID, "")
+		if !found || runPool == nil {
+			return out, &auth.APIError{Status: http.StatusNotFound, Message: "Pipeline run tidak ditemukan"}
+		}
+		err := runPool.QueryRow(ctx, `
 			SELECT COALESCE(report_markdown,''), COALESCE(case_name,''), COALESCE(workspace,'asoc'), COALESCE(ticket_number,''), COALESCE(tenant,''), COALESCE(iris_case_id,''), COALESCE(severity,''), COALESCE(classification,''), COALESCE(status,'')
 			FROM pipeline_runs WHERE id = $1`, targetID).Scan(&md, &caseName, &ws, &ticket, &tenant, &irisID, &sev, &cls, &st)
 		if err != nil {

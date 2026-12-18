@@ -69,7 +69,7 @@ func clientIP(r *http.Request, trustProxy bool) string {
 }
 
 func requireDB(deps Dependencies, w http.ResponseWriter) bool {
-	if deps.Pool == nil {
+	if deps.Pool == nil && deps.DB == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Database PostgreSQL tidak tersedia"})
 		return false
 	}
