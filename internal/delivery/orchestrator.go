@@ -315,7 +315,7 @@ func (o *Orchestrator) RetryChannel(ctx context.Context, runID, channel string) 
 	return o.RetryChannelWithOptions(ctx, runID, channel, false)
 }
 
-// RetryChannelWithOptions retries a single delivery channel; force=true bypasses idempotency guards to re-execute even previously succeeded/skipped channels.
+// RetryChannelWithOptions retries a single delivery channel; force=true bypasses idempotency guards and overrides a disabled per-run repeat_options flag for that channel (while keeping workspace-support and Non-TP email guards).
 func (o *Orchestrator) RetryChannelWithOptions(ctx context.Context, runID, channel string, force bool) (ChannelResult, error) {
 	if o == nil || o.pool == nil {
 		return ChannelResult{}, fmt.Errorf("delivery orchestrator not initialized")
@@ -344,6 +344,9 @@ func (o *Orchestrator) RetryChannelWithOptions(ctx context.Context, runID, chann
 			"force":   force,
 			"sandbox": sandbox,
 		})
+	}
+	if force {
+		snap.RepeatOptions = applyForcedChannelRepeatOption(snap.RepeatOptions, channel)
 	}
 	var cachedPDF []byte
 	res := o.executeChannel(ctx, snap, wsp, channel, sandbox, &cachedPDF)
@@ -547,7 +550,7 @@ func (o *Orchestrator) executeChannel(
 	case "pdf_gotenberg":
 		sendPDF := repeatFlag(snap.RepeatOptions, "sendEmailPdf", wsp.DeliveryDefaults["sendEmailPdf"])
 		if !sendPDF {
-			skipReason = "PDF tidak diaktifkan pada mode ini"
+			skipReason = describeRepeatSkipReason("Render PDF", snap.RepeatOptions, "sendEmailPdf")
 		} else {
 			pdfBytes, sim, err := o.ensurePDF(ctx, snap, sandbox, cachedPDF)
 			diag["pdfBytes"] = len(pdfBytes)
@@ -563,7 +566,7 @@ func (o *Orchestrator) executeChannel(
 	case "email_smtp":
 		sendEmail := repeatFlag(snap.RepeatOptions, "sendEmailPdf", wsp.DeliveryDefaults["sendEmailPdf"])
 		if !sendEmail {
-			skipReason = "Email klien tidak diaktifkan pada mode ini"
+			skipReason = describeRepeatSkipReason("Email klien", snap.RepeatOptions, "sendEmailPdf")
 		} else if !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive") {
 			skipReason = "Non-TP alert: email klien dilewati, notifikasi Telegram"
 		} else {
@@ -612,8 +615,10 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "gdoc_drive":
-		if !supportsDriveAndSheets || !repeatFlag(snap.RepeatOptions, "uploadGdoc", wsp.DeliveryDefaults["uploadGdoc"]) {
-			skipReason = "Upload Google Doc dilewati oleh konfigurasi workspace"
+		if !supportsDriveAndSheets {
+			skipReason = "Upload Google Doc tidak didukung pada workspace SOC"
+		} else if !repeatFlag(snap.RepeatOptions, "uploadGdoc", wsp.DeliveryDefaults["uploadGdoc"]) {
+			skipReason = describeRepeatSkipReason("Upload Google Doc", snap.RepeatOptions, "uploadGdoc")
 		} else {
 			tm := findTenantMeta(wsp.Tenants, snap.Tenant)
 			folderID := ExtractGoogleID(nonEmptyDelivery(tm.GdocFolderID, wsp.Drive.DefaultReportFolderID))
@@ -675,8 +680,10 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "raw_alert_drive":
-		if !supportsDriveAndSheets || !repeatFlag(snap.RepeatOptions, "uploadRawAlert", wsp.DeliveryDefaults["uploadRawAlert"]) {
-			skipReason = "Upload Raw Alert JSON dilewati oleh konfigurasi"
+		if !supportsDriveAndSheets {
+			skipReason = "Upload Raw Alert JSON tidak didukung pada workspace SOC"
+		} else if !repeatFlag(snap.RepeatOptions, "uploadRawAlert", wsp.DeliveryDefaults["uploadRawAlert"]) {
+			skipReason = describeRepeatSkipReason("Upload Raw Alert JSON", snap.RepeatOptions, "uploadRawAlert")
 		} else {
 			tm := findTenantMeta(wsp.Tenants, snap.Tenant)
 			folderID := ExtractGoogleID(nonEmptyDelivery(tm.RawFolderID, wsp.Drive.DefaultRawFolderID))
@@ -705,8 +712,10 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "sheets_mttd":
-		if !supportsDriveAndSheets || !repeatFlag(snap.RepeatOptions, "appendSheet", wsp.DeliveryDefaults["appendSheet"]) {
-			skipReason = "Append Google Sheets MTTD dilewati oleh konfigurasi workspace"
+		if !supportsDriveAndSheets {
+			skipReason = "Append Google Sheets MTTD tidak didukung pada workspace SOC"
+		} else if !repeatFlag(snap.RepeatOptions, "appendSheet", wsp.DeliveryDefaults["appendSheet"]) {
+			skipReason = describeRepeatSkipReason("Append Google Sheets MTTD", snap.RepeatOptions, "appendSheet")
 		} else {
 			sid := ExtractGoogleID(wsp.Sheet.SpreadsheetID)
 			sname := strings.TrimSpace(wsp.Sheet.SheetName)
@@ -765,7 +774,7 @@ func (o *Orchestrator) executeChannel(
 		}
 
 	case "telegram_notif":
-		notifyTG := wsp.DeliveryDefaults["notifyTelegram"] || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")
+		notifyTG := repeatFlag(snap.RepeatOptions, "notifyTelegram", wsp.DeliveryDefaults["notifyTelegram"]) || !strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")
 		if !notifyTG || (!supportsDriveAndSheets && strings.EqualFold(strings.TrimSpace(snap.Classification), "True Positive")) {
 			skipReason = "Notifikasi Telegram tidak diperlukan untuk mode ini"
 		} else {
@@ -1397,6 +1406,45 @@ func repeatFlag(m map[string]any, key string, fallback bool) bool {
 		return fallback
 	}
 	return v
+}
+
+func channelRepeatOptionKey(channel string) string {
+	switch channel {
+	case "pdf_gotenberg", "email_smtp":
+		return "sendEmailPdf"
+	case "gdoc_drive":
+		return "uploadGdoc"
+	case "raw_alert_drive":
+		return "uploadRawAlert"
+	case "sheets_mttd":
+		return "appendSheet"
+	case "telegram_notif":
+		return "notifyTelegram"
+	default:
+		return ""
+	}
+}
+
+func applyForcedChannelRepeatOption(opts map[string]any, channel string) map[string]any {
+	key := channelRepeatOptionKey(channel)
+	if key == "" {
+		return opts
+	}
+	cloned := make(map[string]any, len(opts)+1)
+	for k, v := range opts {
+		cloned[k] = v
+	}
+	cloned[key] = true
+	return cloned
+}
+
+func describeRepeatSkipReason(label string, opts map[string]any, key string) string {
+	if opts != nil {
+		if v, ok := opts[key].(bool); ok && !v {
+			return fmt.Sprintf("%s dilewati karena tidak dicentang pada opsi case (repeat_options.%s = false)", label, key)
+		}
+	}
+	return fmt.Sprintf("%s dilewati oleh konfigurasi default workspace", label)
 }
 
 func extractString(m map[string]any, key, fallback string) string {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1008,4 +1009,54 @@ func TestSheetsAppendWritesFirstEmptyRowAndExpandsGrid(t *testing.T) {
 			t.Fatalf("expected sortApplied=true with endRowIndex:1001, got applied=%v body=%s", det.SortApplied, sortBody)
 		}
 	})
+}
+
+func TestForceChannelRepeatOptionAndSkipReason(t *testing.T) {
+	orig := map[string]any{
+		"appendSheet":  false,
+		"sendEmailPdf": false,
+	}
+
+	forcedSheets := applyForcedChannelRepeatOption(orig, "sheets_mttd")
+	if !repeatFlag(forcedSheets, "appendSheet", false) {
+		t.Fatalf("expected forced sheets_mttd to set appendSheet=true")
+	}
+	if repeatFlag(forcedSheets, "sendEmailPdf", true) {
+		t.Fatalf("expected unrelated key sendEmailPdf to stay false")
+	}
+	if v, ok := orig["appendSheet"].(bool); !ok || v {
+		t.Fatalf("expected original map not to be mutated, got %+v", orig)
+	}
+
+	for ch, wantKey := range map[string]string{
+		"gdoc_drive":      "uploadGdoc",
+		"raw_alert_drive": "uploadRawAlert",
+		"pdf_gotenberg":   "sendEmailPdf",
+		"email_smtp":      "sendEmailPdf",
+		"telegram_notif":  "notifyTelegram",
+	} {
+		forcedNil := applyForcedChannelRepeatOption(nil, ch)
+		if !repeatFlag(forcedNil, wantKey, false) {
+			t.Fatalf("expected nil repeatOptions + force %s to enable %s", ch, wantKey)
+		}
+	}
+
+	if got := applyForcedChannelRepeatOption(orig, "iris_closed"); !reflect.DeepEqual(got, orig) {
+		t.Fatalf("expected unknown/no-toggle channel iris_closed to preserve orig, got %+v", got)
+	}
+
+	caseUnchecked := describeRepeatSkipReason("Append Google Sheets MTTD", orig, "appendSheet")
+	if !strings.Contains(caseUnchecked, "repeat_options.appendSheet = false") {
+		t.Fatalf("expected per-run unchecked reason, got %q", caseUnchecked)
+	}
+
+	wsDisabled := describeRepeatSkipReason("Append Google Sheets MTTD", map[string]any{}, "appendSheet")
+	if !strings.Contains(wsDisabled, "konfigurasi default workspace") {
+		t.Fatalf("expected workspace default reason for missing key, got %q", wsDisabled)
+	}
+
+	wsNil := describeRepeatSkipReason("Append Google Sheets MTTD", nil, "appendSheet")
+	if !strings.Contains(wsNil, "konfigurasi default workspace") {
+		t.Fatalf("expected workspace default reason for nil map, got %q", wsNil)
+	}
 }
