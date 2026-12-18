@@ -437,10 +437,10 @@ export function EmailSenderView({
         </span>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* Left Column: Composer Form */}
         <SectionCard
-          className="xl:col-span-6"
+          className="xl:col-span-6 h-full"
           title="1. Pilih Case & Penerima Email"
           subtitle="Pilih laporan case, tentukan tenant tujuan, lalu kosongkan override untuk memakai email default atau isi email baru."
         >
@@ -449,21 +449,29 @@ export function EmailSenderView({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-[var(--text)]">Laporan Case</label>
-                <div className="inline-flex rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] p-0.5 text-xs">
-                  {(['history', 'approval'] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setSourceTab(tab)}
-                      className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                        sourceTab === tab
-                          ? 'bg-[var(--ws-accent)] text-white'
-                          : 'text-[var(--text-2)] hover:text-[var(--text)]'
-                      }`}
-                    >
-                      {tab === 'history' ? 'Riwayat' : 'Antrean Approval'}
-                    </button>
-                  ))}
+                <div
+                  role="group"
+                  aria-label="Sumber Laporan Case"
+                  className="inline-flex rounded-lg border border-[var(--line-strong)] bg-[var(--switch-track)] p-0.5 gap-0.5 text-xs"
+                >
+                  {(['history', 'approval'] as const).map((tab) => {
+                    const active = sourceTab === tab;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSourceTab(tab)}
+                        className={`px-2.5 py-1 rounded-md border font-semibold transition-colors ${
+                          active
+                            ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)] shadow-xs'
+                            : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
+                        }`}
+                      >
+                        {tab === 'history' ? 'Riwayat' : 'Antrean Approval'}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -478,7 +486,7 @@ export function EmailSenderView({
                 />
               </div>
 
-              <div className="inline-flex flex-wrap items-center gap-1">
+              <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line)]">
                 {(
                   [
                     ['1d', '1 Hari'],
@@ -491,11 +499,12 @@ export function EmailSenderView({
                   <button
                     key={key}
                     type="button"
+                    aria-pressed={caseTimePreset === key}
                     onClick={() => selectCasePreset(key)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                    className={`px-2.5 py-1 rounded-md text-[11px] border transition-colors ${
                       caseTimePreset === key
-                        ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
-                        : 'border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--line-strong)]'
+                        ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold shadow-xs'
+                        : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60 font-medium'
                     }`}
                   >
                     {label}
@@ -793,19 +802,21 @@ export function EmailSenderView({
 
         {/* Right Column: Live Email Preview */}
         <SectionCard
-          className="xl:col-span-6"
+          className="xl:col-span-6 h-full"
+          bodyClassName="flex flex-col"
           title="2. Pratinjau Email & Penerima Efektif"
           subtitle="Tampilan HTML aktual yang akan diterima tenant beserta lampiran PDF."
         >
           {!selectedCase ? (
             <EmptyState
+              className="flex-1 justify-center min-h-[300px]"
               icon={<Mail className="w-6 h-6" />}
               title="Belum ada case dipilih"
               description="Pilih salah satu laporan case di panel kiri untuk melihat pratinjau penerima efektif dan isi email HTML."
             />
           ) : (
-            <div className="space-y-3">
-              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2 text-xs">
+            <div className="flex flex-col flex-1 gap-3 min-h-0">
+              <div className="shrink-0 rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[var(--muted)]">Mode Pengiriman:</span>
                   <span
@@ -868,7 +879,7 @@ export function EmailSenderView({
               </div>
 
               {previewQ.isFetching && !preview ? (
-                <div className="h-[460px] flex items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)] text-xs text-[var(--muted)]">
+                <div className="flex-1 min-h-[500px] flex items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--surface-2)] text-xs text-[var(--muted)]">
                   Menyiapkan pratinjau email...
                 </div>
               ) : preview?.htmlBody ? (
@@ -876,7 +887,7 @@ export function EmailSenderView({
                   title="Pratinjau Email HTML"
                   sandbox=""
                   srcDoc={preview.htmlBody}
-                  className="w-full h-[500px] rounded-xl border border-[var(--line-strong)] bg-white"
+                  className="w-full flex-1 min-h-[500px] rounded-xl border border-[var(--line-strong)] bg-white"
                 />
               ) : null}
             </div>

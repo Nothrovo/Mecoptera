@@ -80,20 +80,26 @@ export function Topbar({
         <div
           role="group"
           aria-label="Pilih Workspace"
-          className="h-[36px] inline-flex items-center p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]"
+          className="h-[36px] inline-flex items-center p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
         >
           {(['asoc', 'soc', 'poc'] as const).map((ws) => {
             const active = workspace === ws;
+            const activeCls =
+              ws === 'soc'
+                ? 'bg-[var(--indigo-bg)] text-[var(--indigo)] border-[var(--indigo-line)] shadow-xs'
+                : ws === 'poc'
+                  ? 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)] shadow-xs'
+                  : 'bg-[var(--sky-pill-bg)] text-[var(--sky-pill-ink)] border-[var(--sky-pill-line)] shadow-xs';
             return (
               <button
                 key={ws}
                 type="button"
                 aria-pressed={active}
                 onClick={() => onSwitchWorkspace(ws)}
-                className={`h-full px-3 inline-flex items-center justify-center rounded-md text-xs font-semibold transition-colors ${
+                className={`h-full px-3 inline-flex items-center justify-center rounded-md border text-xs font-semibold transition-colors ${
                   active
-                    ? 'bg-[var(--surface)] text-[var(--ws-accent-text)] shadow-xs'
-                    : 'text-[var(--muted)] hover:text-[var(--text)]'
+                    ? activeCls
+                    : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
                 }`}
               >
                 {ws.toUpperCase()}

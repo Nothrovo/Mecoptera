@@ -561,7 +561,7 @@ export function RunInspectorDrawer({
       {data && (
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
           {/* Main Pane: Summary Bar + Banners + Restored Horizontal Flowchart */}
-          <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain p-4 lg:p-5 space-y-4">
+          <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain [contain:layout_style] p-4 lg:p-5 space-y-4">
             {/* Summary Bar */}
             <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -734,11 +734,11 @@ export function RunInspectorDrawer({
             className={`relative shrink-0 overflow-hidden flex flex-col min-h-0 bg-[var(--surface-solid)] ${
               isResizingRightbar
                 ? 'transition-none select-none'
-                : 'transition-[width,max-height,opacity,transform,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+                : 'transition-[width,max-height,opacity,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
             } ${
               isRightbarOpen
-                ? 'w-full max-h-[50vh] lg:max-h-none opacity-100 translate-x-0 border-t lg:border-t-0 lg:border-l border-[var(--line)] shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.45)]'
-                : 'w-full max-h-0 lg:max-h-none opacity-0 lg:translate-x-4 pointer-events-none border-transparent shadow-none'
+                ? 'w-full max-h-[50vh] lg:max-h-none opacity-100 border-t lg:border-t-0 lg:border-l border-[var(--line)] shadow-[-8px_0_24px_-12px_rgba(0,0,0,0.45)]'
+                : 'w-full max-h-0 lg:max-h-none opacity-0 pointer-events-none border-transparent shadow-none'
             }`}
           >
             {isDesktopLg && isRightbarOpen && (
@@ -754,7 +754,7 @@ export function RunInspectorDrawer({
                 onPointerDown={startRightbarResize}
                 onDoubleClick={resetRightbarWidth}
                 onKeyDown={onRightbarHandleKeyDown}
-                className="hidden lg:flex group absolute inset-y-0 left-0 z-30 w-2.5 -ml-1 cursor-col-resize items-center justify-center touch-none focus-visible:outline-none"
+                className="hidden lg:flex group absolute inset-y-0 left-0 z-30 w-2.5 cursor-col-resize items-center justify-center touch-none focus-visible:outline-none"
               >
                 <span
                   className={`w-1 h-12 rounded-full transition-colors duration-150 ${

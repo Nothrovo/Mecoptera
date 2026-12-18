@@ -3,6 +3,7 @@ import {
   Component,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -171,14 +172,16 @@ export function EmptyState({
   title,
   description,
   action,
+  className = '',
 }: {
   icon: ReactNode;
   title: string;
   description: string;
   action?: ReactNode;
+  className?: string;
 }) {
   return (
-    <div className="rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)] py-10 px-6 text-center flex flex-col items-center gap-2">
+    <div className={`rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--surface-2)] py-10 px-6 text-center flex flex-col items-center gap-2 ${className}`}>
       <div className="w-10 h-10 rounded-full bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] flex items-center justify-center">
         {icon}
       </div>
@@ -242,7 +245,8 @@ export function NativeDialog({
   const pressedOutsideRef = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
-  const [shouldRender, setShouldRender] = useState(open);
+  const [keepMounted, setKeepMounted] = useState(open);
+  const renderChildren = open || keepMounted;
 
   const effectiveClosedBy = preventClose ? 'none' : closedBy;
 
@@ -259,7 +263,7 @@ export function NativeDialog({
   const closeAnimated = useCallback(
     async (el: HTMLDialogElement) => {
       if (!el.open) {
-        if (!openRef.current) setShouldRender(false);
+        if (!openRef.current) setKeepMounted(false);
         return;
       }
       if (!supportsTopLayerExit()) {
@@ -271,31 +275,31 @@ export function NativeDialog({
         }
         el.removeAttribute('data-closing');
         if (el.open) el.close();
-        setShouldRender(false);
+        setKeepMounted(false);
         return;
       }
       el.close();
       await waitForExitAnimations(el);
       if (!openRef.current && !el.open) {
-        setShouldRender(false);
+        setKeepMounted(false);
       }
     },
     [waitForExitAnimations],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
     if (open) {
       el.removeAttribute('data-closing');
-      setShouldRender(true);
+      setKeepMounted(true);
       if (!el.open) {
         el.showModal();
       }
     } else if (el.open) {
       void closeAnimated(el);
     } else {
-      setShouldRender(false);
+      setKeepMounted(false);
     }
   }, [open, closeAnimated]);
 
@@ -332,7 +336,7 @@ export function NativeDialog({
       onClose();
     } else if (el) {
       void waitForExitAnimations(el).then(() => {
-        if (!openRef.current && !el.open) setShouldRender(false);
+        if (!openRef.current && !el.open) setKeepMounted(false);
       });
     }
   };
@@ -387,7 +391,7 @@ export function NativeDialog({
       className={`mecoptera-dialog mecoptera-dialog--${variant} ${panelClassName}`}
       {...({ closedby: supportsTopLayerExit() ? effectiveClosedBy : 'none' } as Record<string, string>)}
     >
-      {shouldRender ? children : null}
+      {renderChildren ? children : null}
     </dialog>
   );
 }
@@ -541,7 +545,7 @@ export function SlideDrawer({
       variant="drawer"
       dataResizing={isResizing}
       style={resizable && !isMobile ? { width: `${drawerWidth}px`, maxWidth: `${effectiveMaxWidthPx}px` } : undefined}
-      panelClassName={`relative h-full w-full ${widthCls} bg-[var(--surface-solid)] backdrop-blur-2xl border-l border-[var(--line)] shadow-2xl ${isResizing ? 'select-none' : ''}`}
+      panelClassName={`h-full w-full ${widthCls} bg-[var(--surface-solid)] border-l border-[var(--line)] shadow-2xl ${isResizing ? 'select-none' : ''}`}
     >
       {resizable && !isMobile && (
         <div
@@ -556,7 +560,7 @@ export function SlideDrawer({
           onPointerDown={startResize}
           onDoubleClick={resetWidth}
           onKeyDown={onHandleKeyDown}
-          className="hidden sm:flex group absolute inset-y-0 left-0 z-30 w-3 -ml-1.5 cursor-col-resize items-center justify-center touch-none focus-visible:outline-none"
+          className="hidden sm:flex group absolute inset-y-0 left-0 z-30 w-2.5 cursor-col-resize items-center justify-center touch-none focus-visible:outline-none"
         >
           <span
             className={`w-1 h-12 rounded-full transition-colors duration-150 ${

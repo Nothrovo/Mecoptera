@@ -681,39 +681,58 @@ export function QueueView({
         {/* Left group */}
         <div className="flex flex-wrap items-center gap-2">
           {workspace !== 'soc' && (
-            <div className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]">
-              {(['reporting', 'repeating'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => switchGlobalMode(m)}
-                  className={`h-[34px] px-3 rounded-md text-xs font-semibold transition-colors ${
-                    batchMode === m
-                      ? 'bg-[var(--surface)] text-[var(--ws-accent-text)] shadow-xs'
-                      : 'text-[var(--muted)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {m === 'reporting' ? 'Reporting' : 'Repeating'}
-                </button>
-              ))}
+            <div
+              role="group"
+              aria-label="Mode Pipeline"
+              className="inline-flex p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
+            >
+              {(['reporting', 'repeating'] as const).map((m) => {
+                const active = batchMode === m;
+                const activeCls =
+                  m === 'repeating'
+                    ? 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)] shadow-xs'
+                    : 'bg-[var(--sky-pill-bg)] text-[var(--sky-pill-ink)] border-[var(--sky-pill-line)] shadow-xs';
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => switchGlobalMode(m)}
+                    className={`h-[34px] px-3 rounded-md border text-xs font-semibold transition-colors ${
+                      active
+                        ? activeCls
+                        : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
+                    }`}
+                  >
+                    {m === 'reporting' ? 'Reporting' : 'Repeating'}
+                  </button>
+                );
+              })}
             </div>
           )}
 
           <div
-            className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]"
+            role="group"
+            aria-label="Pilih Node GPU"
+            className="inline-flex p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
             title={activeGPUPreset ? `Preset aktif: ${activeGPUPreset.name}` : 'Pilih node GPU'}
           >
-            {activeGPUs.map((g) => {
+            {activeGPUs.map((g, idx) => {
               const active = selectedGPU === g.id;
+              const isSecondary = g.id.toLowerCase().includes('gtx') || idx > 0;
+              const activeCls = isSecondary
+                ? 'bg-[var(--violet-bg)] text-[var(--violet)] border-[var(--violet-line)] shadow-xs'
+                : 'bg-[var(--sky-pill-bg)] text-[var(--sky-pill-ink)] border-[var(--sky-pill-line)] shadow-xs';
               return (
                 <button
                   key={g.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setSelectedGPU(g.id)}
-                  className={`h-[34px] px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  className={`h-[34px] px-3 rounded-md border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
                     active
-                      ? 'bg-[var(--surface)] text-[var(--ws-accent-text)] shadow-xs'
-                      : 'text-[var(--muted)] hover:text-[var(--text)]'
+                      ? activeCls
+                      : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
                   }`}
                 >
                   <Cpu className="w-3.5 h-3.5" />
@@ -723,29 +742,35 @@ export function QueueView({
             })}
           </div>
 
-          <div className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]">
+          <div
+            role="group"
+            aria-label="Mode Eksekusi"
+            className="inline-flex p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
+          >
             <button
               type="button"
+              aria-pressed={!effectiveDryRun}
               disabled={sandboxMode}
               onClick={() => {
                 setDryRunOverride(false);
                 setForceLiveAi(false);
               }}
-              className={`h-[34px] px-3 rounded-md text-xs font-semibold transition-colors disabled:opacity-45 ${
+              className={`h-[34px] px-3 rounded-md border text-xs font-semibold transition-colors disabled:opacity-45 ${
                 !effectiveDryRun
-                  ? 'bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)]'
-                  : 'text-[var(--muted)] hover:text-[var(--text)]'
+                  ? 'bg-[var(--green-bg)] text-[var(--green)] border-[var(--green-line)] shadow-xs'
+                  : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
               }`}
             >
               Live
             </button>
             <button
               type="button"
+              aria-pressed={effectiveDryRun}
               onClick={() => setDryRunOverride(true)}
-              className={`h-[34px] px-3 rounded-md text-xs font-semibold transition-colors ${
+              className={`h-[34px] px-3 rounded-md border text-xs font-semibold transition-colors ${
                 effectiveDryRun
-                  ? 'bg-[var(--amber-bg)] text-[var(--amber)] border border-[var(--amber-line)]'
-                  : 'text-[var(--muted)] hover:text-[var(--text)]'
+                  ? 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)] shadow-xs'
+                  : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
               }`}
             >
               Dry Run

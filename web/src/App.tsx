@@ -380,6 +380,12 @@ export function App() {
       <>
         <GlacierSnowCanvas enabled={!reducedEffects} />
         <LoginView
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          healthStatus={{
+            status: healthQ.isError ? 'offline' : healthQ.isLoading ? 'checking' : 'online',
+            sandboxMode: healthQ.data?.sandboxMode ?? false,
+          }}
           onSuccess={() => {
             void qc.invalidateQueries({ queryKey: ['auth-me'] });
           }}

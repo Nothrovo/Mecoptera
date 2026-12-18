@@ -24,7 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   avatarUrlForUser,
   createUser,
@@ -62,8 +62,29 @@ import { AIPresetManager } from '../components/studio/AIPresetManager';
 import { SectionCard, StatusPill, UserAvatar } from '../components/ui/Primitives';
 
 type SettingsTab = 'runtime' | 'tenants' | 'wazuh' | 'vault' | 'gpu' | 'users';
+type RuntimeSubTab = 'services' | 'retention' | 'drive' | 'sheets';
 
 const VALID_SETTINGS_TABS: SettingsTab[] = ['runtime', 'tenants', 'wazuh', 'vault', 'gpu', 'users'];
+
+const RUNTIME_SUB_TABS: Array<{ key: RuntimeSubTab; label: string }> = [
+  { key: 'services', label: 'Runtime & Layanan' },
+  { key: 'retention', label: 'Auto-Retention' },
+  { key: 'drive', label: 'Google Drive' },
+  { key: 'sheets', label: 'Google Sheets' },
+];
+
+function wsSwitchBtnClass(ws: 'asoc' | 'soc' | 'poc', active: boolean): string {
+  if (!active) {
+    return 'border border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60';
+  }
+  if (ws === 'soc') {
+    return 'border bg-[var(--indigo-bg)] text-[var(--indigo)] border-[var(--indigo-line)] shadow-xs';
+  }
+  if (ws === 'poc') {
+    return 'border bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)] shadow-xs';
+  }
+  return 'border bg-[var(--sky-pill-bg)] text-[var(--sky-pill-ink)] border-[var(--sky-pill-line)] shadow-xs';
+}
 
 const DEFAULT_MTTD_COLUMNS: SheetColumnConfig[] = [
   { id: 'col_date', header: 'Tanggal', source: 'date_wib' },
@@ -231,6 +252,9 @@ export function SettingsView({
     pocIrisVerifyTls: true,
   });
   const [storageWs, setStorageWs] = useState<'asoc' | 'soc' | 'poc'>('asoc');
+  const [runtimeSubTab, setRuntimeSubTab] = useState<RuntimeSubTab>('services');
+  const [irisWs, setIrisWs] = useState<'asoc' | 'soc' | 'poc'>('asoc');
+  const runtimeTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [sheetId, setSheetId] = useState('');
   const [sheetName, setSheetName] = useState('MTTD');
   const [sheetCols, setSheetCols] = useState<SheetColumnConfig[]>(() =>
@@ -831,340 +855,395 @@ export function SettingsView({
         <div className="lg:col-span-9 space-y-4">
           {/* TAB 1: WORKSPACE & RUNTIME */}
           {tab === 'runtime' && (
-            <>
-              <SectionCard
-                title="Runtime Global"
-                action={
-                  <button
-                    type="button"
-                    disabled={runtimeMut.isPending}
-                    onClick={() => runtimeMut.mutate({ sandboxMode: !sandboxMode })}
-                    className={`h-[36px] px-3.5 rounded-lg border text-xs font-semibold ${
-                      sandboxMode
-                        ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
-                        : 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]'
-                    }`}
-                  >
-                    {sandboxMode ? 'Beralih ke LIVE Production' : 'Aktifkan Sandbox Global'}
-                  </button>
-                }
+            <div className="space-y-4">
+              {/* Compact Horizontal Sub-Tabs */}
+              <div
+                role="tablist"
+                aria-label="Sub-menu Workspace dan Runtime"
+                className="flex items-center gap-1 overflow-x-auto p-1 rounded-xl bg-[var(--switch-track)] border border-[var(--line-strong)]"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="font-semibold text-[var(--text-2)]">Deadline Approval (WIB)</span>
-                    <input
-                      type="text"
-                      value={rtForm.approvalDeadlineWib}
-                      onChange={(e) => setRtForm((p) => ({ ...p, approvalDeadlineWib: e.target.value }))}
-                      className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                    />
-                  </label>
-                  <div className="space-y-1">
-                    <label className="space-y-1 block">
-                      <span className="font-semibold text-[var(--text-2)] flex items-center justify-between gap-2">
-                        <span>DFIR-IRIS ASOC Base URL</span>
-                        <button
-                          type="button"
-                          disabled={testingIrisWs !== null}
-                          onClick={() => void handleTestIris('asoc')}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[11px] font-semibold text-[var(--ws-accent-text)] hover:opacity-90 disabled:opacity-50"
-                        >
-                          <PlugZap className="w-3 h-3" />
-                          {testingIrisWs === 'asoc' ? 'Menguji...' : 'Test IRIS ASOC'}
-                        </button>
-                      </span>
-                      <input
-                        type="text"
-                        value={rtForm.irisBaseUrl}
-                        onChange={(e) => setRtForm((p) => ({ ...p, irisBaseUrl: e.target.value }))}
-                        placeholder="https://iris-asoc.example.com"
-                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)] pt-0.5">
-                      <input
-                        type="checkbox"
-                        checked={rtForm.irisVerifyTls}
-                        onChange={(e) => {
-                          setRtForm((p) => ({ ...p, irisVerifyTls: e.target.checked }));
-                          setIrisTestResults((prev) => ({ ...prev, asoc: undefined }));
-                        }}
-                      />
-                      <span>Verifikasi Sertifikat TLS (HTTPS Strict)</span>
-                    </label>
-                    <p className="text-[11px] text-[var(--muted)] pl-5">
-                      Nonaktifkan jika mengakses DFIR-IRIS ASOC via IP internal atau sertifikat self-signed / kedaluwarsa.
-                    </p>
-                    {irisTestResults.asoc && (
-                      <div
-                        className={`text-[11px] font-mono-tabular px-2 py-1 rounded border ${
-                          irisTestResults.asoc.ok
-                            ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
-                            : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
-                        }`}
-                      >
-                        {irisTestResults.asoc.ok
-                          ? `Terhubung · DFIR-IRIS ${irisTestResults.asoc.apiVersion.toUpperCase()} (${irisTestResults.asoc.irisVersion || 'OK'}) · ${irisTestResults.asoc.latencyMs} ms`
-                          : irisTestResults.asoc.error || 'Koneksi IRIS ASOC gagal'}
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="space-y-1 block">
-                      <span className="font-semibold text-[var(--text-2)] flex items-center justify-between gap-2">
-                        <span>DFIR-IRIS SOC Base URL</span>
-                        <button
-                          type="button"
-                          disabled={testingIrisWs !== null}
-                          onClick={() => void handleTestIris('soc')}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[11px] font-semibold text-[var(--ws-accent-text)] hover:opacity-90 disabled:opacity-50"
-                        >
-                          <PlugZap className="w-3 h-3" />
-                          {testingIrisWs === 'soc' ? 'Menguji...' : 'Test IRIS SOC'}
-                        </button>
-                      </span>
-                      <input
-                        type="text"
-                        value={rtForm.socIrisBaseUrl}
-                        onChange={(e) => setRtForm((p) => ({ ...p, socIrisBaseUrl: e.target.value }))}
-                        placeholder="https://iris-soc.example.com"
-                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)] pt-0.5">
-                      <input
-                        type="checkbox"
-                        checked={rtForm.socIrisVerifyTls}
-                        onChange={(e) => {
-                          setRtForm((p) => ({ ...p, socIrisVerifyTls: e.target.checked }));
-                          setIrisTestResults((prev) => ({ ...prev, soc: undefined }));
-                        }}
-                      />
-                      <span>Verifikasi Sertifikat TLS (HTTPS Strict)</span>
-                    </label>
-                    <p className="text-[11px] text-[var(--muted)] pl-5">
-                      Nonaktifkan jika mengakses DFIR-IRIS SOC via IP internal atau sertifikat self-signed / kedaluwarsa.
-                    </p>
-                    {irisTestResults.soc && (
-                      <div
-                        className={`text-[11px] font-mono-tabular px-2 py-1 rounded border ${
-                          irisTestResults.soc.ok
-                            ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
-                            : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
-                        }`}
-                      >
-                        {irisTestResults.soc.ok
-                          ? `Terhubung · DFIR-IRIS ${irisTestResults.soc.apiVersion.toUpperCase()} (${irisTestResults.soc.irisVersion || 'OK'}) · ${irisTestResults.soc.latencyMs} ms`
-                          : irisTestResults.soc.error || 'Koneksi IRIS SOC gagal'}
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="space-y-1 block">
-                      <span className="font-semibold text-[var(--text-2)] flex items-center justify-between gap-2">
-                        <span>DFIR-IRIS POC Base URL</span>
-                        <button
-                          type="button"
-                          disabled={testingIrisWs !== null}
-                          onClick={() => void handleTestIris('poc')}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[11px] font-semibold text-[var(--ws-accent-text)] hover:opacity-90 disabled:opacity-50"
-                        >
-                          <PlugZap className="w-3 h-3" />
-                          {testingIrisWs === 'poc' ? 'Menguji...' : 'Test IRIS POC'}
-                        </button>
-                      </span>
-                      <input
-                        type="text"
-                        value={rtForm.pocIrisBaseUrl}
-                        onChange={(e) => setRtForm((p) => ({ ...p, pocIrisBaseUrl: e.target.value }))}
-                        placeholder="https://iris-poc.example.com"
-                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)] pt-0.5">
-                      <input
-                        type="checkbox"
-                        checked={rtForm.pocIrisVerifyTls}
-                        onChange={(e) => {
-                          setRtForm((p) => ({ ...p, pocIrisVerifyTls: e.target.checked }));
-                          setIrisTestResults((prev) => ({ ...prev, poc: undefined }));
-                        }}
-                      />
-                      <span>Verifikasi Sertifikat TLS (HTTPS Strict)</span>
-                    </label>
-                    <p className="text-[11px] text-[var(--muted)] pl-5">
-                      Nonaktifkan jika mengakses DFIR-IRIS POC via IP internal atau sertifikat self-signed / kedaluwarsa.
-                    </p>
-                    {irisTestResults.poc && (
-                      <div
-                        className={`text-[11px] font-mono-tabular px-2 py-1 rounded border ${
-                          irisTestResults.poc.ok
-                            ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
-                            : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
-                        }`}
-                      >
-                        {irisTestResults.poc.ok
-                          ? `Terhubung · DFIR-IRIS ${irisTestResults.poc.apiVersion.toUpperCase()} (${irisTestResults.poc.irisVersion || 'OK'}) · ${irisTestResults.poc.latencyMs} ms`
-                          : irisTestResults.poc.error || 'Koneksi IRIS POC gagal'}
-                      </div>
-                    )}
-                  </div>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-[var(--text-2)]">IP-Intel Sidecar URL</span>
-                    <input
-                      type="text"
-                      value={rtForm.ipIntelUrl}
-                      onChange={(e) => setRtForm((p) => ({ ...p, ipIntelUrl: e.target.value }))}
-                      className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-[var(--text-2)]">Neuroptera Web URL</span>
-                    <input
-                      type="text"
-                      value={rtForm.neuropteraBaseUrl}
-                      onChange={(e) => setRtForm((p) => ({ ...p, neuropteraBaseUrl: e.target.value }))}
-                      className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold text-[var(--text-2)]">Gotenberg PDF URL</span>
-                    <input
-                      type="text"
-                      value={rtForm.gotenbergUrl}
-                      onChange={(e) => setRtForm((p) => ({ ...p, gotenbergUrl: e.target.value }))}
-                      className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                    />
-                  </label>
-                  <div className="sm:col-span-2 pt-1">
+                {RUNTIME_SUB_TABS.map((st, idx) => {
+                  const selected = runtimeSubTab === st.key;
+                  return (
                     <button
+                      key={st.key}
+                      ref={(el) => {
+                        runtimeTabRefs.current[idx] = el;
+                      }}
                       type="button"
-                      disabled={runtimeMut.isPending}
-                      onClick={() => runtimeMut.mutate(rtForm)}
-                      className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
+                      role="tab"
+                      id={`runtime-tab-${st.key}`}
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setRuntimeSubTab(st.key)}
+                      onKeyDown={(e) => {
+                        let nextIdx = idx;
+                        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % RUNTIME_SUB_TABS.length;
+                        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + RUNTIME_SUB_TABS.length) % RUNTIME_SUB_TABS.length;
+                        else if (e.key === 'Home') nextIdx = 0;
+                        else if (e.key === 'End') nextIdx = RUNTIME_SUB_TABS.length - 1;
+                        else return;
+                        e.preventDefault();
+                        setRuntimeSubTab(RUNTIME_SUB_TABS[nextIdx].key);
+                        runtimeTabRefs.current[nextIdx]?.focus();
+                      }}
+                      className={`relative shrink-0 h-[34px] px-3.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        selected
+                          ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)] shadow-xs after:content-[""] after:absolute after:inset-x-2.5 after:bottom-0 after:border-b-2 after:border-[var(--ws-accent)]'
+                          : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]/60'
+                      }`}
                     >
-                      <Save className="w-3.5 h-3.5" />
-                      Simpan Runtime
+                      {st.label}
                     </button>
-                  </div>
-                </div>
-              </SectionCard>
+                  );
+                })}
+              </div>
 
-              <SectionCard
-                title="Auto-Retention Database"
-                subtitle="Atur pembersihan otomatis payload step AI & raw alert run yang sudah selesai agar ukuran PostgreSQL tetap ramping."
-              >
-                <div className="space-y-3 text-xs">
-                  <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)] cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-[var(--text)]">Aktifkan Pembersihan Otomatis</div>
-                      <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                        Sweep otomatis berjalan setelah startup dan sesuai interval jam di bawah. Arsip laporan (<code>history_entries</code>), indeks actor (<code>case_indicators</code>), dan <code>audit_logs</code> tetap dipertahankan utuh.
+              {runtimeSubTab === 'services' && (
+                <div role="tabpanel" aria-labelledby="runtime-tab-services">
+                  <SectionCard
+                    title="Runtime Global & Koneksi Layanan"
+                    action={
+                      <button
+                        type="button"
+                        disabled={runtimeMut.isPending}
+                        onClick={() => runtimeMut.mutate({ sandboxMode: !sandboxMode })}
+                        className={`h-[34px] px-3.5 rounded-lg border text-xs font-semibold ${
+                          sandboxMode
+                            ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
+                            : 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]'
+                        }`}
+                      >
+                        {sandboxMode ? 'Beralih ke LIVE Production' : 'Aktifkan Sandbox Global'}
+                      </button>
+                    }
+                  >
+                    <div className="space-y-4 text-xs">
+                      {/* Row 1: Approval Deadline */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">Deadline Approval (WIB)</span>
+                          <input
+                            type="text"
+                            value={rtForm.approvalDeadlineWib}
+                            onChange={(e) => setRtForm((p) => ({ ...p, approvalDeadlineWib: e.target.value }))}
+                            className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                        <div className="sm:col-span-2 px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] text-[11px] text-[var(--muted)]">
+                          Mode saat ini:{' '}
+                          <strong className={sandboxMode ? 'text-[var(--amber)]' : 'text-[var(--green)]'}>
+                            {sandboxMode ? 'SANDBOX (Simulasi)' : 'LIVE Production'}
+                          </strong>
+                          {' · '}
+                          Batas waktu approval otomatis harian mengikuti WIB di samping.
+                        </div>
+                      </div>
+
+                      {/* Row 2: Unified DFIR-IRIS Connection per Workspace */}
+                      {(() => {
+                        const irisUrlVal =
+                          irisWs === 'soc'
+                            ? rtForm.socIrisBaseUrl
+                            : irisWs === 'poc'
+                              ? rtForm.pocIrisBaseUrl
+                              : rtForm.irisBaseUrl;
+                        const irisVerifyVal =
+                          irisWs === 'soc'
+                            ? rtForm.socIrisVerifyTls
+                            : irisWs === 'poc'
+                              ? rtForm.pocIrisVerifyTls
+                              : rtForm.irisVerifyTls;
+                        const activeResult = irisTestResults[irisWs];
+                        return (
+                          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] p-3.5 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <div className="font-bold text-[var(--text)]">Koneksi DFIR-IRIS per Workspace</div>
+                                <div className="text-[11px] text-[var(--muted)]">
+                                  Pilih workspace untuk mengatur Base URL, TLS strict, dan menguji koneksi DFIR-IRIS.
+                                </div>
+                              </div>
+                              <div
+                                role="group"
+                                aria-label="Pilih Workspace DFIR-IRIS"
+                                className="inline-flex rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)] p-0.5 gap-0.5"
+                              >
+                                {(['asoc', 'soc', 'poc'] as const).map((ws) => {
+                                  const configured =
+                                    ws === 'soc'
+                                      ? Boolean(rtForm.socIrisBaseUrl.trim())
+                                      : ws === 'poc'
+                                        ? Boolean(rtForm.pocIrisBaseUrl.trim())
+                                        : Boolean(rtForm.irisBaseUrl.trim());
+                                  const active = irisWs === ws;
+                                  return (
+                                    <button
+                                      key={ws}
+                                      type="button"
+                                      aria-pressed={active}
+                                      onClick={() => setIrisWs(ws)}
+                                      className={`px-3 py-1 rounded-md text-xs font-semibold uppercase inline-flex items-center gap-1.5 transition-colors ${wsSwitchBtnClass(
+                                        ws,
+                                        active,
+                                      )}`}
+                                    >
+                                      <span>{ws}</span>
+                                      {configured && (
+                                        <span className="text-[10px] font-mono-tabular opacity-80" title="URL terisi">
+                                          ✓
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                              <label className="md:col-span-9 space-y-1">
+                                <span className="font-semibold text-[var(--text-2)]">
+                                  DFIR-IRIS {irisWs.toUpperCase()} Base URL
+                                </span>
+                                <input
+                                  type="text"
+                                  value={irisUrlVal}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setRtForm((p) =>
+                                      irisWs === 'soc'
+                                        ? { ...p, socIrisBaseUrl: val }
+                                        : irisWs === 'poc'
+                                          ? { ...p, pocIrisBaseUrl: val }
+                                          : { ...p, irisBaseUrl: val },
+                                    );
+                                  }}
+                                  placeholder={`https://iris-${irisWs}.example.com`}
+                                  className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
+                                />
+                              </label>
+                              <div className="md:col-span-3">
+                                <button
+                                  type="button"
+                                  disabled={testingIrisWs !== null}
+                                  onClick={() => void handleTestIris(irisWs)}
+                                  className="w-full h-[36px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-xs font-semibold text-[var(--ws-accent-text)] hover:opacity-90 disabled:opacity-50"
+                                >
+                                  <PlugZap className="w-3.5 h-3.5" />
+                                  {testingIrisWs === irisWs ? 'Menguji...' : `Test IRIS ${irisWs.toUpperCase()}`}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-[var(--text-2)]">
+                                <input
+                                  type="checkbox"
+                                  checked={irisVerifyVal}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setRtForm((p) =>
+                                      irisWs === 'soc'
+                                        ? { ...p, socIrisVerifyTls: checked }
+                                        : irisWs === 'poc'
+                                          ? { ...p, pocIrisVerifyTls: checked }
+                                          : { ...p, irisVerifyTls: checked },
+                                    );
+                                    setIrisTestResults((prev) => ({ ...prev, [irisWs]: undefined }));
+                                  }}
+                                />
+                                <span>Verifikasi Sertifikat TLS ({irisWs.toUpperCase()} HTTPS Strict)</span>
+                              </label>
+                              <span className="text-[11px] text-[var(--muted)]">
+                                Nonaktifkan bila memakai IP internal atau sertifikat self-signed.
+                              </span>
+                            </div>
+
+                            {activeResult && (
+                              <div
+                                className={`text-[11px] font-mono-tabular px-2.5 py-1.5 rounded-lg border ${
+                                  activeResult.ok
+                                    ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
+                                    : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
+                                }`}
+                              >
+                                {activeResult.ok
+                                  ? `Terhubung · DFIR-IRIS ${activeResult.apiVersion.toUpperCase()} (${activeResult.irisVersion || 'OK'}) · ${activeResult.latencyMs} ms`
+                                  : activeResult.error || `Koneksi IRIS ${irisWs.toUpperCase()} gagal`}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Row 3: Supporting Sidecar / Service URLs */}
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">IP-Intel Sidecar URL</span>
+                          <input
+                            type="text"
+                            value={rtForm.ipIntelUrl}
+                            onChange={(e) => setRtForm((p) => ({ ...p, ipIntelUrl: e.target.value }))}
+                            className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">Neuroptera Web URL</span>
+                          <input
+                            type="text"
+                            value={rtForm.neuropteraBaseUrl}
+                            onChange={(e) => setRtForm((p) => ({ ...p, neuropteraBaseUrl: e.target.value }))}
+                            className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">Gotenberg PDF URL</span>
+                          <input
+                            type="text"
+                            value={rtForm.gotenbergUrl}
+                            onChange={(e) => setRtForm((p) => ({ ...p, gotenbergUrl: e.target.value }))}
+                            className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          disabled={runtimeMut.isPending}
+                          onClick={() => runtimeMut.mutate(rtForm)}
+                          className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          Simpan Runtime
+                        </button>
                       </div>
                     </div>
-                    <input
-                      type="checkbox"
-                      checked={rtForm.autoRetentionEnabled}
-                      onChange={(e) => setRtForm((p) => ({ ...p, autoRetentionEnabled: e.target.checked }))}
-                      className="w-4 h-4 shrink-0"
-                    />
-                  </label>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <label className="space-y-1">
-                      <span className="font-semibold text-[var(--text-2)]">Retensi Step Payload (Hari)</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={3650}
-                        value={rtForm.stepPayloadRetentionDays}
-                        onChange={(e) =>
-                          setRtForm((p) => ({
-                            ...p,
-                            stepPayloadRetentionDays: Math.min(3650, Math.max(1, Number(e.target.value) || 30)),
-                          }))
-                        }
-                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-semibold text-[var(--text-2)]">Retensi Raw Alert Run Final (Hari)</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={3650}
-                        value={rtForm.rawAlertRetentionDays}
-                        onChange={(e) =>
-                          setRtForm((p) => ({
-                            ...p,
-                            rawAlertRetentionDays: Math.min(3650, Math.max(1, Number(e.target.value) || 30)),
-                          }))
-                        }
-                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-semibold text-[var(--text-2)]">Interval Sweep Otomatis (Jam)</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={168}
-                        value={rtForm.retentionSweepHours}
-                        onChange={(e) =>
-                          setRtForm((p) => ({
-                            ...p,
-                            retentionSweepHours: Math.min(168, Math.max(1, Number(e.target.value) || 6)),
-                          }))
-                        }
-                        className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={runtimeMut.isPending}
-                      onClick={() => runtimeMut.mutate(rtForm)}
-                      className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      Simpan Pengaturan Retensi
-                    </button>
-                    <button
-                      type="button"
-                      disabled={pruneNowMut.isPending}
-                      onClick={() => pruneNowMut.mutate()}
-                      className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] font-semibold"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      {pruneNowMut.isPending ? 'Membersihkan...' : 'Jalankan Prune Sekarang'}
-                    </button>
-                  </div>
+                  </SectionCard>
                 </div>
-              </SectionCard>
+              )}
 
-              <SectionCard
-                title={`Penyimpanan Google Drive — Laporan & Alert JSON (${storageWs.toUpperCase()})`}
-                action={
-                  <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                    {(['asoc', 'soc', 'poc'] as const).map((ws) => (
-                      <button
-                        key={ws}
-                        type="button"
-                        onClick={() => setStorageWs(ws)}
-                        className={`px-3 py-1 rounded-md font-semibold uppercase ${
-                          storageWs === ws
-                            ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
-                            : 'text-[var(--muted)] hover:text-[var(--text)]'
-                        }`}
-                      >
-                        {ws}
-                      </button>
-                    ))}
-                  </div>
-                }
-              >
+              {runtimeSubTab === 'retention' && (
+                <div role="tabpanel" aria-labelledby="runtime-tab-retention">
+                  <SectionCard
+                    title="Auto-Retention Database"
+                    subtitle="Atur pembersihan otomatis payload step AI & raw alert run yang sudah selesai agar ukuran PostgreSQL tetap ramping."
+                  >
+                    <div className="space-y-3 text-xs">
+                      <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--line)] bg-[var(--surface-2)] cursor-pointer">
+                        <div>
+                          <div className="font-semibold text-[var(--text)]">Aktifkan Pembersihan Otomatis</div>
+                          <div className="text-[11px] text-[var(--muted)] mt-0.5">
+                            Sweep otomatis berjalan setelah startup dan sesuai interval jam di bawah. Arsip laporan (<code>history_entries</code>), indeks actor (<code>case_indicators</code>), dan <code>audit_logs</code> tetap dipertahankan utuh.
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={rtForm.autoRetentionEnabled}
+                          onChange={(e) => setRtForm((p) => ({ ...p, autoRetentionEnabled: e.target.checked }))}
+                          className="w-4 h-4 shrink-0"
+                        />
+                      </label>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">Retensi Step Payload (Hari)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            value={rtForm.stepPayloadRetentionDays}
+                            onChange={(e) =>
+                              setRtForm((p) => ({
+                                ...p,
+                                stepPayloadRetentionDays: Math.min(3650, Math.max(1, Number(e.target.value) || 30)),
+                              }))
+                            }
+                            className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">Retensi Raw Alert Run Final (Hari)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            value={rtForm.rawAlertRetentionDays}
+                            onChange={(e) =>
+                              setRtForm((p) => ({
+                                ...p,
+                                rawAlertRetentionDays: Math.min(3650, Math.max(1, Number(e.target.value) || 30)),
+                              }))
+                            }
+                            className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-semibold text-[var(--text-2)]">Interval Sweep Otomatis (Jam)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={168}
+                            value={rtForm.retentionSweepHours}
+                            onChange={(e) =>
+                              setRtForm((p) => ({
+                                ...p,
+                                retentionSweepHours: Math.min(168, Math.max(1, Number(e.target.value) || 6)),
+                              }))
+                            }
+                            className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={runtimeMut.isPending}
+                          onClick={() => runtimeMut.mutate(rtForm)}
+                          className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          Simpan Pengaturan Retensi
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pruneNowMut.isPending}
+                          onClick={() => pruneNowMut.mutate()}
+                          className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] font-semibold"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {pruneNowMut.isPending ? 'Membersihkan...' : 'Jalankan Prune Sekarang'}
+                        </button>
+                      </div>
+                    </div>
+                  </SectionCard>
+                </div>
+              )}
+
+              {runtimeSubTab === 'drive' && (
+                <div role="tabpanel" aria-labelledby="runtime-tab-drive">
+                  <SectionCard
+                    title={`Penyimpanan Google Drive — Laporan & Alert JSON (${storageWs.toUpperCase()})`}
+                    action={
+                      <div className="inline-flex rounded-lg border border-[var(--line-strong)] bg-[var(--switch-track)] p-0.5 gap-0.5 text-xs">
+                        {(['asoc', 'soc', 'poc'] as const).map((ws) => (
+                          <button
+                            key={ws}
+                            type="button"
+                            aria-pressed={storageWs === ws}
+                            onClick={() => setStorageWs(ws)}
+                            className={`px-3 py-1 rounded-md font-semibold uppercase transition-colors ${wsSwitchBtnClass(
+                              ws,
+                              storageWs === ws,
+                            )}`}
+                          >
+                            {ws}
+                          </button>
+                        ))}
+                      </div>
+                    }
+                  >
                 <div className="space-y-4 text-xs">
                   <div className="px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] text-[var(--text-2)] flex items-start gap-2">
                     <FolderOpen className="w-4 h-4 shrink-0 text-[var(--ws-accent-text)] mt-0.5" />
@@ -1287,28 +1366,32 @@ export function SettingsView({
                   </div>
                 </div>
               </SectionCard>
+                </div>
+              )}
 
-              <SectionCard
-                title={`Google Sheets Tracker & Kolom Fleksibel (${storageWs.toUpperCase()})`}
-                action={
-                  <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
-                    {(['asoc', 'soc', 'poc'] as const).map((ws) => (
-                      <button
-                        key={ws}
-                        type="button"
-                        onClick={() => setStorageWs(ws)}
-                        className={`px-3 py-1 rounded-md font-semibold uppercase ${
-                          storageWs === ws
-                            ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
-                            : 'text-[var(--muted)] hover:text-[var(--text)]'
-                        }`}
-                      >
-                        {ws}
-                      </button>
-                    ))}
-                  </div>
-                }
-              >
+              {runtimeSubTab === 'sheets' && (
+                <div role="tabpanel" aria-labelledby="runtime-tab-sheets">
+                  <SectionCard
+                    title={`Google Sheets Tracker & Kolom Fleksibel (${storageWs.toUpperCase()})`}
+                    action={
+                      <div className="inline-flex rounded-lg border border-[var(--line-strong)] bg-[var(--switch-track)] p-0.5 gap-0.5 text-xs">
+                        {(['asoc', 'soc', 'poc'] as const).map((ws) => (
+                          <button
+                            key={ws}
+                            type="button"
+                            aria-pressed={storageWs === ws}
+                            onClick={() => setStorageWs(ws)}
+                            className={`px-3 py-1 rounded-md font-semibold uppercase transition-colors ${wsSwitchBtnClass(
+                              ws,
+                              storageWs === ws,
+                            )}`}
+                          >
+                            {ws}
+                          </button>
+                        ))}
+                      </div>
+                    }
+                  >
                 <div className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                     <label className="sm:col-span-2 space-y-1">
@@ -1387,11 +1470,11 @@ export function SettingsView({
                       </div>
                     </div>
 
-                    <div className="space-y-2">
+                    <div className="space-y-1.5 max-h-[340px] overflow-y-auto overscroll-contain pr-1">
                       {sheetCols.map((col, idx) => (
                         <div
                           key={`${col.id}-${idx}`}
-                          className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center p-2 rounded-lg border border-[var(--line)] bg-[var(--surface)]"
+                          className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-center p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)]"
                         >
                           <div className="lg:col-span-1 flex items-center gap-1.5 font-mono-tabular font-bold text-[var(--ws-accent-text)]">
                             <span className="inline-flex items-center justify-center w-6 h-6 rounded bg-[var(--ws-accent-soft)] border border-[var(--ws-accent-line)]">
@@ -1595,7 +1678,9 @@ export function SettingsView({
                   </div>
                 </div>
               </SectionCard>
-            </>
+                </div>
+              )}
+            </div>
           )}
 
           {/* TAB 2: TENANT & COUNTER */}
@@ -1604,11 +1689,12 @@ export function SettingsView({
               <SectionCard
                 title={`Daftar Tenant & Routing ${tenantWs.toUpperCase()}`}
                 action={
-                  <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5 text-xs">
+                  <div className="inline-flex rounded-lg border border-[var(--line-strong)] bg-[var(--switch-track)] p-0.5 gap-0.5 text-xs">
                     {(['asoc', 'soc', 'poc'] as const).map((ws) => (
                       <button
                         key={ws}
                         type="button"
+                        aria-pressed={tenantWs === ws}
                         onClick={() => {
                           setTenantWs(ws);
                           setEditingTenantKey(null);
@@ -1619,11 +1705,10 @@ export function SettingsView({
                           setNewTenRaw('');
                           setNewTenEmails('');
                         }}
-                        className={`px-3 py-1 rounded-md font-semibold uppercase ${
-                          tenantWs === ws
-                            ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
-                            : 'text-[var(--muted)] hover:text-[var(--text)]'
-                        }`}
+                        className={`px-3 py-1 rounded-md font-semibold uppercase transition-colors ${wsSwitchBtnClass(
+                          ws,
+                          tenantWs === ws,
+                        )}`}
                       >
                         {ws}
                       </button>
