@@ -167,6 +167,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
     let stars: StarParticle[] = [];
     let clouds: CloudWisp[] = [];
     let nextFireworkAt = 0;
+    let lastFireworkTickAt = 0;
     const companionTimers = new Set<number>();
 
     const clearTimers = () => {
@@ -405,7 +406,6 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
 
     let rafId = 0;
     let lastFrameAt = 0;
-    let lastFireworkTickAt = 0;
     const FRAME_INTERVAL_MS = 1000 / 30;
 
     const tick = (now: number) => {
