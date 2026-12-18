@@ -264,7 +264,17 @@ func TestGoogleOAuthRefreshDriveAndSheets(t *testing.T) {
 		case "/upload/drive/v3/files/file-99":
 			drivePatchCalls.Add(1)
 			_, _ = w.Write([]byte(`{"id":"file-99","webViewLink":"https://drive.google.com/file/d/file-99/view"}`))
-		case "/v4/spreadsheets/sheet123/values/MTTD!A:I:append":
+		case "/v4/spreadsheets/sheet123/values/MTTD!A:I":
+			if r.Method != http.MethodGet {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			_, _ = w.Write([]byte(`{"values":[["Tanggal","Wazuh ID","Tenant","Wazuh TS","Detected TS","IRIS","Closed","MTTD","MTTR"]]}`))
+		case "/v4/spreadsheets/sheet123/values/MTTD!A2:I2":
+			if r.Method != http.MethodPut {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
 			sheetsAppendCalls.Add(1)
 			body, _ := io.ReadAll(r.Body)
 			var p struct {
@@ -274,7 +284,7 @@ func TestGoogleOAuthRefreshDriveAndSheets(t *testing.T) {
 			if len(p.Values) != 1 || len(p.Values[0]) != 9 {
 				t.Fatalf("expected 9-col row, got %+v", p.Values)
 			}
-			_, _ = w.Write([]byte(`{"updates":{"updatedRows":1}}`))
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet123","updatedRange":"MTTD!A2:I2","updatedRows":1,"updatedCells":9}`))
 		case "/v4/spreadsheets/sheet123":
 			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":42,"title":"MTTD"}}]}`))
 		case "/v4/spreadsheets/sheet123:batchUpdate":
@@ -548,24 +558,26 @@ func TestSheetColumnIndexToLetterAndDynamicFormat(t *testing.T) {
 }
 
 func TestSheetsAppendRowWithOptionsAndSyncHeaders(t *testing.T) {
-	var appendPath, syncPath, syncBody, sortBody string
+	var writePath, syncPath, syncBody, sortBody string
 	var sortCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch {
-		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, ":append"):
-			appendPath = r.URL.Path
-			_, _ = w.Write([]byte(`{"updates":{"updatedRows":1}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetURL99/values/Tracker!A:D":
+			_, _ = w.Write([]byte(`{"values":[["Ticket","IP","IRIS","Waktu"]]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v4/spreadsheets/sheetURL99/values/Tracker!A1:D1":
+			syncPath = r.URL.Path
+			syncBody = string(body)
+			_, _ = w.Write([]byte(`{"updatedCells":4}`))
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/values/Tracker!A"):
+			writePath = r.URL.Path
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetURL99","updatedRange":"Tracker!A2:D2","updatedRows":1,"updatedCells":4}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetURL99":
 			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":77,"title":"Tracker"}}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v4/spreadsheets/sheetURL99:batchUpdate":
 			sortCalls.Add(1)
 			sortBody = string(body)
 			_, _ = w.Write([]byte(`{}`))
-		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/values/"):
-			syncPath = r.URL.Path
-			syncBody = string(body)
-			_, _ = w.Write([]byte(`{"updatedCells":4}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -599,8 +611,8 @@ func TestSheetsAppendRowWithOptionsAndSyncHeaders(t *testing.T) {
 	if err != nil || sim || !strings.Contains(ref, "sheetURL99") {
 		t.Fatalf("AppendRowWithOptions failed: ref=%q sim=%v err=%v", ref, sim, err)
 	}
-	if appendPath != "/v4/spreadsheets/sheetURL99/values/Tracker!A:D:append" {
-		t.Fatalf("unexpected append path: %q", appendPath)
+	if writePath != "/v4/spreadsheets/sheetURL99/values/Tracker!A2:D2" {
+		t.Fatalf("unexpected write path: %q", writePath)
 	}
 	if sortCalls.Load() != 1 || !strings.Contains(sortBody, `"dimensionIndex":0`) || !strings.Contains(sortBody, `"sortOrder":"ASCENDING"`) {
 		t.Fatalf("unexpected sort request: calls=%d body=%s", sortCalls.Load(), sortBody)
@@ -761,13 +773,23 @@ func TestBuildACADReportBundleUsesFastPaginationCSS(t *testing.T) {
 }
 
 func TestSheetsAppendRowWithDetailsCapturesRangeAndSortError(t *testing.T) {
+	existingRows := make([][]string, 41)
+	existingRows[0] = []string{"A", "B", "C", "D"}
+	for i := 1; i < len(existingRows); i++ {
+		existingRows[i] = []string{"v1", "v2", "v3", "v4"}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, ":append"):
-			if !strings.Contains(r.URL.RawQuery, "insertDataOption=INSERT_ROWS") {
-				t.Errorf("expected insertDataOption=INSERT_ROWS in query %q", r.URL.RawQuery)
+		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetDiag1/values/Tracker!A:D":
+			_ = json.NewEncoder(w).Encode(map[string]any{"values": existingRows})
+		case r.Method == http.MethodPut && r.URL.Path == "/v4/spreadsheets/sheetDiag1/values/Tracker!A42:D42":
+			if !strings.Contains(r.URL.RawQuery, "valueInputOption=USER_ENTERED") {
+				t.Errorf("expected valueInputOption=USER_ENTERED in query %q", r.URL.RawQuery)
 			}
-			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetDiag1","updates":{"updatedRange":"Tracker!A42:D42","updatedRows":1,"updatedCells":4}}`))
+			if strings.Contains(r.URL.RawQuery, "insertDataOption") {
+				t.Errorf("did not expect insertDataOption in direct row write query %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetDiag1","updatedRange":"Tracker!A42:D42","updatedRows":1,"updatedCells":4}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetDiag1":
 			// Missing "Tracker" tab -> triggers explicit sort diagnostic instead of sorting sheetId 0 silently
 			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":9,"title":"OtherTab"}}]}`))
@@ -794,15 +816,17 @@ func TestSheetsAppendRowWithDetailsCapturesRangeAndSortError(t *testing.T) {
 }
 
 func TestSheetsQuotesSpaceTabAndTelegramRedactsBotTokenOnError(t *testing.T) {
-	var seenAppendPath, seenSyncPath string
+	var seenWritePath, seenSyncPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && strings.Contains(r.URL.RawPath+r.URL.Path, ":append"):
-			seenAppendPath = r.URL.Path
-			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetSp1","updates":{"updatedRange":"'POC MTTD'!A2:B2","updatedRows":1,"updatedCells":2}}`))
-		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/values/"):
+		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetSp1/values/'POC MTTD'!A:B":
+			_, _ = w.Write([]byte(`{"values":[["H1","H2"]]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v4/spreadsheets/sheetSp1/values/'POC MTTD'!A1:B1":
 			seenSyncPath = r.URL.Path
 			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/values/"):
+			seenWritePath = r.URL.Path
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheetSp1","updatedRange":"'POC MTTD'!A2:B2","updatedRows":1,"updatedCells":2}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetSp1":
 			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":1,"title":"POC MTTD"}}]}`))
 		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, ":batchUpdate"):
@@ -818,8 +842,8 @@ func TestSheetsQuotesSpaceTabAndTelegramRedactsBotTokenOnError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendRowWithDetails with space tab failed: %v", err)
 	}
-	if det.TargetRange != "'POC MTTD'!A:B" || !strings.Contains(seenAppendPath, "'POC MTTD'!A:B") {
-		t.Fatalf("expected quoted A1 range 'POC MTTD'!A:B, got TargetRange=%q path=%q", det.TargetRange, seenAppendPath)
+	if det.TargetRange != "'POC MTTD'!A2:B2" || !strings.Contains(seenWritePath, "'POC MTTD'!A2:B2") {
+		t.Fatalf("expected quoted A1 range 'POC MTTD'!A2:B2, got TargetRange=%q path=%q", det.TargetRange, seenWritePath)
 	}
 	if _, err := sh.SyncHeaders(context.Background(), "tok", "sheetSp1", "POC MTTD", []string{"H1", "H2"}, false); err != nil {
 		t.Fatalf("SyncHeaders with space tab failed: %v", err)
@@ -872,4 +896,116 @@ func TestPOCWorkspaceNormalizationAndSMTPFallback(t *testing.T) {
 	if socCfg.Host != "mail.soc.example" {
 		t.Fatalf("expected SOC SMTP host, got %+v", socCfg)
 	}
+}
+
+func TestSheetsAppendWritesFirstEmptyRowAndExpandsGrid(t *testing.T) {
+	// Subtest 1: 993 filled rows + trailing empty/whitespace rows -> writes to A994:C994 (never :append) and sets endRowIndex: 994.
+	t.Run("writes_first_empty_row_and_caps_sort_endRowIndex", func(t *testing.T) {
+		rows := make([][]string, 995)
+		for i := 0; i < 993; i++ {
+			rows[i] = []string{"2026-12-18", "id", "tenant"}
+		}
+		rows[993] = []string{}
+		rows[994] = []string{"   ", ""}
+
+		var putPath, sortBody string
+		var appendCalled atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			switch {
+			case strings.Contains(r.URL.Path, ":append"):
+				appendCalled.Store(true)
+				w.WriteHeader(http.StatusBadRequest)
+			case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetEmpty1/values/MTTD!A:C":
+				_ = json.NewEncoder(w).Encode(map[string]any{"values": rows})
+			case r.Method == http.MethodPut && r.URL.Path == "/v4/spreadsheets/sheetEmpty1/values/MTTD!A994:C994":
+				putPath = r.URL.Path
+				_, _ = w.Write([]byte(`{"spreadsheetId":"sheetEmpty1","updatedRange":"MTTD!A994:C994","updatedRows":1,"updatedCells":3}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetEmpty1":
+				_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":42,"title":"MTTD","gridProperties":{"rowCount":1000}}}]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/v4/spreadsheets/sheetEmpty1:batchUpdate":
+				sortBody = string(body)
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		sh := NewGoogleSheetsClient(srv.URL)
+		det, err := sh.AppendRowWithDetails(context.Background(), "tok", "sheetEmpty1", "MTTD", []string{"2026-12-18", "new-id", "wicida"}, 0, "ASCENDING", false)
+		if err != nil {
+			t.Fatalf("AppendRowWithDetails failed: %v", err)
+		}
+		if appendCalled.Load() {
+			t.Fatalf("expected direct PUT without calling :append")
+		}
+		if putPath != "/v4/spreadsheets/sheetEmpty1/values/MTTD!A994:C994" {
+			t.Fatalf("expected PUT to MTTD!A994:C994, got %q", putPath)
+		}
+		if det.TargetRange != "MTTD!A994:C994" || det.UpdatedRange != "MTTD!A994:C994" || det.UpdatedRows != 1 || det.UpdatedCells != 3 {
+			t.Fatalf("unexpected diagnostics: %+v", det)
+		}
+		if !det.SortApplied || !strings.Contains(sortBody, `"endRowIndex":994`) {
+			t.Fatalf("expected sortApplied=true with endRowIndex:994, got applied=%v body=%s", det.SortApplied, sortBody)
+		}
+	})
+
+	// Subtest 2: 1000 filled rows -> PUT A1001:C1001 returns exceeds grid limits -> fetches meta once, appendDimension length 1, retries PUT, reuses sheetId for sort.
+	t.Run("auto_expands_grid_when_exceeding_row_limit", func(t *testing.T) {
+		rows := make([][]string, 1000)
+		for i := range rows {
+			rows[i] = []string{"2026-12-18", "id", "tenant"}
+		}
+
+		var metaCalls, putCalls atomic.Int32
+		var expandBody, sortBody string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetGrid1/values/MTTD!A:C":
+				_ = json.NewEncoder(w).Encode(map[string]any{"values": rows})
+			case r.Method == http.MethodPut && r.URL.Path == "/v4/spreadsheets/sheetGrid1/values/MTTD!A1001:C1001":
+				n := putCalls.Add(1)
+				if n == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Range (MTTD!A1001:C1001) exceeds grid limits. Max rows: 1000, max columns: 26","status":"INVALID_ARGUMENT"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"spreadsheetId":"sheetGrid1","updatedRange":"MTTD!A1001:C1001","updatedRows":1,"updatedCells":3}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/v4/spreadsheets/sheetGrid1":
+				metaCalls.Add(1)
+				_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":42,"title":"MTTD","gridProperties":{"rowCount":1000}}}]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/v4/spreadsheets/sheetGrid1:batchUpdate":
+				s := string(body)
+				if strings.Contains(s, "appendDimension") {
+					expandBody = s
+				} else if strings.Contains(s, "sortRange") {
+					sortBody = s
+				}
+				_, _ = w.Write([]byte(`{}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		sh := NewGoogleSheetsClient(srv.URL)
+		det, err := sh.AppendRowWithDetails(context.Background(), "tok", "sheetGrid1", "MTTD", []string{"2026-12-18", "id-1001", "wicida"}, 0, "ASCENDING", false)
+		if err != nil {
+			t.Fatalf("AppendRowWithDetails with grid expansion failed: %v", err)
+		}
+		if putCalls.Load() != 2 {
+			t.Fatalf("expected 2 PUT attempts (before and after appendDimension), got %d", putCalls.Load())
+		}
+		if metaCalls.Load() != 1 {
+			t.Fatalf("expected metadata GET exactly once (reused for sortRange), got %d", metaCalls.Load())
+		}
+		if !strings.Contains(expandBody, `"appendDimension"`) || !strings.Contains(expandBody, `"dimension":"ROWS"`) || !strings.Contains(expandBody, `"length":1`) {
+			t.Fatalf("unexpected appendDimension body: %s", expandBody)
+		}
+		if !det.SortApplied || !strings.Contains(sortBody, `"endRowIndex":1001`) {
+			t.Fatalf("expected sortApplied=true with endRowIndex:1001, got applied=%v body=%s", det.SortApplied, sortBody)
+		}
+	})
 }

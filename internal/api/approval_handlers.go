@@ -25,6 +25,7 @@ func handleApprovalsList(deps Dependencies) http.HandlerFunc {
 		if !requireDB(deps, w) || deps.Approvals == nil {
 			return
 		}
+		user := auth.UserFromContext(r.Context())
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		offset, _ := strconv.Atoi(q.Get("offset"))
@@ -35,7 +36,7 @@ func handleApprovalsList(deps Dependencies) http.HandlerFunc {
 			offset = 0
 		}
 		summary := q.Get("summary") == "1" || strings.EqualFold(q.Get("summary"), "true")
-		res, err := deps.Approvals.ListFiltered(r.Context(), approval.ApprovalListFilter{
+		filter := approval.ApprovalListFilter{
 			Workspace:      q.Get("workspace"),
 			Status:         q.Get("status"),
 			Query:          q.Get("q"),
@@ -50,7 +51,13 @@ func handleApprovalsList(deps Dependencies) http.HandlerFunc {
 			Limit:          limit,
 			Offset:         offset,
 			SummaryOnly:    summary,
-		})
+		}
+		if user != nil {
+			filter.CurrentUserID = user.ID
+			filter.CurrentUsername = user.Username
+			filter.CurrentDisplayName = user.DisplayName
+		}
+		res, err := deps.Approvals.ListFiltered(r.Context(), filter)
 		if err != nil {
 			writeError(w, err)
 			return

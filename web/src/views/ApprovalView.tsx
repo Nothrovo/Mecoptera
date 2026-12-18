@@ -98,6 +98,10 @@ function normalizeApprovalStatusTab(raw?: string): ApprovalStatusTab {
   }
 }
 
+function defaultCreatorForStatus(st: ApprovalStatusTab, userId?: string): string {
+  return userId && (st === 'pending' || st === 'rejected') ? 'others' : 'all';
+}
+
 export function ApprovalView({
   workspace,
   irisBaseUrl,
@@ -136,7 +140,10 @@ export function ApprovalView({
   const [tenantFilter, setTenantFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [classificationFilter, setClassificationFilter] = useState('all');
-  const [creatorFilter, setCreatorFilter] = useState('all');
+  const [creatorFilter, setCreatorFilter] = useState(() =>
+    initialApprovalId ? 'all' : defaultCreatorForStatus(normalizeApprovalStatusTab(initialStatus), currentUserId),
+  );
+  const creatorTouchedRef = useRef(Boolean(initialApprovalId));
   const [range, setRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
   const [sortBy, setSortBy] = useState<SortByKey>('time');
   const [sortDir, setSortDir] = useState<SortDirKey>('desc');
@@ -204,9 +211,19 @@ export function ApprovalView({
 
   useEffect(() => {
     if (initialStatus !== undefined) {
-      setStatusFilter(normalizeApprovalStatusTab(initialStatus));
+      const next = normalizeApprovalStatusTab(initialStatus);
+      setStatusFilter(next);
+      const nextTouched = Boolean(initialApprovalId);
+      creatorTouchedRef.current = nextTouched;
+      setCreatorFilter(nextTouched ? 'all' : defaultCreatorForStatus(next, currentUserId));
     }
-  }, [initialStatus]);
+  }, [initialStatus, initialApprovalId, currentUserId]);
+
+  useEffect(() => {
+    if (!creatorTouchedRef.current) {
+      setCreatorFilter(defaultCreatorForStatus(statusFilter, currentUserId));
+    }
+  }, [currentUserId, statusFilter]);
 
   useEffect(() => {
     if (initialApprovalId) {
@@ -362,6 +379,7 @@ export function ApprovalView({
     (range.from || range.to ? 1 : 0);
 
   const resetAllFilters = () => {
+    creatorTouchedRef.current = true;
     setTenantFilter('all');
     setSeverityFilter('all');
     setClassificationFilter('all');
@@ -1446,10 +1464,15 @@ export function ApprovalView({
                     <span className="block font-semibold text-[var(--text-2)]">Pembuat</span>
                     <select
                       value={creatorFilter}
-                      onChange={(e) => setCreatorFilter(e.target.value)}
+                      onChange={(e) => {
+                        creatorTouchedRef.current = true;
+                        setCreatorFilter(e.target.value);
+                      }}
                       className="w-full h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)]"
                     >
                       <option value="all">Semua Pembuat</option>
+                      {currentUserId && <option value="others">Selain Saya (Analis Lain)</option>}
+                      {currentUserId && <option value="me">Case Saya</option>}
                       {(usersQ.data?.users ?? []).map((u) => (
                         <option key={u.id} value={u.displayName || u.username}>
                           {u.displayName || u.username}
@@ -1537,6 +1560,8 @@ export function ApprovalView({
                 setStatusFilter(k);
                 setSelectedId(null);
                 setPage(1);
+                creatorTouchedRef.current = false;
+                setCreatorFilter(defaultCreatorForStatus(k, currentUserId));
                 onNavigateState?.({ approvalStatus: k, page: undefined });
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
@@ -1587,10 +1612,22 @@ export function ApprovalView({
           {creatorFilter !== 'all' && (
             <button
               type="button"
-              onClick={() => setCreatorFilter('all')}
+              onClick={() => {
+                creatorTouchedRef.current = true;
+                setCreatorFilter('all');
+              }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)] font-medium"
             >
-              <span>Pembuat: {creatorFilter === 'unknown' ? 'Otomatis' : creatorFilter}</span>
+              <span>
+                Pembuat:{' '}
+                {creatorFilter === 'others'
+                  ? 'Selain Saya'
+                  : creatorFilter === 'me'
+                    ? 'Case Saya'
+                    : creatorFilter === 'unknown'
+                      ? 'Otomatis'
+                      : creatorFilter}
+              </span>
               <X className="w-3 h-3" />
             </button>
           )}
@@ -1620,7 +1657,11 @@ export function ApprovalView({
             <EmptyState
               icon={<CheckCircle2 className="w-5 h-5" />}
               title="Antrean approval kosong"
-              description="Tidak ada case pada filter status ini."
+              description={
+                creatorFilter === 'others'
+                  ? 'Tidak ada case dari analis lain pada filter ini. Ubah filter Pembuat ke Semua Pembuat atau Case Saya untuk melihat case buatan Anda sendiri.'
+                  : 'Tidak ada case pada filter status ini.'
+              }
             />
           </div>
         ) : (

@@ -1705,12 +1705,16 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 		pathOrder     []string
 		isSSH         bool
 		isServiceAuth bool
+		isSystem      bool
 		serviceProf   BruteForceServiceProfile
 		sshUsers      map[string]int
 		sshRuleIDs    []string
 		sshRuleSet    map[string]struct{}
 		sshEvents     []string
 		sshEventSet   map[string]struct{}
+		ruleID        string
+		ruleDesc      string
+		sampleLog     string
 		alerts        []ParsedAlert
 	}
 
@@ -1725,7 +1729,9 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			alertSvcProf = batchBFProf
 		}
 		isSSHAlert := alertSvcKey == "ssh" || (ctx.IsSSHBruteForce && alertSvcProf.Transport == "service" && a.Endpoint == "" && a.HTTPStatus == 0)
-		isServiceAuthAlert := !isSSHAlert && ctx.IsServiceBruteForce && alertSvcProf.Transport == "service" && a.Endpoint == "" && a.HTTPStatus == 0
+		isServiceAuthAlert := !isSSHAlert && alertSvcProf.Transport == "service" && alertSvcProf.Key != "generic_auth" && (ctx.IsServiceBruteForce || IsAuthEventAlert(a)) && a.Endpoint == "" && a.HTTPStatus == 0
+		isHTTPAlert := strings.TrimSpace(a.HTTPMethod) != "" || strings.TrimSpace(a.Endpoint) != "" || a.HTTPStatus > 0
+		isSystemAlert := !isSSHAlert && !isServiceAuthAlert && ctx.AlertCategory != "cve" && !isHTTPAlert
 
 		src := strings.TrimSpace(a.SrcIP)
 		if src == "" {
@@ -1752,11 +1758,19 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 				tgtDisplay = fmt.Sprintf("%s (sshd)", tgtIP)
 			}
 		} else if isServiceAuthAlert {
-			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, alertSvcProf.DefaultPort))
+			p := firstNonEmpty(a.DstPort, formatPortList(batch.DstPorts, 0, ""))
 			if p != "" {
 				tgtDisplay = fmt.Sprintf("%s:%s (%s)", tgtIP, p, alertSvcProf.ShortTag)
 			} else {
 				tgtDisplay = fmt.Sprintf("%s (%s)", tgtIP, alertSvcProf.ShortTag)
+			}
+		} else if isSystemAlert {
+			if dp := strings.TrimSpace(a.DstPort); dp != "" {
+				tgtDisplay = tgtIP + ":" + dp
+			}
+			dec := strings.TrimSpace(a.DecoderName)
+			if dec != "" && !bfGenericDecoderRe.MatchString(dec) && dec != "-" && !strings.Contains(strings.ToLower(src), strings.ToLower(dec)) {
+				tgtDisplay += " (" + dec + ")"
 			}
 		} else if strings.TrimSpace(a.DstPort) != "" {
 			tgtDisplay = tgtIP + ":" + strings.TrimSpace(a.DstPort)
@@ -1771,9 +1785,14 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			statusStr = strconv.Itoa(a.HTTPStatus)
 		} else if ctx.AlertCategory == "cve" {
 			statusStr = nonEmptyStr(a.VulnSeverity, "Vulnerable")
+		} else if isSystemAlert {
+			statusStr = extractSystemEventStatus(a)
 		}
 
 		statKey := src + "\x00" + statusStr
+		if isSystemAlert {
+			statKey = src + "\x00" + statusStr + "\x00" + firstNonEmpty(strings.TrimSpace(a.RuleID), strings.TrimSpace(a.RuleDescription))
+		}
 		st, ok := statsMap[statKey]
 		if !ok {
 			st = &chronoStat{
@@ -1786,6 +1805,8 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 				sshUsers:    map[string]int{},
 				sshRuleSet:  map[string]struct{}{},
 				sshEventSet: map[string]struct{}{},
+				ruleID:      strings.TrimSpace(a.RuleID),
+				ruleDesc:    strings.TrimSpace(a.RuleDescription),
 			}
 			statsMap[statKey] = st
 			statsOrder = append(statsOrder, st)
@@ -1802,6 +1823,8 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			st.isSSH = true
 		} else if isServiceAuthAlert {
 			st.isServiceAuth = true
+		} else if isSystemAlert {
+			st.isSystem = true
 		}
 
 		if tgtDisplay != "" && tgtDisplay != "N/A" {
@@ -1854,6 +1877,19 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 				st.pathOrder = append(st.pathOrder, pkg)
 			}
 			st.pathCounts[pkg]++
+		} else if isSystemAlert {
+			for _, hl := range extractSystemLogHighlights(a) {
+				if _, exists := st.pathCounts[hl]; !exists {
+					st.pathOrder = append(st.pathOrder, hl)
+				}
+				st.pathCounts[hl]++
+			}
+			if st.sampleLog == "" {
+				if raw := strings.TrimSpace(a.FullLog); raw != "" {
+					collapsed := strings.Join(strings.Fields(raw), " ")
+					st.sampleLog = truncateStr(collapsed, 140)
+				}
+			}
 		} else {
 			uri := nonEmptyStr(strings.TrimSpace(a.Endpoint), "/")
 			if _, exists := st.pathCounts[uri]; !exists {
@@ -1915,12 +1951,18 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 			}
 			if st.isSSH {
 				detail = fmt.Sprintf("%d event percobaan autentikasi SSH (sshd) — akun: %s (%s%s).", st.count, userStr, evLabel, ruleSuffix)
-			} else {
+			} else if len(userParts) > 0 {
 				sp := st.serviceProf
 				if sp.Key == "" {
 					sp = batchBFProf
 				}
 				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s) — akun: %s (%s%s).", st.count, sp.Name, sp.ShortTag, userStr, evLabel, ruleSuffix)
+			} else {
+				sp := st.serviceProf
+				if sp.Key == "" {
+					sp = batchBFProf
+				}
+				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s) — %s%s.", st.count, sp.Name, sp.ShortTag, evLabel, ruleSuffix)
 			}
 		} else if ctx.AlertCategory == "cve" {
 			var pkgs []string
@@ -1928,6 +1970,43 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 				pkgs = append(pkgs, fmt.Sprintf("`%s` (%dx)", p, st.pathCounts[p]))
 			}
 			detail = fmt.Sprintf("%d temuan kerentanan CVE pada paket: %s.", st.count, nonEmptyStr(strings.Join(pkgs, ", "), "`N/A`"))
+		} else if st.isSystem {
+			desc := nonEmptyStr(strings.TrimSpace(st.ruleDesc), "Aktivitas sistem / host")
+			ruleTag := ""
+			if st.ruleID != "" {
+				ruleTag = " (Rule " + st.ruleID + ")"
+			}
+			pcs := make([]pathCount, 0, len(st.pathOrder))
+			for _, p := range st.pathOrder {
+				pcs = append(pcs, pathCount{path: p, count: st.pathCounts[p]})
+			}
+			sort.SliceStable(pcs, func(i, j int) bool {
+				if pcs[i].count != pcs[j].count {
+					return pcs[i].count > pcs[j].count
+				}
+				return pcs[i].path < pcs[j].path
+			})
+			if len(pcs) > 0 {
+				maxShow := 5
+				shown := make([]string, 0, maxShow)
+				for i, pc := range pcs {
+					if i >= maxShow {
+						break
+					}
+					cleanPath := strings.ReplaceAll(pc.path, "`", "'")
+					shown = append(shown, fmt.Sprintf("`%s` (%dx)", cleanPath, pc.count))
+				}
+				extra := ""
+				if len(pcs) > maxShow {
+					extra = fmt.Sprintf(" (+%d lainnya)", len(pcs)-maxShow)
+				}
+				detail = fmt.Sprintf("%d event — %s%s. Detail: %s%s.", st.count, desc, ruleTag, strings.Join(shown, ", "), extra)
+			} else if st.sampleLog != "" && !strings.EqualFold(st.sampleLog, desc) {
+				cleanSample := strings.ReplaceAll(st.sampleLog, "`", "'")
+				detail = fmt.Sprintf("%d event — %s%s. Log: `%s`.", st.count, desc, ruleTag, cleanSample)
+			} else {
+				detail = fmt.Sprintf("%d event — %s%s.", st.count, desc, ruleTag)
+			}
 		} else {
 			pcs := make([]pathCount, 0, len(st.pathOrder))
 			for _, p := range st.pathOrder {
@@ -1994,6 +2073,208 @@ func parseAlertTimestamp(ts string) (time.Time, bool) {
 
 func isSystemOnlyAlert(a ParsedAlert) bool {
 	return a.HTTPMethod == "" && a.Endpoint == "" && a.HTTPStatus == 0 && a.SrcIP == ""
+}
+
+var (
+	auditTypeRe    = regexp.MustCompile(`\btype=([A-Z0-9_]+)\b`)
+	auditExeRe     = regexp.MustCompile(`\bexe="([^"]+)"`)
+	auditCommRe    = regexp.MustCompile(`\bcomm="([^"]+)"`)
+	auditKeyRe     = regexp.MustCompile(`\bkey="([^"]+)"`)
+	auditNameRe    = regexp.MustCompile(`\bname="([^"]+)"`)
+	sudoCommandRe  = regexp.MustCompile(`\bCOMMAND=([^\r\n;]+)`)
+	sudoUserRe     = regexp.MustCompile(`\bUSER=([^\s;]+)`)
+	auditResFailRe = regexp.MustCompile(`(?i)\b(?:res=failed|success=no)\b`)
+)
+
+func alertHasGroup(a ParsedAlert, candidates ...string) bool {
+	for _, g := range a.RuleGroups {
+		gl := strings.ToLower(strings.TrimSpace(g))
+		for _, c := range candidates {
+			if gl == strings.ToLower(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractSystemEventStatus(a ParsedAlert) string {
+	dec := strings.ToLower(strings.TrimSpace(a.DecoderName))
+	loc := strings.ToLower(strings.TrimSpace(a.Location))
+	blob := strings.ToLower(strings.Join([]string{a.RuleDescription, a.FullLog, a.PreviousOutput}, "\n"))
+
+	// 1. Auditd
+	if dec == "auditd" || strings.Contains(loc, "/var/log/audit") || alertHasGroup(a, "audit") {
+		evType := ""
+		if a.RawMap != nil {
+			if dataM := mapVal(a.RawMap, "data"); dataM != nil {
+				if auditM := mapVal(dataM, "audit"); auditM != nil {
+					evType = strings.TrimSpace(strVal(auditM, "type"))
+				}
+			}
+		}
+		if evType == "" {
+			if m := auditTypeRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+				evType = strings.TrimSpace(m[1])
+			}
+		}
+		failed := auditResFailRe.MatchString(a.FullLog)
+		switch {
+		case failed && evType != "":
+			return "Audit " + evType + " (Failed)"
+		case failed:
+			return "Audit Failed"
+		case evType != "":
+			return "Audit " + evType
+		default:
+			return "Audit Event"
+		}
+	}
+
+	// 2. File Integrity Monitoring (FIM / syscheck)
+	if dec == "syscheck" || strings.Contains(loc, "syscheck") || alertHasGroup(a, "syscheck", "syscheck_entry_added", "syscheck_entry_modified", "syscheck_entry_deleted") {
+		switch {
+		case strings.Contains(blob, "deleted") || alertHasGroup(a, "syscheck_entry_deleted"):
+			return "FIM: File Deleted"
+		case strings.Contains(blob, "added") || alertHasGroup(a, "syscheck_entry_added"):
+			return "FIM: File Added"
+		case strings.Contains(blob, "modified") || strings.Contains(blob, "changed") || strings.Contains(blob, "integrity") || alertHasGroup(a, "syscheck_entry_modified"):
+			return "FIM: File Modified"
+		default:
+			return "FIM Event"
+		}
+	}
+
+	// 3. Security Configuration Assessment (SCA) & Rootcheck
+	if dec == "sca" || strings.Contains(loc, "sca") || alertHasGroup(a, "sca") {
+		switch {
+		case strings.Contains(blob, "failed"):
+			return "SCA Failed"
+		case strings.Contains(blob, "passed"):
+			return "SCA Passed"
+		default:
+			return "SCA Check"
+		}
+	}
+	if dec == "rootcheck" || strings.Contains(loc, "rootcheck") || alertHasGroup(a, "rootcheck") {
+		return "Rootcheck Alert"
+	}
+
+	// 4. Privilege escalation / sudo / session events
+	if dec == "sudo" || alertHasGroup(a, "sudo", "elevation_of_privilege") || strings.Contains(blob, "sudo:") || strings.Contains(blob, "session opened") || strings.Contains(blob, "session closed") {
+		switch {
+		case strings.Contains(blob, "incorrect password") || strings.Contains(blob, "not in sudoers") || strings.Contains(blob, "authentication failure"):
+			return "Privilege Denied"
+		case strings.Contains(blob, "command="):
+			return "Sudo Command"
+		case strings.Contains(blob, "session opened"):
+			return "Session Opened"
+		case strings.Contains(blob, "session closed"):
+			return "Session Closed"
+		default:
+			return "System Auth"
+		}
+	}
+
+	// 5. Firewall / network filtering
+	if strings.Contains(dec, "iptables") || strings.Contains(dec, "ufw") || alertHasGroup(a, "firewall", "iptables", "netfilter", "ufw") {
+		switch {
+		case strings.Contains(blob, "drop") || strings.Contains(blob, "block") || strings.Contains(blob, "reject") || strings.Contains(blob, "deny"):
+			return "Blocked"
+		case strings.Contains(blob, "allow") || strings.Contains(blob, "accept"):
+			return "Allowed"
+		default:
+			return "Firewall Event"
+		}
+	}
+
+	// 6. Errors / crashes / kernel / service state
+	switch {
+	case strings.Contains(blob, "oom") || strings.Contains(blob, "out of memory"):
+		return "OOM Killed"
+	case strings.Contains(blob, "segfault") || strings.Contains(blob, "kernel panic") || strings.Contains(blob, "core dumped") || strings.Contains(blob, "crash"):
+		return "Process Crash"
+	case strings.Contains(blob, "timed out") || strings.Contains(blob, "timeout"):
+		return "Timeout"
+	case strings.Contains(blob, "permission denied") || strings.Contains(blob, "access denied") || strings.Contains(blob, "unauthorized") || strings.Contains(blob, "forbidden"):
+		return "Access Denied"
+	case strings.Contains(blob, "failed") || strings.Contains(blob, "error") || strings.Contains(blob, "critical") || strings.Contains(blob, "fatal") || strings.Contains(blob, "unhealthy"):
+		return "System Error"
+	case strings.Contains(blob, "restarted") || strings.Contains(blob, "stopped") || strings.Contains(blob, "started"):
+		return "Service State"
+	case a.RuleLevel >= 12:
+		return "Critical Alert"
+	case a.RuleLevel >= 8:
+		return "High Alert"
+	case a.RuleLevel >= 5:
+		return "System Warning"
+	case strings.TrimSpace(a.RuleID) != "":
+		return "Rule " + strings.TrimSpace(a.RuleID)
+	default:
+		return "System Event"
+	}
+}
+
+func isValidHighlightVal(v string) bool {
+	s := strings.TrimSpace(v)
+	return s != "" && s != "-" && s != "?" && !strings.EqualFold(s, "null") && !strings.EqualFold(s, "(none)")
+}
+
+func extractSystemLogHighlights(a ParsedAlert) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(prefix, raw string) {
+		val := strings.TrimSpace(raw)
+		if !isValidHighlightVal(val) {
+			return
+		}
+		item := prefix + ": " + truncateStr(strings.Join(strings.Fields(val), " "), 80)
+		if _, ok := seen[item]; ok {
+			return
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+
+	if a.RawMap != nil {
+		if sc := mapVal(a.RawMap, "syscheck"); sc != nil {
+			add("file", strVal(sc, "path"))
+		}
+		if dataM := mapVal(a.RawMap, "data"); dataM != nil {
+			if auditM := mapVal(dataM, "audit"); auditM != nil {
+				add("exe", strVal(auditM, "exe"))
+				add("cmd", strVal(auditM, "command"))
+				add("key", strVal(auditM, "key"))
+				if fm := mapVal(auditM, "file"); fm != nil {
+					add("file", strVal(fm, "name"))
+				}
+			}
+			add("cmd", strVal(dataM, "command"))
+		}
+	}
+
+	if m := auditExeRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+		add("exe", m[1])
+	}
+	if m := auditCommRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+		add("comm", m[1])
+	}
+	if m := auditNameRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+		add("file", m[1])
+	}
+	if m := auditKeyRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+		add("key", m[1])
+	}
+	if m := sudoCommandRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+		add("cmd", m[1])
+	}
+	if m := sudoUserRe.FindStringSubmatch(a.FullLog); len(m) == 2 {
+		add("user", m[1])
+	}
+	if isValidHighlightVal(a.SrcUser) {
+		add("user", a.SrcUser)
+	}
+	return out
 }
 
 func classifyPerIPActivityLabel(ctx CaseContext, alerts []ParsedAlert) string {

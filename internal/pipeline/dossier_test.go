@@ -506,3 +506,76 @@ func TestSSHMultiAlertRecordsSourcePortsPAMAndDisconnectedInvalidUser(t *testing
 		t.Fatalf("did not expect fabricated TCP 22 in IoA rows, got:\n%s", ioa)
 	}
 }
+
+func TestChronologyAdaptsToAuditFIMSystemErrorAndMailSASL(t *testing.T) {
+	// 1. Auditd multi-rule alerts -> separated by rule, real statuses & highlights, no "/" or "N/A".
+	auditPayload := `[
+		{"_id":"aud1","@timestamp":"2026-12-17T22:42:28+07:00","decoder":{"name":"auditd"},"agent":{"name":"app-srv","ip":"103.166.147.20"},"location":"/var/log/audit/audit.log","rule":{"id":"80784","level":5,"description":"Audit: Command executed via sudo.","groups":["audit","audit_command"]},"data":{"audit":{"type":"EXECVE","command":"cat","exe":"/usr/bin/cat","key":"audit-cmd"}},"full_log":"type=SYSCALL msg=audit(1734450148.100:12): arch=c000003e syscall=59 success=yes exe=\"/usr/bin/cat\" comm=\"cat\" key=\"audit-cmd\" type=EXECVE argc=2"},
+		{"_id":"aud2","@timestamp":"2026-12-18T09:07:45+07:00","decoder":{"name":"auditd"},"agent":{"name":"app-srv","ip":"103.166.147.20"},"location":"/var/log/audit/audit.log","rule":{"id":"80791","level":7,"description":"Audit: Unauthorized file access attempt.","groups":["audit","audit_failed"]},"full_log":"type=SYSCALL msg=audit(1734487665.200:13): arch=c000003e syscall=257 res=failed exe=\"/usr/bin/python3\" comm=\"python3\" name=\"/etc/shadow\""}
+	]`
+	auditBatch, err := ParseRawAlerts(auditPayload)
+	if err != nil {
+		t.Fatalf("ParseRawAlerts audit failed: %v", err)
+	}
+	auditCtx := ClassifyBatch("tenant-audit", auditBatch, 0)
+	auditChrono := BuildChronologyRows(auditCtx, auditBatch)
+	if strings.Contains(auditChrono, "`/`") || strings.Contains(auditChrono, "| N/A |") {
+		t.Fatalf("audit chronology must not fall back to HTTP `/` or bare `N/A`:\n%s", auditChrono)
+	}
+	for _, want := range []string{
+		"103.166.147.20 (auditd)",
+		"| Audit EXECVE |",
+		"| Audit SYSCALL (Failed) |",
+		"Rule 80784",
+		"Rule 80791",
+		"`exe: /usr/bin/cat`",
+		"`exe: /usr/bin/python3`",
+		"`file: /etc/shadow`",
+	} {
+		if !strings.Contains(auditChrono, want) {
+			t.Fatalf("expected %q in audit chronology, got:\n%s", want, auditChrono)
+		}
+	}
+
+	// 2. FIM (syscheck) + systemd System Error -> clear statuses & highlights, no "/".
+	sysPayload := `[
+		{"_id":"fim1","@timestamp":"2026-12-18T08:00:00+07:00","decoder":{"name":"syscheck"},"agent":{"name":"web-01","ip":"10.10.1.15"},"location":"syscheck","rule":{"id":"550","level":7,"description":"Integrity checksum changed.","groups":["ossec","syscheck"]},"syscheck":{"path":"/etc/nginx/nginx.conf"},"full_log":"File '/etc/nginx/nginx.conf' modified."},
+		{"_id":"err1","@timestamp":"2026-12-18T08:05:00+07:00","decoder":{"name":"systemd"},"agent":{"name":"web-01","ip":"10.10.1.15"},"location":"/var/log/syslog","rule":{"id":"40702","level":7,"description":"Systemd unit failed to start.","groups":["syslog","systemd"]},"full_log":"systemd[1]: Failed to start php8.2-fpm.service - The PHP 8.2 FastCGI Process Manager."}
+	]`
+	sysBatch, err := ParseRawAlerts(sysPayload)
+	if err != nil {
+		t.Fatalf("ParseRawAlerts system failed: %v", err)
+	}
+	sysCtx := ClassifyBatch("tenant-sys", sysBatch, 0)
+	sysChrono := BuildChronologyRows(sysCtx, sysBatch)
+	if strings.Contains(sysChrono, "`/`") || strings.Contains(sysChrono, "| N/A |") {
+		t.Fatalf("system chronology must not contain `/` or `N/A`:\n%s", sysChrono)
+	}
+	for _, want := range []string{
+		"| FIM: File Modified |",
+		"`file: /etc/nginx/nginx.conf`",
+		"| System Error |",
+		"Systemd unit failed to start. (Rule 40702)",
+	} {
+		if !strings.Contains(sysChrono, want) {
+			t.Fatalf("expected %q in system chronology, got:\n%s", want, sysChrono)
+		}
+	}
+
+	// 3. Mail SASL auth failure (Rule 3332) without explicit port or username -> no fabricated :25, 587, 993, no PAM Auth Failure, no "akun target tidak tercatat pada log".
+	mailPayload := `[
+		{"_id":"m1","@timestamp":"2026-12-17T11:39:28+07:00","decoder":{"name":"postfix"},"agent":{"name":"mail-srv","ip":"103.166.147.13"},"rule":{"id":"3332","level":6,"description":"Postfix SASL authentication failure.","groups":["syslog","postfix","authentication_failed"]},"data":{"srcip":"189.8.125.130"},"full_log":"Dec 17 11:39:28 mail postfix/smtpd[1234]: warning: unknown[189.8.125.130]: SASL LOGIN authentication failed: authentication failure"}
+	]`
+	mailBatch, err := ParseRawAlerts(mailPayload)
+	if err != nil {
+		t.Fatalf("ParseRawAlerts mail failed: %v", err)
+	}
+	mailCtx := ClassifyBatch("tenant-mail", mailBatch, 0)
+	mailChrono := BuildChronologyRows(mailCtx, mailBatch)
+	if !strings.Contains(mailChrono, "| 103.166.147.13 (mail) | SASL Auth Failure |") {
+		t.Fatalf("expected clean target 103.166.147.13 (mail) and SASL Auth Failure, got:\n%s", mailChrono)
+	}
+	if strings.Contains(mailChrono, "25, 587, 993") || strings.Contains(mailChrono, "PAM Auth Failure") || strings.Contains(mailChrono, "akun target tidak tercatat") {
+		t.Fatalf("mail chronology still contains fabricated ports/PAM/noise text:\n%s", mailChrono)
+	}
+}

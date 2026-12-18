@@ -248,20 +248,23 @@ func (s *Service) Wait() {
 
 // ApprovalListFilter controls filtering, sorting, and pagination on approvals.
 type ApprovalListFilter struct {
-	Workspace      string
-	Status         string
-	Query          string
-	Tenant         string
-	Severity       string
-	Classification string
-	Creator        string
-	From           string
-	To             string
-	SortBy         string // "time" | "case" | "severity"
-	SortDir        string // "desc" | "asc"
-	Limit          int
-	Offset         int
-	SummaryOnly    bool
+	Workspace          string
+	Status             string
+	Query              string
+	Tenant             string
+	Severity           string
+	Classification     string
+	Creator            string
+	CurrentUserID      string
+	CurrentUsername    string
+	CurrentDisplayName string
+	From               string
+	To                 string
+	SortBy             string // "time" | "case" | "severity"
+	SortDir            string // "desc" | "asc"
+	Limit              int
+	Offset             int
+	SummaryOnly        bool
 }
 
 // List queries approvals filtered by workspace, status, and search query, plus status counts.
@@ -278,6 +281,42 @@ func (s *Service) ListPaginated(ctx context.Context, workspace, status, qStr str
 		Limit:     limit,
 		Offset:    offset,
 	})
+}
+
+func buildSelfCreatorClause(f ApprovalListFilter, idx int) (string, []any, int) {
+	var parts []string
+	var args []any
+	if uid := strings.TrimSpace(f.CurrentUserID); uid != "" {
+		parts = append(parts, fmt.Sprintf("(COALESCE(created_by_user_id,'') <> '' AND LOWER(created_by_user_id) = LOWER($%d))", idx))
+		args = append(args, uid)
+		idx++
+	}
+	nameSeen := map[string]struct{}{}
+	var nameArgs []string
+	for _, raw := range []string{f.CurrentUsername, f.CurrentDisplayName} {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		if n == "" {
+			continue
+		}
+		if _, exists := nameSeen[n]; exists {
+			continue
+		}
+		nameSeen[n] = struct{}{}
+		nameArgs = append(nameArgs, n)
+	}
+	if len(nameArgs) > 0 {
+		placeholders := make([]string, 0, len(nameArgs))
+		for _, n := range nameArgs {
+			placeholders = append(placeholders, fmt.Sprintf("$%d", idx))
+			args = append(args, n)
+			idx++
+		}
+		parts = append(parts, fmt.Sprintf("(COALESCE(created_by_user_id,'') = '' AND LOWER(COALESCE(created_by_name,'')) IN (%s))", strings.Join(placeholders, ", ")))
+	}
+	if len(parts) == 0 {
+		return "", nil, idx
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args, idx
 }
 
 func buildApprovalQueryParts(f ApprovalListFilter) (string, string, []any, int) {
@@ -322,6 +361,18 @@ func buildApprovalQueryParts(f ApprovalListFilter) (string, string, []any, int) 
 	if cr := strings.TrimSpace(f.Creator); cr != "" && !strings.EqualFold(cr, "all") {
 		if strings.EqualFold(cr, "unknown") {
 			where = append(where, "(COALESCE(created_by_name,'') = '' AND COALESCE(created_by_user_id,'') = '')")
+		} else if strings.EqualFold(cr, "others") || strings.EqualFold(cr, "not_me") {
+			if selfClause, selfArgs, nextIdx := buildSelfCreatorClause(f, idx); selfClause != "" {
+				where = append(where, "NOT "+selfClause)
+				args = append(args, selfArgs...)
+				idx = nextIdx
+			}
+		} else if strings.EqualFold(cr, "me") {
+			if selfClause, selfArgs, nextIdx := buildSelfCreatorClause(f, idx); selfClause != "" {
+				where = append(where, selfClause)
+				args = append(args, selfArgs...)
+				idx = nextIdx
+			}
 		} else {
 			where = append(where, fmt.Sprintf("(LOWER(COALESCE(created_by_user_id,'')) = LOWER($%d) OR LOWER(COALESCE(created_by_name,'')) LIKE LOWER($%d))", idx, idx+1))
 			args = append(args, cr, "%"+cr+"%")

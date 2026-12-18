@@ -379,6 +379,7 @@ var (
 	authFailedPwdRe     = regexp.MustCompile(`(?i)(?:failed (?:password|none)|530 login incorrect)`)
 	authPreauthRe       = regexp.MustCompile(`(?i)(?:\[preauth\]|pre-auth|connection closed by|disconnected from.*preauth|connection reset)`)
 	authSshBannerRe     = regexp.MustCompile(`(?i)(?:did not receive identification string|banner exchange)`)
+	authSaslRe          = regexp.MustCompile(`(?i)(?:sasl.*fail|saslauthd.*fail|authentication failed.*sasl|535 5\.7\.8)`)
 	authPamRe           = regexp.MustCompile(`(?i)(?:authentication failure|pam_unix)`)
 	authBruteKeywordRe  = regexp.MustCompile(`(?i)brute\s*force`)
 	shellshockRe        = regexp.MustCompile(`(?i)(?:\(\)\s*\{|shellshock|CVE-2014-6271|CVE-2014-7169)`)
@@ -536,7 +537,12 @@ func ExtractAuthEventStatus(a ParsedAlert, profile BruteForceServiceProfile) str
 		return "Pre-Auth Closed"
 	case isSsh && authSshBannerRe.MatchString(blob):
 		return "SSH Banner Probe"
+	case authSaslRe.MatchString(blob):
+		return "SASL Auth Failure"
 	case authPamRe.MatchString(blob):
+		if profile.Key == "mail" && !strings.Contains(strings.ToLower(blob), "pam_unix") {
+			return nonEmptyStr(profile.DefaultEvent, "Mail Auth Failure")
+		}
 		return "PAM Auth Failure"
 	case authBruteKeywordRe.MatchString(blob):
 		if isSsh {
@@ -546,6 +552,29 @@ func ExtractAuthEventStatus(a ParsedAlert, profile BruteForceServiceProfile) str
 	default:
 		return nonEmptyStr(profile.DefaultEvent, "Auth Failure")
 	}
+}
+
+// IsAuthEventAlert reports whether a parsed alert carries authentication failure/success indicators or rule groups.
+func IsAuthEventAlert(a ParsedAlert) bool {
+	blob := a.RuleDescription + "\n" + a.FullLog + "\n" + a.PreviousOutput
+	if authSuccessRe.MatchString(blob) ||
+		authTooManyRe.MatchString(blob) ||
+		authInvalidUserRe.MatchString(blob) ||
+		authFailedPwdRe.MatchString(blob) ||
+		authPreauthRe.MatchString(blob) ||
+		authSaslRe.MatchString(blob) ||
+		authPamRe.MatchString(blob) ||
+		authBruteKeywordRe.MatchString(blob) {
+		return true
+	}
+	for _, g := range a.RuleGroups {
+		gl := strings.ToLower(strings.TrimSpace(g))
+		switch gl {
+		case "authentication_failed", "authentication_failures", "authentication_success", "invalid_login", "sshd":
+			return true
+		}
+	}
+	return false
 }
 
 // LookupAttackSubtypeProfile returns the ACAD CSIRT subtype metadata, CIA levels, and guidance.
