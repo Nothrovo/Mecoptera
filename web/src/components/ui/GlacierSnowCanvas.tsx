@@ -28,20 +28,6 @@ interface FireflyParticle {
   pulseSpeed: number;
 }
 
-interface FireworkRocket {
-  x: number;
-  y: number;
-  tx: number;
-  ty: number;
-  vx: number;
-  vy: number;
-  gravity: number;
-  color: string;
-  innerColor: string;
-  sizeTier: 'small' | 'medium' | 'large';
-  trail: Array<{ x: number; y: number }>;
-}
-
 interface FireworkSpark {
   x: number;
   y: number;
@@ -161,7 +147,6 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
 
     let snowParticles: SnowParticle[] = [];
     let fireflies: FireflyParticle[] = [];
-    let rockets: FireworkRocket[] = [];
     let sparks: FireworkSpark[] = [];
     let flashes: FireworkFlash[] = [];
     let stars: StarParticle[] = [];
@@ -175,60 +160,6 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
       companionTimers.clear();
     };
 
-    const spawnRocket = (
-      targetX?: number,
-      targetY?: number,
-      forcedSize?: 'small' | 'medium' | 'large',
-    ) => {
-      if (rockets.length >= 4 || sparks.length >= 240) return;
-      const x = targetX ?? rand(width * 0.12, width * 0.88);
-      let yEnd = targetY;
-      if (yEnd === undefined) {
-        const tier = Math.random();
-        if (tier < 0.30) {
-          yEnd = rand(height * 0.50, height * 0.68);
-        } else if (tier < 0.68) {
-          yEnd = rand(height * 0.28, height * 0.48);
-        } else {
-          yEnd = rand(height * 0.10, height * 0.26);
-        }
-      }
-      const sizeTier: 'small' | 'medium' | 'large' =
-        forcedSize ?? (Math.random() < 0.34 ? 'small' : Math.random() < 0.68 ? 'medium' : 'large');
-
-      const paletteDark = ['#818cf8', '#fbbf24', '#f472b6', '#38bdf8', '#fb923c', '#c084fc'];
-      const paletteLight = ['#4338ca', '#d97706', '#db2777', '#0284c7', '#ea580c', '#7c3aed'];
-      const palette = isDark ? paletteDark : paletteLight;
-      const colorIdx = Math.floor(Math.random() * palette.length);
-      const color = palette[colorIdx];
-      const innerColor = palette[(colorIdx + 2) % palette.length];
-      const startX = x + rand(-24, 24);
-      const dist = Math.max(80, height + 10 - yEnd);
-      const climbSec =
-        yEnd >= height * 0.49
-          ? rand(0.58, 0.72)
-          : yEnd >= height * 0.27
-            ? rand(0.72, 0.90)
-            : rand(0.85, 1.05);
-      const gravity = (2 * dist) / (climbSec * climbSec);
-      const vy = -(2 * dist) / climbSec;
-      const vx = (x - startX) / climbSec;
-
-      rockets.push({
-        x: startX,
-        y: height + 10,
-        tx: x,
-        ty: yEnd,
-        vx,
-        vy,
-        gravity,
-        color,
-        innerColor,
-        sizeTier,
-        trail: [],
-      });
-    };
-
     const burstFirework = (
       x: number,
       y: number,
@@ -238,25 +169,25 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
     ) => {
       const isSmall = sizeTier === 'small';
       const isLarge = sizeTier === 'large';
-      const vpScale = Math.min(1.25, Math.max(0.85, Math.min(width, height) / 860));
+      const vpScale = Math.min(1.22, Math.max(0.85, Math.min(width, height) / 860));
 
       flashes.push({
         x,
         y,
         rgb: hexToRgb(color),
-        maxR: (isLarge ? 52 : isSmall ? 28 : 38) * vpScale,
+        maxR: (isLarge ? 50 : isSmall ? 26 : 36) * vpScale,
         life: 1,
-        decay: 3.4,
+        decay: 3.6,
       });
 
       const count = isSmall
-        ? 16 + Math.floor(Math.random() * 5)
+        ? 14 + Math.floor(Math.random() * 5)
         : isLarge
-          ? 34 + Math.floor(Math.random() * 11)
-          : 24 + Math.floor(Math.random() * 7);
-      const speedMin = (isSmall ? 60 : isLarge ? 115 : 88) * vpScale;
-      const speedMax = (isSmall ? 125 : isLarge ? 225 : 175) * vpScale;
-      const scale = isSmall ? rand(0.65, 0.85) : isLarge ? rand(1.45, 1.80) : rand(1.0, 1.25);
+          ? 30 + Math.floor(Math.random() * 9)
+          : 22 + Math.floor(Math.random() * 7);
+      const speedMin = (isSmall ? 58 : isLarge ? 105 : 82) * vpScale;
+      const speedMax = (isSmall ? 118 : isLarge ? 205 : 162) * vpScale;
+      const scale = isSmall ? rand(0.65, 0.85) : isLarge ? rand(1.40, 1.72) : rand(1.0, 1.25);
 
       for (let i = 0; i < count; i++) {
         const angle = (Math.PI * 2 * i) / count + rand(-0.07, 0.07);
@@ -269,19 +200,19 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
           vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed,
           life: 1,
-          decay: isSmall ? rand(0.88, 1.15) : isLarge ? rand(0.60, 0.80) : rand(0.72, 0.95),
+          decay: isSmall ? rand(0.95, 1.22) : isLarge ? rand(0.68, 0.90) : rand(0.80, 1.05),
           color,
-          size: rand(1.1, 1.7) * Math.min(1.35, Math.max(0.85, scale * 0.75)),
+          size: rand(1.05, 1.6) * Math.min(1.30, Math.max(0.85, scale * 0.72)),
           glitter: i % 3 === 0,
           phase: rand(0, Math.PI * 2),
         });
       }
 
       if (isLarge) {
-        const innerCount = 10 + Math.floor(Math.random() * 5);
+        const innerCount = 10 + Math.floor(Math.random() * 4);
         for (let i = 0; i < innerCount; i++) {
           const angle = (Math.PI * 2 * i) / innerCount + rand(-0.1, 0.1);
-          const speed = rand(48, 98) * vpScale;
+          const speed = rand(46, 92) * vpScale;
           sparks.push({
             x,
             y,
@@ -290,9 +221,9 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             vx: Math.cos(angle) * speed,
             vy: Math.sin(angle) * speed,
             life: 1,
-            decay: rand(0.75, 1.05),
+            decay: rand(0.82, 1.12),
             color: innerColor,
-            size: rand(1.0, 1.45),
+            size: rand(0.95, 1.4),
             glitter: true,
             phase: rand(0, Math.PI * 2),
           });
@@ -300,12 +231,35 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
       }
     };
 
+    const spawnRandomBurst = (forcedSize?: 'small' | 'medium' | 'large') => {
+      if (sparks.length >= 180) return;
+      const x = rand(width * 0.10, width * 0.90);
+      const tier = Math.random();
+      const y =
+        tier < 0.30
+          ? rand(height * 0.48, height * 0.70)
+          : tier < 0.68
+            ? rand(height * 0.26, height * 0.48)
+            : rand(height * 0.10, height * 0.26);
+
+      const sizeRoll = Math.random();
+      const sizeTier: 'small' | 'medium' | 'large' =
+        forcedSize ?? (sizeRoll < 0.35 ? 'small' : sizeRoll < 0.75 ? 'medium' : 'large');
+
+      const paletteDark = ['#818cf8', '#fbbf24', '#f472b6', '#38bdf8', '#fb923c', '#c084fc'];
+      const paletteLight = ['#4338ca', '#d97706', '#db2777', '#0284c7', '#ea580c', '#7c3aed'];
+      const palette = isDark ? paletteDark : paletteLight;
+      const colorIdx = Math.floor(Math.random() * palette.length);
+      const color = palette[colorIdx];
+      const innerColor = palette[(colorIdx + 2) % palette.length];
+      burstFirework(x, y, color, innerColor, sizeTier);
+    };
+
     const initPool = () => {
       clearTimers();
       lastFireworkTickAt = 0;
       snowParticles = [];
       fireflies = [];
-      rockets = [];
       sparks = [];
       flashes = [];
       stars = [];
@@ -347,9 +301,12 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             tone: i % 3,
           });
         }
-        nextFireworkAt = performance.now() + 850;
-        spawnRocket(width * 0.76, height * 0.20, 'large');
-        spawnRocket(width * 0.24, height * 0.38, 'medium');
+        nextFireworkAt = performance.now() + rand(1300, 2100);
+        const openTid = window.setTimeout(() => {
+          companionTimers.delete(openTid);
+          if (ws === 'soc') spawnRandomBurst('medium');
+        }, 450);
+        companionTimers.add(openTid);
       }
     };
 
@@ -529,7 +486,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             ctx.restore();
           }
 
-          // 3. Festival fireworks (delta-time normalized physics)
+          // 3. Festival fireworks (direct random-position bursts, no climbing trails)
           const dt =
             lastFireworkTickAt > 0
               ? Math.min(0.05, Math.max(0.008, (now - lastFireworkTickAt) / 1000))
@@ -537,43 +494,15 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
           lastFireworkTickAt = now;
 
           if (now > nextFireworkAt) {
-            spawnRocket();
-            if (Math.random() < 0.35) {
+            spawnRandomBurst();
+            if (Math.random() < 0.25) {
               const tid = window.setTimeout(() => {
                 companionTimers.delete(tid);
-                if (ws === 'soc') spawnRocket(undefined, undefined, 'small');
-              }, 220);
+                if (ws === 'soc') spawnRandomBurst('small');
+              }, 280);
               companionTimers.add(tid);
             }
-            nextFireworkAt = now + rand(850, 1550);
-          }
-
-          for (let i = rockets.length - 1; i >= 0; i--) {
-            const r = rockets[i];
-            r.trail.push({ x: r.x, y: r.y });
-            if (r.trail.length > 9) r.trail.shift();
-            r.x += r.vx * dt;
-            r.y += r.vy * dt;
-            r.vy += r.gravity * dt;
-
-            ctx.save();
-            ctx.strokeStyle = r.color;
-            ctx.globalAlpha = isDark ? 0.56 : 0.48;
-            ctx.lineWidth = 1.6;
-            ctx.lineCap = 'round';
-            ctx.beginPath();
-            for (let t = 0; t < r.trail.length; t++) {
-              const pt = r.trail[t];
-              if (t === 0) ctx.moveTo(pt.x, pt.y);
-              else ctx.lineTo(pt.x, pt.y);
-            }
-            ctx.stroke();
-            ctx.restore();
-
-            if (r.y <= r.ty || r.vy >= -42) {
-              burstFirework(r.x, r.y, r.color, r.innerColor, r.sizeTier);
-              rockets.splice(i, 1);
-            }
+            nextFireworkAt = now + rand(1350, 2350);
           }
 
           for (let i = flashes.length - 1; i >= 0; i--) {
@@ -597,7 +526,7 @@ export function GlacierSnowCanvas({ enabled = true }: { enabled?: boolean }) {
             ctx.fill();
           }
 
-          const sparkDrag = Math.pow(0.26, dt);
+          const sparkDrag = Math.pow(0.18, dt);
           for (let i = sparks.length - 1; i >= 0; i--) {
             const s = sparks[i];
             s.px = s.x;
