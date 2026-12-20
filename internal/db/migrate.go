@@ -107,8 +107,10 @@ func runCoreMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			avatar_data BYTEA,
 			avatar_mime TEXT,
-			avatar_updated_at TIMESTAMPTZ
+			avatar_updated_at TIMESTAMPTZ,
+			ui_preferences_json JSONB NOT NULL DEFAULT '{}'::jsonb
 		);
+		ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_preferences_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username));
 		CREATE TABLE IF NOT EXISTS sessions (
 			token_hash TEXT PRIMARY KEY,

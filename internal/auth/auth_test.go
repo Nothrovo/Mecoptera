@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -101,5 +102,41 @@ func TestBootstrapAdminNeverUsesWeakDefaultPassword(t *testing.T) {
 	}
 	if !VerifyPassword(generatedPlain, hash) {
 		t.Fatalf("bootstrap hash did not verify against generated random password")
+	}
+}
+
+func TestValidateUIPreferences(t *testing.T) {
+	// Empty defaults to {}
+	got, err := ValidateUIPreferences(nil)
+	if err != nil || string(got) != "{}" {
+		t.Fatalf("expected empty object for nil, got %q err=%v", string(got), err)
+	}
+	got, err = ValidateUIPreferences(json.RawMessage("   "))
+	if err != nil || string(got) != "{}" {
+		t.Fatalf("expected empty object for whitespace, got %q err=%v", string(got), err)
+	}
+
+	// Valid JSON object
+	valid := json.RawMessage(`{"reducedEffects":true,"workspaceThemes":{"asoc":{"accentHex":"#10b981","effect":"comet"}}}`)
+	got, err = ValidateUIPreferences(valid)
+	if err != nil || !bytes.Contains(got, []byte(`"effect":"comet"`)) {
+		t.Fatalf("expected valid preferences, got %q err=%v", string(got), err)
+	}
+
+	// Reject non-objects and invalid JSON
+	for _, bad := range []string{`[]`, `"str"`, `123`, `null`, `{broken`} {
+		if _, err := ValidateUIPreferences(json.RawMessage(bad)); err == nil {
+			t.Fatalf("expected error for invalid prefs %q", bad)
+		} else if apiErr, ok := err.(*APIError); !ok || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 APIError for %q, got %v", bad, err)
+		}
+	}
+
+	// Reject oversized (> MaxUIPreferencesBytes)
+	big := `{"pad":"` + string(bytes.Repeat([]byte("a"), MaxUIPreferencesBytes)) + `"}`
+	if _, err := ValidateUIPreferences(json.RawMessage(big)); err == nil {
+		t.Fatalf("expected error on oversized UI preferences")
+	} else if apiErr, ok := err.(*APIError); !ok || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 APIError on oversized prefs, got %v", err)
 	}
 }

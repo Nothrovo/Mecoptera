@@ -199,7 +199,7 @@ export function WorkspaceAppearancePanel({
                   Pratinjau {targetWs.toUpperCase()} ({isDark ? 'Mode Gelap' : 'Mode Terang'})
                 </div>
                 <div className="text-[11px]" style={{ color: previewVars['--muted'] }}>
-                  {WS_LABELS[targetWs].subtitle} · Disimpan lokal di browser ini
+                  {WS_LABELS[targetWs].subtitle} · Khusus akun Anda
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -419,7 +419,7 @@ export function WorkspaceAppearancePanel({
           {/* Footer Reset Actions */}
           <div className="pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--muted)]">
-              Perubahan diterapkan langsung dan tersimpan otomatis di browser.
+              Tersimpan khusus untuk akun Anda (sinkron lintas browser) — tidak memengaruhi user lain.
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <button

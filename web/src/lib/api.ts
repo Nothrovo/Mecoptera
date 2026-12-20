@@ -761,6 +761,20 @@ export const fetchMeta = () => request<MetaResponse>('/api/v3/meta');
 // ---------- Auth ----------
 
 export const getAuthMe = () => request<{ ok: boolean; authEnabled: boolean; user?: AuthUser }>('/api/auth/me');
+
+export interface UserUIPreferencesPayload {
+  workspaceThemes?: unknown;
+  reducedEffects?: boolean;
+}
+
+export const getUIPreferences = () =>
+  request<{ ok: boolean; userId: string; preferences: UserUIPreferencesPayload }>('/api/auth/preferences');
+
+export const saveUIPreferences = (preferences: UserUIPreferencesPayload) =>
+  request<{ ok: boolean; userId: string; preferences: UserUIPreferencesPayload }>('/api/auth/preferences', {
+    method: 'PUT',
+    body: JSON.stringify({ preferences }),
+  });
 export const login = (username: string, password: string) =>
   request<{ ok: boolean; user: AuthUser }>('/api/auth/login', {
     method: 'POST',

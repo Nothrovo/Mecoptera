@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,9 +20,10 @@ import (
 )
 
 const (
-	MaxAvatarBytes      = 256 * 1024
-	rateLimitWindow     = 5 * time.Minute
-	rateLimitMaxRetries = 10
+	MaxAvatarBytes        = 256 * 1024
+	MaxUIPreferencesBytes = 8 * 1024
+	rateLimitWindow       = 5 * time.Minute
+	rateLimitMaxRetries   = 10
 )
 
 var (
@@ -530,6 +532,72 @@ func sniffImageMime(b []byte) string {
 		return "image/webp"
 	}
 	return ""
+}
+
+// ValidateUIPreferences ensures user UI preferences are a valid JSON object within MaxUIPreferencesBytes.
+func ValidateUIPreferences(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	if len(trimmed) > MaxUIPreferencesBytes {
+		return nil, errStatus(http.StatusBadRequest, "Preferensi tampilan terlalu besar (maksimal 8 KB)")
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, errStatus(http.StatusBadRequest, "Preferensi tampilan harus berupa objek JSON yang valid")
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return nil, errStatus(http.StatusBadRequest, "Preferensi tampilan harus berupa objek JSON yang valid")
+	}
+	normalized, err := json.Marshal(obj)
+	if err != nil {
+		return nil, errStatus(http.StatusBadRequest, "Gagal memproses preferensi tampilan")
+	}
+	if len(normalized) > MaxUIPreferencesBytes {
+		return nil, errStatus(http.StatusBadRequest, "Preferensi tampilan terlalu besar (maksimal 8 KB)")
+	}
+	return json.RawMessage(normalized), nil
+}
+
+// GetUIPreferences loads UI preferences strictly for the given userID.
+func (s *Store) GetUIPreferences(ctx context.Context, userID string) (json.RawMessage, error) {
+	empty := json.RawMessage(`{}`)
+	if s.pool == nil || strings.TrimSpace(userID) == "" {
+		return empty, nil
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(ui_preferences_json, '{}'::jsonb)::text FROM users WHERE id = $1`, userID).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return empty, nil
+		}
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return empty, nil
+	}
+	return json.RawMessage(trimmed), nil
+}
+
+// SaveUIPreferences validates and stores UI preferences strictly for the given userID.
+func (s *Store) SaveUIPreferences(ctx context.Context, userID string, prefs json.RawMessage) (json.RawMessage, error) {
+	normalized, err := ValidateUIPreferences(prefs)
+	if err != nil {
+		return nil, err
+	}
+	if s.pool == nil || strings.TrimSpace(userID) == "" {
+		return normalized, nil
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET ui_preferences_json = $1::jsonb, updated_at = NOW() WHERE id = $2`, string(normalized), userID)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, errStatus(http.StatusNotFound, "User tidak ditemukan")
+	}
+	return normalized, nil
 }
 
 // ValidateUsername validates username length and allowed characters.

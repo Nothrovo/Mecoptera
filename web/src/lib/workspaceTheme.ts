@@ -23,7 +23,11 @@ export interface WorkspaceEffectOption {
   isNew?: boolean;
 }
 
-export const WORKSPACE_APPEARANCE_STORAGE_KEY = 'mecoptera.ui.workspaceThemes.v1';
+export const WORKSPACE_APPEARANCE_STORAGE_PREFIX = 'mecoptera.ui.workspaceThemes.v2:';
+
+function storageKeyForUser(userId: string): string {
+  return `${WORKSPACE_APPEARANCE_STORAGE_PREFIX}${userId}`;
+}
 
 export const DEFAULT_WORKSPACE_ACCENT_HEX: Record<WorkspaceThemeKey, string> = {
   asoc: '#0ea5e9',
@@ -325,9 +329,9 @@ function cloneDefaultMap(): WorkspaceAppearanceMap {
   };
 }
 
-function readStoredMap(): WorkspaceAppearanceMap {
+function readStoredMapForUser(userId: string): WorkspaceAppearanceMap {
   try {
-    const raw = localStorage.getItem(WORKSPACE_APPEARANCE_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKeyForUser(userId));
     if (!raw) return cloneDefaultMap();
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     return {
@@ -340,33 +344,46 @@ function readStoredMap(): WorkspaceAppearanceMap {
   }
 }
 
-let currentMap: WorkspaceAppearanceMap = typeof window !== 'undefined' ? readStoredMap() : cloneDefaultMap();
+let activeUserId: string | null = null;
+let currentMap: WorkspaceAppearanceMap = cloneDefaultMap();
 const listeners = new Set<() => void>();
+const mutationListeners = new Set<(userId: string, map: WorkspaceAppearanceMap) => void>();
 let storageListenerBound = false;
 
 function notify() {
   listeners.forEach((l) => l());
 }
 
+function notifyMutation(userId: string, map: WorkspaceAppearanceMap) {
+  mutationListeners.forEach((l) => l(userId, map));
+}
+
 function bindStorageListener() {
   if (storageListenerBound || typeof window === 'undefined') return;
   storageListenerBound = true;
   window.addEventListener('storage', (ev) => {
-    if (ev.key === WORKSPACE_APPEARANCE_STORAGE_KEY) {
-      currentMap = readStoredMap();
+    if (activeUserId && ev.key === storageKeyForUser(activeUserId)) {
+      currentMap = readStoredMapForUser(activeUserId);
       notify();
     }
   });
 }
 
-function persist(next: WorkspaceAppearanceMap) {
-  currentMap = next;
+function writeLocalOnly(userId: string, next: WorkspaceAppearanceMap) {
   try {
-    localStorage.setItem(WORKSPACE_APPEARANCE_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(storageKeyForUser(userId), JSON.stringify(next));
   } catch {
     // ignore storage restriction
   }
+}
+
+function persistForActiveUser(next: WorkspaceAppearanceMap) {
+  if (!activeUserId) return;
+  const uid = activeUserId;
+  currentMap = next;
+  writeLocalOnly(uid, next);
   notify();
+  notifyMutation(uid, next);
 }
 
 function subscribe(listener: () => void): () => void {
@@ -381,11 +398,50 @@ function getSnapshot(): WorkspaceAppearanceMap {
   return currentMap;
 }
 
+export function subscribeUserAppearanceMutation(
+  listener: (userId: string, map: WorkspaceAppearanceMap) => void,
+): () => void {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
+export function setActiveAppearanceUser(userId: string | null): void {
+  const norm = userId && userId.trim() ? userId.trim() : null;
+  if (norm === activeUserId) return;
+  activeUserId = norm;
+  currentMap = norm && typeof window !== 'undefined' ? readStoredMapForUser(norm) : cloneDefaultMap();
+  notify();
+}
+
+export function hydrateWorkspaceAppearanceFromServer(userId: string, rawWorkspaceThemes: unknown): void {
+  const norm = userId && userId.trim() ? userId.trim() : null;
+  if (!norm || activeUserId !== norm) return;
+  if (!rawWorkspaceThemes || typeof rawWorkspaceThemes !== 'object' || Array.isArray(rawWorkspaceThemes)) {
+    return;
+  }
+  const obj = rawWorkspaceThemes as Record<string, unknown>;
+  const hydrated: WorkspaceAppearanceMap = {
+    asoc: sanitizeConfig(obj.asoc, DEFAULT_WORKSPACE_APPEARANCE.asoc),
+    soc: sanitizeConfig(obj.soc, DEFAULT_WORKSPACE_APPEARANCE.soc),
+    poc: sanitizeConfig(obj.poc, DEFAULT_WORKSPACE_APPEARANCE.poc),
+  };
+  currentMap = hydrated;
+  writeLocalOnly(norm, hydrated);
+  notify();
+}
+
+export function getActiveWorkspaceAppearance(): WorkspaceAppearanceMap {
+  return currentMap;
+}
+
 export function useWorkspaceAppearance(): WorkspaceAppearanceMap {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function setWorkspaceAppearance(ws: WorkspaceThemeKey, patch: Partial<WorkspaceAppearanceConfig>): void {
+  if (!activeUserId) return;
   const prev = currentMap[ws];
   const nextAccent =
     patch.accentHex === undefined
@@ -396,7 +452,7 @@ export function setWorkspaceAppearance(ws: WorkspaceThemeKey, patch: Partial<Wor
   const nextEffect =
     patch.effect && VALID_EFFECTS.has(patch.effect) ? patch.effect : prev.effect;
 
-  persist({
+  persistForActiveUser({
     ...currentMap,
     [ws]: {
       accentHex: nextAccent,
@@ -406,11 +462,12 @@ export function setWorkspaceAppearance(ws: WorkspaceThemeKey, patch: Partial<Wor
 }
 
 export function resetWorkspaceAppearance(ws?: WorkspaceThemeKey): void {
+  if (!activeUserId) return;
   if (!ws) {
-    persist(cloneDefaultMap());
+    persistForActiveUser(cloneDefaultMap());
     return;
   }
-  persist({
+  persistForActiveUser({
     ...currentMap,
     [ws]: { ...DEFAULT_WORKSPACE_APPEARANCE[ws] },
   });

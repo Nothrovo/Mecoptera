@@ -14,13 +14,24 @@ import {
   fetchHealthz,
   fetchMeta,
   getAuthMe,
+  getUIPreferences,
   logout,
+  saveUIPreferences,
 } from './lib/api';
 import { clearLiveConsoleEntries, pushLiveConsoleEntry } from './lib/consoleStore';
 import { createEmptyDraft, loadDrafts, saveDrafts } from './lib/draftsDb';
 import { useAppRouter } from './lib/router';
 import { useDipteraSSE, type SSEApprovalNotification } from './lib/sse';
-import { applyWorkspaceAppearanceToDOM, useWorkspaceAppearance } from './lib/workspaceTheme';
+import {
+  DEFAULT_WORKSPACE_APPEARANCE,
+  applyWorkspaceAppearanceToDOM,
+  getActiveWorkspaceAppearance,
+  hydrateWorkspaceAppearanceFromServer,
+  setActiveAppearanceUser,
+  subscribeUserAppearanceMutation,
+  useWorkspaceAppearance,
+  type WorkspaceAppearanceMap,
+} from './lib/workspaceTheme';
 
 const QueueView = lazy(() => import('./views/QueueView').then((m) => ({ default: m.QueueView })));
 const HistoryView = lazy(() => import('./views/HistoryView').then((m) => ({ default: m.HistoryView })));
@@ -38,16 +49,32 @@ const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ de
 
 const THEME_STORAGE_KEY = 'diptera.theme.v1';
 const SIDEBAR_STORAGE_KEY = 'diptera.sidebar.open.v1';
-const REDUCED_EFFECTS_STORAGE_KEY = 'mecoptera.ui.reducedEffects';
+const REDUCED_EFFECTS_STORAGE_PREFIX = 'mecoptera.ui.reducedEffects.v2:';
 
-function readInitialReducedEffects(): boolean {
+function readOSReducedMotion(): boolean {
   try {
-    const raw = localStorage.getItem(REDUCED_EFFECTS_STORAGE_KEY);
-    if (raw === '1' || raw === 'true') return true;
-    if (raw === '0' || raw === 'false') return false;
     return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   } catch {
     return false;
+  }
+}
+
+function readUserReducedEffects(userId: string): boolean {
+  try {
+    const raw = localStorage.getItem(`${REDUCED_EFFECTS_STORAGE_PREFIX}${userId}`);
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+    return readOSReducedMotion();
+  } catch {
+    return readOSReducedMotion();
+  }
+}
+
+function writeUserReducedEffects(userId: string, value: boolean): void {
+  try {
+    localStorage.setItem(`${REDUCED_EFFECTS_STORAGE_PREFIX}${userId}`, value ? '1' : '0');
+  } catch {
+    // ignore storage restriction
   }
 }
 
@@ -93,7 +120,10 @@ export function App() {
   const qc = useQueryClient();
   const { route, navigate } = useAppRouter();
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
-  const [reducedEffects, setReducedEffects] = useState<boolean>(readInitialReducedEffects);
+  const [reducedEffects, setReducedEffects] = useState<boolean>(readOSReducedMotion);
+  const reducedEffectsRef = useRef(reducedEffects);
+  reducedEffectsRef.current = reducedEffects;
+  const savePrefsTimerRef = useRef<number | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(readInitialSidebar);
   const [workspace, setWorkspace] = useState<WorkspaceKey>('asoc');
   const workspaceAppearance = useWorkspaceAppearance();
@@ -196,17 +226,7 @@ export function App() {
   }, [sidebarOpen]);
 
   useEffect(() => {
-    document.documentElement.dataset.workspace = workspace;
-    applyWorkspaceAppearanceToDOM(workspace, theme === 'dark', workspaceAppearance);
-  }, [workspace, theme, workspaceAppearance]);
-
-  useEffect(() => {
     document.documentElement.dataset.reducedEffects = reducedEffects ? '1' : '0';
-    try {
-      localStorage.setItem(REDUCED_EFFECTS_STORAGE_KEY, reducedEffects ? '1' : '0');
-    } catch {
-      // ignore storage restriction
-    }
   }, [reducedEffects]);
 
   useEffect(() => {
@@ -227,7 +247,95 @@ export function App() {
   });
 
   const user = authQ.data?.user;
+  const currentUserId = user?.id ?? null;
   const isAuthenticated = Boolean(user);
+
+  const cancelPendingPrefSave = useCallback(() => {
+    if (savePrefsTimerRef.current !== null) {
+      window.clearTimeout(savePrefsTimerRef.current);
+      savePrefsTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSavePreferences = useCallback(
+    (uid: string, nextThemes: WorkspaceAppearanceMap, nextReduced: boolean) => {
+      cancelPendingPrefSave();
+      savePrefsTimerRef.current = window.setTimeout(() => {
+        savePrefsTimerRef.current = null;
+        void saveUIPreferences({
+          workspaceThemes: nextThemes,
+          reducedEffects: nextReduced,
+        }).catch(() => {
+          // Keep user-scoped localStorage copy even if network save fails transiently.
+        });
+      }, 400);
+      void uid;
+    },
+    [cancelPendingPrefSave],
+  );
+
+  // Sync active user scope whenever login state or user ID changes.
+  useEffect(() => {
+    cancelPendingPrefSave();
+    setActiveAppearanceUser(currentUserId);
+    if (!currentUserId) {
+      const osReduced = readOSReducedMotion();
+      setReducedEffects(osReduced);
+      applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
+    } else {
+      setReducedEffects(readUserReducedEffects(currentUserId));
+    }
+    return () => {
+      cancelPendingPrefSave();
+    };
+  }, [currentUserId, cancelPendingPrefSave]);
+
+  const prefsQ = useQuery({
+    queryKey: ['auth-preferences', currentUserId],
+    queryFn: getUIPreferences,
+    enabled: Boolean(currentUserId),
+    staleTime: 60_000,
+  });
+
+  // Hydrate server-saved preferences strictly for the matching logged-in user.
+  useEffect(() => {
+    if (!currentUserId || !prefsQ.data || prefsQ.data.userId !== currentUserId) return;
+    const serverPrefs = prefsQ.data.preferences ?? {};
+    hydrateWorkspaceAppearanceFromServer(currentUserId, serverPrefs.workspaceThemes);
+    if (typeof serverPrefs.reducedEffects === 'boolean') {
+      setReducedEffects(serverPrefs.reducedEffects);
+      writeUserReducedEffects(currentUserId, serverPrefs.reducedEffects);
+    }
+  }, [currentUserId, prefsQ.data]);
+
+  // Persist explicit user edits to that user's DB record (never triggered on hydration or logout).
+  useEffect(() => {
+    return subscribeUserAppearanceMutation((mutatedUserId, nextMap) => {
+      if (!currentUserId || mutatedUserId !== currentUserId) return;
+      scheduleSavePreferences(mutatedUserId, nextMap, reducedEffectsRef.current);
+    });
+  }, [currentUserId, scheduleSavePreferences]);
+
+  useEffect(() => {
+    if (!currentUserId) {
+      document.documentElement.dataset.workspace = 'asoc';
+      applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
+      return;
+    }
+    document.documentElement.dataset.workspace = workspace;
+    applyWorkspaceAppearanceToDOM(workspace, theme === 'dark', workspaceAppearance);
+  }, [currentUserId, workspace, theme, workspaceAppearance]);
+
+  const handleToggleReducedEffects = useCallback(() => {
+    setReducedEffects((prev) => {
+      const next = !prev;
+      if (currentUserId) {
+        writeUserReducedEffects(currentUserId, next);
+        scheduleSavePreferences(currentUserId, getActiveWorkspaceAppearance(), next);
+      }
+      return next;
+    });
+  }, [currentUserId, scheduleSavePreferences]);
 
   const healthQ = useQuery({
     queryKey: ['healthz'],
@@ -333,7 +441,11 @@ export function App() {
   );
 
   const handleLogout = async () => {
+    cancelPendingPrefSave();
     await logout();
+    setActiveAppearanceUser(null);
+    setReducedEffects(readOSReducedMotion());
+    applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
     clearLiveConsoleEntries();
     qc.clear();
     void qc.invalidateQueries({ queryKey: ['auth-me'] });
@@ -541,7 +653,7 @@ export function App() {
                     activeWorkspace={workspace}
                     isDark={theme === 'dark'}
                     reducedEffects={reducedEffects}
-                    onToggleReducedEffects={() => setReducedEffects((v) => !v)}
+                    onToggleReducedEffects={handleToggleReducedEffects}
                     onSwitchWorkspace={setWorkspace}
                     activeTab={route.tab}
                     onChangeTab={(t) => navigate('settings', { tab: t })}
@@ -558,6 +670,11 @@ export function App() {
         open={accountModalOpen}
         onClose={() => setAccountModalOpen(false)}
         user={user}
+        activeWorkspace={workspace}
+        isDark={theme === 'dark'}
+        reducedEffects={reducedEffects}
+        onToggleReducedEffects={handleToggleReducedEffects}
+        onSwitchWorkspace={setWorkspace}
         onUserRefreshed={() => void qc.invalidateQueries({ queryKey: ['auth-me'] })}
         onToast={pushToast}
       />

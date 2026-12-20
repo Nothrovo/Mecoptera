@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -211,6 +212,52 @@ func handleDeleteAvatar(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
+}
+
+func handleGetUIPreferences(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) {
+			return
+		}
+		user := auth.UserFromContext(r.Context())
+		prefs, err := deps.Auth.GetUIPreferences(r.Context(), user.ID)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"userId":      user.ID,
+			"preferences": prefs,
+		})
+	}
+}
+
+func handlePutUIPreferences(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) {
+			return
+		}
+		user := auth.UserFromContext(r.Context())
+		var body struct {
+			Preferences json.RawMessage `json:"preferences"`
+		}
+		if err := decodeJSON(w, r, &body, auth.MaxUIPreferencesBytes+1024); err != nil {
+			writeError(w, err)
+			return
+		}
+		saved, err := deps.Auth.SaveUIPreferences(r.Context(), user.ID, body.Preferences)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"userId":      user.ID,
+			"preferences": saved,
+		})
 	}
 }
 

@@ -94,6 +94,8 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Get("/api/auth/avatar", handleGetAvatar(deps))
 		pr.Put("/api/auth/avatar", handlePutAvatar(deps))
 		pr.Delete("/api/auth/avatar", handleDeleteAvatar(deps))
+		pr.Get("/api/auth/preferences", handleGetUIPreferences(deps))
+		pr.Put("/api/auth/preferences", handlePutUIPreferences(deps))
 
 		if deps.SSE != nil {
 			pr.Get("/api/v3/events", deps.SSE.ServeHTTP)

@@ -1,12 +1,19 @@
-import { Camera, KeyRound, Trash2, X } from 'lucide-react';
+import { Camera, KeyRound, Palette, Trash2, User, X } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { avatarUrlForUser, changePassword, deleteAvatar, uploadAvatar, type AuthUser } from '../../lib/api';
+import type { WorkspaceThemeKey } from '../../lib/workspaceTheme';
+import { WorkspaceAppearancePanel } from '../settings/WorkspaceAppearancePanel';
 import { NativeDialog, UserAvatar, type ToastItem } from '../ui/Primitives';
 
 interface AccountModalProps {
   open: boolean;
   onClose: () => void;
   user: AuthUser;
+  activeWorkspace: WorkspaceThemeKey;
+  isDark: boolean;
+  reducedEffects: boolean;
+  onToggleReducedEffects: () => void;
+  onSwitchWorkspace: (ws: WorkspaceThemeKey) => void;
   onUserRefreshed: () => void;
   onToast: (tone: ToastItem['tone'], text: string) => void;
 }
@@ -26,12 +33,24 @@ async function resizeImageToDataUrl(file: File): Promise<string> {
   return canvas.toDataURL('image/webp', 0.88);
 }
 
-export function AccountModal({ open, onClose, user, onUserRefreshed, onToast }: AccountModalProps) {
+export function AccountModal({
+  open,
+  onClose,
+  user,
+  activeWorkspace,
+  isDark,
+  reducedEffects,
+  onToggleReducedEffects,
+  onSwitchWorkspace,
+  onUserRefreshed,
+  onToast,
+}: AccountModalProps) {
   const titleId = useId();
   const curPassId = useId();
   const newPassId = useId();
   const confPassId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
+  const [modalTab, setModalTab] = useState<'account' | 'appearance'>('account');
   const [busyAvatar, setBusyAvatar] = useState(false);
   const [busyPassword, setBusyPassword] = useState(false);
   const [curPass, setCurPass] = useState('');
@@ -99,14 +118,14 @@ export function AccountModal({ open, onClose, user, onUserRefreshed, onToast }: 
       open={open}
       onClose={onClose}
       ariaLabelledBy={titleId}
-      panelClassName="w-full max-w-md rounded-2xl border border-[var(--line-strong)] bg-[var(--surface)] shadow-2xl overflow-hidden"
+      panelClassName={`w-full ${modalTab === 'appearance' ? 'max-w-3xl max-h-[90dvh]' : 'max-w-md'} rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden flex flex-col`}
     >
-      <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between">
+      <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-3 shrink-0">
         <div>
           <h1 id={titleId} className="text-base font-bold text-[var(--text)] font-display">
             Akun Saya
           </h1>
-          <p className="text-xs text-[var(--muted)]">Foto profil &amp; keamanan akun pribadi</p>
+          <p className="text-xs text-[var(--muted)]">Foto profil, keamanan &amp; tema pribadi akun Anda</p>
         </div>
         <button
           type="button"
@@ -118,7 +137,46 @@ export function AccountModal({ open, onClose, user, onUserRefreshed, onToast }: 
         </button>
       </div>
 
-      <div className="p-5 space-y-5">
+      <div className="px-5 pt-3 pb-2 border-b border-[var(--line)] bg-[var(--surface)] flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => setModalTab('account')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+            modalTab === 'account'
+              ? 'bg-[var(--ws-accent-soft)] border-[var(--ws-accent-line)] text-[var(--ws-accent-text)]'
+              : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
+          }`}
+        >
+          <User className="w-3.5 h-3.5" />
+          Profil &amp; Password
+        </button>
+        <button
+          type="button"
+          onClick={() => setModalTab('appearance')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+            modalTab === 'appearance'
+              ? 'bg-[var(--ws-accent-soft)] border-[var(--ws-accent-line)] text-[var(--ws-accent-text)]'
+              : 'border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
+          }`}
+        >
+          <Palette className="w-3.5 h-3.5" />
+          Tampilan &amp; Tema
+        </button>
+      </div>
+
+      {modalTab === 'appearance' ? (
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0">
+          <WorkspaceAppearancePanel
+            activeWorkspace={activeWorkspace}
+            isDark={isDark}
+            reducedEffects={reducedEffects}
+            onToggleReducedEffects={onToggleReducedEffects}
+            onSwitchWorkspace={onSwitchWorkspace}
+            onToast={onToast}
+          />
+        </div>
+      ) : (
+      <div className="p-5 space-y-5 overflow-y-auto">
         {/* Avatar Section */}
         <div className="flex items-center gap-4 p-3.5 rounded-xl border border-[var(--line)] bg-[var(--surface-2)]">
           <UserAvatar displayName={user.displayName} avatarUrl={avatarUrlForUser(user)} size="lg" />
@@ -225,6 +283,7 @@ export function AccountModal({ open, onClose, user, onUserRefreshed, onToast }: 
           </button>
         </form>
       </div>
+      )}
     </NativeDialog>
   );
 }
