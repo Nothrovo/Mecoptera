@@ -242,7 +242,7 @@ export function NativeDialog({
   closedBy = 'any',
   preventClose = false,
   variant = 'center',
-  panelClassName = 'w-full max-w-lg rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden',
+  panelClassName = 'w-full max-w-lg rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden',
   style,
   dataResizing = false,
   children,
@@ -623,10 +623,10 @@ export function ToastStack({
   const renderToast = (t: ToastItem) => {
     const cls =
       t.tone === 'success'
-        ? 'bg-[var(--surface-solid)] text-[var(--text)] border-[var(--green-line)] shadow-[0_12px_32px_rgba(16,185,129,0.14)] backdrop-blur-xl'
+        ? 'bg-[var(--surface-solid)] text-[var(--text)] border-[var(--green-line)] shadow-[0_12px_32px_rgba(16,185,129,0.14)]'
         : t.tone === 'error'
-          ? 'bg-[var(--surface-solid)] text-[var(--text)] border-[var(--rose-line)] shadow-[0_12px_32px_rgba(244,63,94,0.16)] backdrop-blur-xl'
-          : 'bg-[var(--surface-solid)] text-[var(--text)] border-[var(--ws-accent-line)] shadow-[0_12px_32px_rgba(14,165,233,0.14)] backdrop-blur-xl';
+          ? 'bg-[var(--surface-solid)] text-[var(--text)] border-[var(--rose-line)] shadow-[0_12px_32px_rgba(244,63,94,0.16)]'
+          : 'bg-[var(--surface-solid)] text-[var(--text)] border-[var(--ws-accent-line)] shadow-[0_12px_32px_rgba(14,165,233,0.14)]';
     const iconTone =
       t.tone === 'success'
         ? 'text-[var(--green)]'

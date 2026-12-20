@@ -15,8 +15,8 @@
   --control-hover: rgba(186, 230, 253, 0.78);
   --switch-track: rgba(203, 232, 250, 0.68);
 
-  --glass-blur: 24px;
-  --glass-sat: 140%;
+  --glass-blur: 10px;
+  --glass-sat: 120%;
   --glass-border: rgba(255, 255, 255, 0.64);
   --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.90);
   --frost-corner: rgba(186, 230, 253, 0.32);

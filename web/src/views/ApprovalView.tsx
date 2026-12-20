@@ -1445,7 +1445,7 @@ export function ApprovalView({
             </button>
 
             {filterOpen && (
-              <div className="mecoptera-pop-in absolute right-0 mt-2 z-50 w-[min(94vw,430px)] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl p-4 space-y-3.5 text-xs">
+              <div className="mecoptera-pop-in absolute right-0 mt-2 z-50 w-[min(94vw,430px)] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl p-4 space-y-3.5 text-xs">
                 <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
                   <span className="font-bold text-[var(--text)]">Filter &amp; Pengurutan Approval</span>
                   <button
@@ -1834,7 +1834,7 @@ export function ApprovalView({
             </div>
 
             {/* Detail Pane */}
-            <div className="flex-1 min-w-0 lg:min-h-[560px] bg-[var(--surface)] flex flex-col min-h-0 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]">
+            <div className="flex-1 min-w-0 lg:min-h-[560px] bg-[var(--surface)] flex flex-col min-h-0 transition-colors duration-200">
               {renderDetailContent()}
             </div>
           </div>
@@ -1905,7 +1905,7 @@ export function ApprovalView({
         }}
         preventClose={reopenMut.isPending}
         closedBy={reopenMut.isPending ? 'none' : 'closerequest'}
-        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--amber-line)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden"
+        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--amber-line)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
@@ -1999,7 +1999,7 @@ export function ApprovalView({
             }}
             preventClose={revBusy}
             closedBy={revBusy ? 'none' : 'any'}
-            panelClassName="w-full max-w-2xl rounded-2xl border border-[var(--amber-line)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden"
+            panelClassName="w-full max-w-2xl rounded-2xl border border-[var(--amber-line)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--amber-bg)] flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5 min-w-0">

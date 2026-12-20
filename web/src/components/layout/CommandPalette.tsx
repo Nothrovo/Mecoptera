@@ -54,7 +54,7 @@ export function CommandPalette({
       onClose={onClose}
       ariaLabel="Pencarian cepat"
       variant="top"
-      panelClassName="w-full max-w-lg rounded-xl bg-[var(--surface-solid)] backdrop-blur-2xl border border-[var(--line-strong)] shadow-2xl overflow-hidden"
+      panelClassName="w-full max-w-lg rounded-xl bg-[var(--surface-solid)] border border-[var(--line-strong)] shadow-2xl overflow-hidden"
     >
       <div className="px-3.5 py-2.5 border-b border-[var(--line)] flex items-center gap-2.5 bg-[var(--surface-2)] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--ws-accent)]">
         <Search className="w-4 h-4 text-[var(--muted)]" aria-hidden="true" />

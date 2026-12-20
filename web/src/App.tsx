@@ -14,14 +14,13 @@ import {
   fetchHealthz,
   fetchMeta,
   getAuthMe,
-  listApprovals,
-  listQueue,
-  listRejections,
   logout,
 } from './lib/api';
+import { clearLiveConsoleEntries, pushLiveConsoleEntry } from './lib/consoleStore';
 import { createEmptyDraft, loadDrafts, saveDrafts } from './lib/draftsDb';
 import { useAppRouter } from './lib/router';
-import { useDipteraSSE, type SSEApprovalNotification, type SSEConsoleLogEvent } from './lib/sse';
+import { useDipteraSSE, type SSEApprovalNotification } from './lib/sse';
+import { applyWorkspaceAppearanceToDOM, useWorkspaceAppearance } from './lib/workspaceTheme';
 
 const QueueView = lazy(() => import('./views/QueueView').then((m) => ({ default: m.QueueView })));
 const HistoryView = lazy(() => import('./views/HistoryView').then((m) => ({ default: m.HistoryView })));
@@ -97,6 +96,7 @@ export function App() {
   const [reducedEffects, setReducedEffects] = useState<boolean>(readInitialReducedEffects);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(readInitialSidebar);
   const [workspace, setWorkspace] = useState<WorkspaceKey>('asoc');
+  const workspaceAppearance = useWorkspaceAppearance();
   const activeNav: NavKey = route.nav;
   const setActiveNav = useCallback(
     (key: NavKey) => {
@@ -110,7 +110,6 @@ export function App() {
   const [inspectIP, setInspectIP] = useState<string | null>(null);
   const [actorInitialQuery, setActorInitialQuery] = useState<string>(() => route.query ?? '');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [liveConsoleEntries, setLiveConsoleEntries] = useState<SSEConsoleLogEvent[]>([]);
   const seenNotifRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
@@ -198,7 +197,8 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.workspace = workspace;
-  }, [workspace]);
+    applyWorkspaceAppearanceToDOM(workspace, theme === 'dark', workspaceAppearance);
+  }, [workspace, theme, workspaceAppearance]);
 
   useEffect(() => {
     document.documentElement.dataset.reducedEffects = reducedEffects ? '1' : '0';
@@ -241,10 +241,6 @@ export function App() {
     queryFn: fetchMeta,
     enabled: isAuthenticated,
   });
-
-  const handleConsoleEvent = useCallback((entry: SSEConsoleLogEvent) => {
-    setLiveConsoleEntries((prev) => [entry, ...prev].slice(0, 100));
-  }, []);
 
   const handleApprovalEvent = useCallback(
     (ev: SSEApprovalNotification) => {
@@ -308,32 +304,7 @@ export function App() {
     [navigate, pushToast],
   );
 
-  const { connected: sseConnected } = useDipteraSSE(isAuthenticated, handleConsoleEvent, handleApprovalEvent);
-
-  const queueQ = useQuery({
-    queryKey: ['queue', workspace],
-    queryFn: () => listQueue(workspace),
-    enabled: isAuthenticated,
-    refetchInterval: sseConnected ? 60000 : 12000,
-    refetchIntervalInBackground: false,
-  });
-
-  const approvalsQ = useQuery({
-    queryKey: ['approvals', 'badge', workspace],
-    queryFn: () => listApprovals({ workspace, status: 'pending', limit: 1, summary: true }),
-    enabled: isAuthenticated,
-    staleTime: 15_000,
-    refetchInterval: sseConnected ? 60000 : 12000,
-    refetchIntervalInBackground: false,
-  });
-
-  const rejectionsQ = useQuery({
-    queryKey: ['rejections', 'open'],
-    queryFn: () => listRejections('open'),
-    enabled: isAuthenticated,
-    refetchInterval: sseConnected ? 60000 : 15000,
-    refetchIntervalInBackground: false,
-  });
+  const { connected: sseConnected } = useDipteraSSE(isAuthenticated, pushLiveConsoleEntry, handleApprovalEvent);
 
   const handleRepeatFromMeta = useCallback(
     async (meta: { workspace?: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => {
@@ -363,6 +334,7 @@ export function App() {
 
   const handleLogout = async () => {
     await logout();
+    clearLiveConsoleEntries();
     qc.clear();
     void qc.invalidateQueries({ queryKey: ['auth-me'] });
   };
@@ -411,8 +383,6 @@ export function App() {
       : workspace === 'poc'
         ? metaQ.data?.pocIrisApiVersion
         : metaQ.data?.irisApiVersion;
-  const activeQueueCount = (queueQ.data?.items ?? []).filter((r) => ['queued', 'running', 'delivering'].includes(r.status)).length;
-  const pendingApprovalCount = approvalsQ.data?.counts.pending ?? 0;
 
   return (
     <>
@@ -428,8 +398,6 @@ export function App() {
       <Topbar
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        reducedEffects={reducedEffects}
-        onToggleReducedEffects={() => setReducedEffects((v) => !v)}
         workspace={workspace}
         onSwitchWorkspace={setWorkspace}
         sandboxMode={sandboxMode}
@@ -451,8 +419,8 @@ export function App() {
             if (window.innerWidth < 1024) setSidebarOpen(false);
           }}
           isAdmin={isAdmin}
-          queueCount={activeQueueCount}
-          pendingApprovalCount={pendingApprovalCount}
+          workspace={workspace}
+          sseConnected={sseConnected}
         />
 
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 sm:p-5 lg:p-6 min-w-0 focus:outline-none">
@@ -562,7 +530,6 @@ export function App() {
                     isAdmin={isAdmin}
                     activeTab={route.tab}
                     onChangeTab={(t) => navigate('console', { tab: t })}
-                    liveConsoleEntries={liveConsoleEntries}
                     onInspectRun={setInspectRunId}
                     onToast={pushToast}
                   />
@@ -571,6 +538,11 @@ export function App() {
                   <SettingsView
                     currentUserId={user.id}
                     sandboxMode={sandboxMode}
+                    activeWorkspace={workspace}
+                    isDark={theme === 'dark'}
+                    reducedEffects={reducedEffects}
+                    onToggleReducedEffects={() => setReducedEffects((v) => !v)}
+                    onSwitchWorkspace={setWorkspace}
                     activeTab={route.tab}
                     onChangeTab={(t) => navigate('settings', { tab: t })}
                     onToast={pushToast}
@@ -617,7 +589,7 @@ export function App() {
       />
       <div className="fixed bottom-4 right-4 z-50 w-[390px] max-w-[calc(100vw-2rem)] flex flex-col gap-2.5 pointer-events-none">
         <RejectionBanner
-          items={rejectionsQ.data?.items ?? []}
+          sseConnected={sseConnected}
           onOpenApproval={(approvalId, ws) => {
             if (ws === 'asoc' || ws === 'soc' || ws === 'poc') setWorkspace(ws);
             navigate('approvals', { approvalId });

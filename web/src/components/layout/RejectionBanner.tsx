@@ -1,20 +1,28 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCheck, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { completeRejection, type RejectionItem } from '../../lib/api';
+import { completeRejection, listRejections } from '../../lib/api';
 
 export function RejectionBanner({
-  items,
+  sseConnected,
   onOpenApproval,
   onToast,
 }: {
-  items: RejectionItem[];
+  sseConnected: boolean;
   onOpenApproval?: (approvalId: string, workspace?: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const [resolvingIds, setResolvingIds] = useState<string[]>([]);
+
+  const rejectionsQ = useQuery({
+    queryKey: ['rejections', 'open'],
+    queryFn: () => listRejections('open'),
+    refetchInterval: sseConnected ? 60000 : 15000,
+    refetchIntervalInBackground: false,
+  });
+  const items = rejectionsQ.data?.items ?? [];
 
   const invalidateRejections = () => {
     void qc.invalidateQueries({ queryKey: ['rejections'] });
@@ -51,14 +59,14 @@ export function RejectionBanner({
 
   if (items.length === 0) return null;
 
-  const getReason = (r: RejectionItem) => r.data?.reason || 'Alasan tidak dicatat';
-  const getReviewer = (r: RejectionItem) => r.decidedBy || r.completedByName || 'Reviewer';
+  const getReason = (r: (typeof items)[number]) => r.data?.reason || 'Alasan tidak dicatat';
+  const getReviewer = (r: (typeof items)[number]) => r.decidedBy || r.completedByName || 'Reviewer';
 
   if (items.length === 1) {
     const r = items[0];
     const busy = resolvingIds.includes(r.id);
     return (
-      <div className="pointer-events-auto rounded-xl border border-[var(--rose-line)] bg-[var(--surface-solid)] backdrop-blur-xl px-3.5 py-3 shadow-[0_12px_32px_rgba(244,63,94,0.16)] space-y-2">
+      <div className="pointer-events-auto rounded-xl border border-[var(--rose-line)] bg-[var(--surface-solid)] px-3.5 py-3 shadow-[0_12px_32px_rgba(244,63,94,0.16)] space-y-2">
         <div className="flex items-start gap-2 text-xs">
           <AlertCircle className="w-4 h-4 text-[var(--rose)] shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1 space-y-0.5">
@@ -99,7 +107,7 @@ export function RejectionBanner({
   }
 
   return (
-    <div className="pointer-events-auto rounded-xl border border-[var(--rose-line)] bg-[var(--surface-solid)] backdrop-blur-xl px-3.5 py-3 shadow-[0_12px_32px_rgba(244,63,94,0.16)] space-y-2">
+    <div className="pointer-events-auto rounded-xl border border-[var(--rose-line)] bg-[var(--surface-solid)] px-3.5 py-3 shadow-[0_12px_32px_rgba(244,63,94,0.16)] space-y-2">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2 text-xs min-w-0">
           <AlertCircle className="w-4 h-4 text-[var(--rose)] shrink-0 mt-0.5" />

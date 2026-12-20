@@ -1,4 +1,4 @@
-import { LogOut, Moon, Search, Sparkles, Sun, Zap } from 'lucide-react';
+import { LogOut, Moon, Search, Sun } from 'lucide-react';
 import { avatarUrlForUser, type AuthUser } from '../../lib/api';
 import { MecopteraIcon } from '../ui/BrandIcons';
 import { UserAvatar } from '../ui/Primitives';
@@ -9,8 +9,6 @@ export type WorkspaceKey = 'asoc' | 'soc' | 'poc';
 interface TopbarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
-  reducedEffects: boolean;
-  onToggleReducedEffects: () => void;
   workspace: WorkspaceKey;
   onSwitchWorkspace: (ws: WorkspaceKey) => void;
   sandboxMode: boolean;
@@ -25,8 +23,6 @@ interface TopbarProps {
 export function Topbar({
   theme,
   onToggleTheme,
-  reducedEffects,
-  onToggleReducedEffects,
   workspace,
   onSwitchWorkspace,
   sandboxMode,
@@ -38,7 +34,7 @@ export function Topbar({
   onLogout,
 }: TopbarProps) {
   return (
-    <header className="sticky top-0 z-30 h-14 px-4 lg:px-5 border-b border-[var(--line)] bg-[var(--topbar-bg)] backdrop-blur-2xl flex items-center justify-between gap-3">
+    <header className="sticky top-0 z-30 h-14 px-4 lg:px-5 border-b border-[var(--line)] bg-[var(--topbar-bg)] backdrop-blur-md flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
@@ -86,11 +82,7 @@ export function Topbar({
           {(['asoc', 'soc', 'poc'] as const).map((ws) => {
             const active = workspace === ws;
             const activeCls =
-              ws === 'soc'
-                ? 'bg-[var(--indigo-bg)] text-[var(--indigo)] border-[var(--indigo-line)] shadow-xs'
-                : ws === 'poc'
-                  ? 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)] shadow-xs'
-                  : 'bg-[var(--sky-pill-bg)] text-[var(--sky-pill-ink)] border-[var(--sky-pill-line)] shadow-xs';
+              'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)] shadow-xs';
             return (
               <button
                 key={ws}
@@ -108,21 +100,6 @@ export function Topbar({
             );
           })}
         </div>
-
-        <button
-          type="button"
-          onClick={onToggleReducedEffects}
-          aria-pressed={reducedEffects}
-          aria-label={reducedEffects ? 'Aktifkan efek animasi & blur' : 'Aktifkan mode ringan (nonaktifkan salju & blur)'}
-          title={reducedEffects ? 'Mode Ringan Aktif (Klik untuk efek penuh)' : 'Mode Efek Penuh (Klik untuk Mode Ringan)'}
-          className={`h-[36px] w-[36px] inline-flex items-center justify-center rounded-lg border text-xs font-medium transition-colors ${
-            reducedEffects
-              ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
-              : 'border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]'
-          }`}
-        >
-          {reducedEffects ? <Zap className="w-3.5 h-3.5" /> : <Sparkles className="w-3.5 h-3.5" />}
-        </button>
 
         <button
           type="button"

@@ -70,6 +70,24 @@ export function useDipteraSSE(
 
     const es = new EventSource('/api/v3/events', { withCredentials: true });
 
+    const pendingKeys = new Map<string, readonly unknown[]>();
+    let flushTimer: number | null = null;
+    const flushInvalidations = () => {
+      flushTimer = null;
+      if (pendingKeys.size === 0) return;
+      const batch = Array.from(pendingKeys.values());
+      pendingKeys.clear();
+      for (const queryKey of batch) {
+        void qc.invalidateQueries({ queryKey });
+      }
+    };
+    const scheduleInvalidate = (queryKey: readonly unknown[]) => {
+      pendingKeys.set(JSON.stringify(queryKey), queryKey);
+      if (flushTimer === null) {
+        flushTimer = window.setTimeout(flushInvalidations, 180);
+      }
+    };
+
     es.addEventListener('connected', () => setConnected(true));
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
@@ -77,66 +95,66 @@ export function useDipteraSSE(
     const invalidateByRunPayload = (ev: MessageEvent<string>, includeHistoryList: boolean) => {
       const payload = parseEventPayload<Record<string, unknown>>(ev);
       const runId = typeof payload?.runId === 'string' ? payload.runId : '';
-      void qc.invalidateQueries({ queryKey: ['queue'] });
-      void qc.invalidateQueries({ queryKey: ['counters'] });
+      scheduleInvalidate(['queue']);
+      scheduleInvalidate(['counters']);
       if (includeHistoryList) {
-        void qc.invalidateQueries({ queryKey: ['history', 'list'] });
+        scheduleInvalidate(['history', 'list']);
       }
       if (runId) {
-        void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
-        void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
+        scheduleInvalidate(['run-detail', runId]);
+        scheduleInvalidate(['run-step-detail', runId]);
       }
     };
 
     const invalidateApprovalsFromPayload = (payload: Record<string, unknown> | null, includeHistory = true) => {
       const approvalId = typeof payload?.approvalId === 'string' ? payload.approvalId : '';
       const runId = typeof payload?.runId === 'string' ? payload.runId : '';
-      void qc.invalidateQueries({ queryKey: ['approvals', 'list'] });
-      void qc.invalidateQueries({ queryKey: ['approvals', 'badge'] });
+      scheduleInvalidate(['approvals', 'list']);
+      scheduleInvalidate(['approvals', 'badge']);
       if (approvalId) {
-        void qc.invalidateQueries({ queryKey: ['approvals', 'detail', approvalId] });
+        scheduleInvalidate(['approvals', 'detail', approvalId]);
       }
-      void qc.invalidateQueries({ queryKey: ['queue'] });
+      scheduleInvalidate(['queue']);
       if (includeHistory) {
-        void qc.invalidateQueries({ queryKey: ['history', 'list'] });
+        scheduleInvalidate(['history', 'list']);
       }
       if (runId) {
-        void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
-        void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
+        scheduleInvalidate(['run-detail', runId]);
+        scheduleInvalidate(['run-step-detail', runId]);
       }
-      void qc.invalidateQueries({ queryKey: ['rejections'] });
+      scheduleInvalidate(['rejections']);
     };
 
     const refreshRejections = () => {
-      void qc.invalidateQueries({ queryKey: ['rejections'] });
-      void qc.invalidateQueries({ queryKey: ['approvals', 'list'] });
-      void qc.invalidateQueries({ queryKey: ['approvals', 'badge'] });
+      scheduleInvalidate(['rejections']);
+      scheduleInvalidate(['approvals', 'list']);
+      scheduleInvalidate(['approvals', 'badge']);
     };
 
     const refreshDelivery = (ev: MessageEvent<string>) => {
       const payload = parseEventPayload<Record<string, unknown>>(ev);
       const runId = typeof payload?.runId === 'string' ? payload.runId : '';
-      void qc.invalidateQueries({ queryKey: ['approvals', 'list'] });
-      void qc.invalidateQueries({ queryKey: ['approvals', 'detail'] });
-      void qc.invalidateQueries({ queryKey: ['queue'] });
+      scheduleInvalidate(['approvals', 'list']);
+      scheduleInvalidate(['approvals', 'detail']);
+      scheduleInvalidate(['queue']);
       if (runId) {
-        void qc.invalidateQueries({ queryKey: ['run-detail', runId] });
-        void qc.invalidateQueries({ queryKey: ['run-step-detail', runId] });
+        scheduleInvalidate(['run-detail', runId]);
+        scheduleInvalidate(['run-step-detail', runId]);
       } else {
-        void qc.invalidateQueries({ queryKey: ['run-detail'] });
-        void qc.invalidateQueries({ queryKey: ['run-step-detail'] });
+        scheduleInvalidate(['run-detail']);
+        scheduleInvalidate(['run-step-detail']);
       }
     };
 
     es.addEventListener('queue.updated', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, true));
     es.addEventListener('queue.halted', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, false));
     es.addEventListener('run.step', (ev: MessageEvent<string>) => invalidateByRunPayload(ev, false));
-    es.addEventListener('counters.updated', () => void qc.invalidateQueries({ queryKey: ['counters'] }));
+    es.addEventListener('counters.updated', () => scheduleInvalidate(['counters']));
     es.addEventListener('history.updated', () => {
-      void qc.invalidateQueries({ queryKey: ['history', 'list'] });
-      void qc.invalidateQueries({ queryKey: ['history', 'detail'] });
+      scheduleInvalidate(['history', 'list']);
+      scheduleInvalidate(['history', 'detail']);
     });
-    es.addEventListener('stats.updated', () => void qc.invalidateQueries({ queryKey: ['stats'] }));
+    es.addEventListener('stats.updated', () => scheduleInvalidate(['stats']));
     es.addEventListener('approval.created', (ev: MessageEvent<string>) => {
       const payload = parseEventPayload<Record<string, unknown>>(ev);
       invalidateApprovalsFromPayload(payload, true);
@@ -205,7 +223,7 @@ export function useDipteraSSE(
     es.addEventListener('rejection.created', refreshRejections);
     es.addEventListener('rejection.updated', refreshRejections);
     es.addEventListener('delivery.updated', refreshDelivery);
-    es.addEventListener('manual_email.updated', () => void qc.invalidateQueries({ queryKey: ['manual-emails'] }));
+    es.addEventListener('manual_email.updated', () => scheduleInvalidate(['manual-emails']));
 
     es.addEventListener('console.log', (ev: MessageEvent<string>) => {
       const entry = parseEventPayload<SSEConsoleLogEvent>(ev as unknown as MessageEvent<string>);
@@ -215,6 +233,11 @@ export function useDipteraSSE(
     });
 
     return () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      pendingKeys.clear();
       setConnected(false);
       es.close();
     };

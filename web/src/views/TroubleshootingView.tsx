@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, AlertTriangle, Eye, RefreshCw, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   getAuditLogs,
   getConsoleRecent,
@@ -9,7 +9,7 @@ import {
   runRetentionPrune,
   testHealthMatrix,
 } from '../lib/api';
-import { type SSEConsoleLogEvent } from '../lib/sse';
+import { useLiveConsoleEntries } from '../lib/consoleStore';
 import { EmptyState, SectionCard, StatusPill } from '../components/ui/Primitives';
 
 type ConsoleTab = 'health' | 'steps' | 'console' | 'audit';
@@ -35,18 +35,17 @@ export function TroubleshootingView({
   isAdmin,
   activeTab,
   onChangeTab,
-  liveConsoleEntries,
   onInspectRun,
   onToast,
 }: {
   isAdmin: boolean;
   activeTab?: string;
   onChangeTab?: (tab: string) => void;
-  liveConsoleEntries: SSEConsoleLogEvent[];
   onInspectRun: (runId: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const qc = useQueryClient();
+  const liveConsoleEntries = useLiveConsoleEntries();
   const resolveTab = (raw?: string): ConsoleTab => {
     if (raw && VALID_CONSOLE_TABS.includes(raw as ConsoleTab)) {
       if (raw === 'console' && !isAdmin) return 'health';
@@ -114,14 +113,18 @@ export function TroubleshootingView({
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Prune gagal'),
   });
 
-  const mergedLogs = [...liveConsoleEntries, ...(recentQ.data?.items ?? [])]
-    .filter((l, idx, arr) => arr.findIndex((x) => x.id === l.id && x.message === l.message) === idx)
-    .sort((a, b) => {
-      if ((b.id || 0) !== (a.id || 0)) return (b.id || 0) - (a.id || 0);
-      return new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime();
-    })
-    .filter((l) => logLevel === 'all' || (l.level || 'info').toLowerCase() === logLevel)
-    .slice(0, 100);
+  const mergedLogs = useMemo(
+    () =>
+      [...liveConsoleEntries, ...(recentQ.data?.items ?? [])]
+        .filter((l, idx, arr) => arr.findIndex((x) => x.id === l.id && x.message === l.message) === idx)
+        .sort((a, b) => {
+          if ((b.id || 0) !== (a.id || 0)) return (b.id || 0) - (a.id || 0);
+          return new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime();
+        })
+        .filter((l) => logLevel === 'all' || (l.level || 'info').toLowerCase() === logLevel)
+        .slice(0, 100),
+    [liveConsoleEntries, recentQ.data?.items, logLevel],
+  );
 
   return (
     <div className="space-y-4">

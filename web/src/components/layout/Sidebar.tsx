@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   BarChart3,
@@ -12,7 +13,9 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { ComponentType, MouseEvent } from 'react';
+import { listApprovals, listQueue } from '../../lib/api';
 import { navPath } from '../../lib/router';
+import type { WorkspaceKey } from './Topbar';
 
 export type NavKey =
   | 'queue'
@@ -57,8 +60,8 @@ interface SidebarProps {
   activeNav: NavKey;
   onSelectNav: (key: NavKey) => void;
   isAdmin: boolean;
-  queueCount: number;
-  pendingApprovalCount: number;
+  workspace: WorkspaceKey;
+  sseConnected: boolean;
 }
 
 export function Sidebar({
@@ -67,9 +70,28 @@ export function Sidebar({
   activeNav,
   onSelectNav,
   isAdmin,
-  queueCount,
-  pendingApprovalCount,
+  workspace,
+  sseConnected,
 }: SidebarProps) {
+  const queueQ = useQuery({
+    queryKey: ['queue', workspace],
+    queryFn: () => listQueue(workspace),
+    refetchInterval: sseConnected ? 60000 : 12000,
+    refetchIntervalInBackground: false,
+  });
+
+  const approvalsQ = useQuery({
+    queryKey: ['approvals', 'badge', workspace],
+    queryFn: () => listApprovals({ workspace, status: 'pending', limit: 1, summary: true }),
+    staleTime: 15_000,
+    refetchInterval: sseConnected ? 60000 : 12000,
+    refetchIntervalInBackground: false,
+  });
+
+  const queueCount = (queueQ.data?.items ?? []).filter((r) =>
+    ['queued', 'running', 'delivering'].includes(r.status),
+  ).length;
+  const pendingApprovalCount = approvalsQ.data?.counts.pending ?? 0;
 
   const getBadge = (key: NavKey): string | undefined => {
     if (key === 'queue') return String(queueCount);
@@ -147,7 +169,7 @@ export function Sidebar({
       />
       <aside
         inert={!open}
-        className={`fixed top-14 bottom-0 left-0 z-30 lg:static lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-2xl overflow-hidden transition-[width,opacity,transform,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`fixed top-14 bottom-0 left-0 z-30 lg:static lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-md overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:transition-none ${
           open
             ? 'w-[228px] opacity-100 translate-x-0'
             : 'w-[228px] -translate-x-full opacity-0 pointer-events-none lg:w-0 lg:translate-x-0 lg:border-r-transparent'

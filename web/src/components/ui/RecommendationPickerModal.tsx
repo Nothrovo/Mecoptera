@@ -230,7 +230,7 @@ export function RecommendationPickerModal({
       }}
       preventClose={busy}
       closedBy={busy ? 'none' : 'any'}
-      panelClassName={`w-full ${mode === 'apply' ? 'max-w-5xl' : 'max-w-3xl'} rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden`}
+      panelClassName={`w-full ${mode === 'apply' ? 'max-w-5xl' : 'max-w-3xl'} rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden`}
     >
       <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">

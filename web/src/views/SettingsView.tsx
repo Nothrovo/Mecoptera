@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderOpen,
   KeyRound,
+  Palette,
   Pencil,
   Plus,
   PlugZap,
@@ -58,13 +59,15 @@ import {
   type SheetSortOrder,
   type WazuhConfig,
 } from '../lib/api';
+import { WorkspaceAppearancePanel } from '../components/settings/WorkspaceAppearancePanel';
 import { AIPresetManager } from '../components/studio/AIPresetManager';
 import { SectionCard, StatusPill, UserAvatar } from '../components/ui/Primitives';
+import type { WorkspaceThemeKey } from '../lib/workspaceTheme';
 
-type SettingsTab = 'runtime' | 'tenants' | 'wazuh' | 'vault' | 'gpu' | 'users';
+type SettingsTab = 'appearance' | 'runtime' | 'tenants' | 'wazuh' | 'vault' | 'gpu' | 'users';
 type RuntimeSubTab = 'services' | 'retention' | 'drive' | 'sheets';
 
-const VALID_SETTINGS_TABS: SettingsTab[] = ['runtime', 'tenants', 'wazuh', 'vault', 'gpu', 'users'];
+const VALID_SETTINGS_TABS: SettingsTab[] = ['appearance', 'runtime', 'tenants', 'wazuh', 'vault', 'gpu', 'users'];
 
 const RUNTIME_SUB_TABS: Array<{ key: RuntimeSubTab; label: string }> = [
   { key: 'services', label: 'Runtime & Layanan' },
@@ -197,12 +200,22 @@ function renderSampleColumnCell(col: SheetColumnConfig): string {
 export function SettingsView({
   currentUserId,
   sandboxMode,
+  activeWorkspace,
+  isDark,
+  reducedEffects,
+  onToggleReducedEffects,
+  onSwitchWorkspace,
   activeTab,
   onChangeTab,
   onToast,
 }: {
   currentUserId: string;
   sandboxMode: boolean;
+  activeWorkspace: WorkspaceThemeKey;
+  isDark: boolean;
+  reducedEffects: boolean;
+  onToggleReducedEffects: () => void;
+  onSwitchWorkspace: (ws: WorkspaceThemeKey) => void;
   activeTab?: string;
   onChangeTab?: (tab: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
@@ -815,6 +828,7 @@ export function SettingsView({
 
   const NAV_TABS: Array<{ key: SettingsTab; label: string; sub: string; icon: typeof Sliders }> = [
     { key: 'runtime', label: 'Workspace & Runtime', sub: 'Sandbox, URL service & Sheets', icon: Sliders },
+    { key: 'appearance', label: 'Tampilan & Tema', sub: 'Warna & animasi ASOC/SOC/POC', icon: Palette },
     { key: 'tenants', label: 'Tenant & Counter', sub: 'Tambah/hapus tenant & tiket', icon: Building2 },
     { key: 'wazuh', label: 'Wazuh & Indexer', sub: 'OpenSearch auth & pola indeks', icon: Activity },
     { key: 'vault', label: 'Integrasi & Vault', sub: 'Google OAuth2 & AES-256-GCM', icon: Shield },
@@ -853,6 +867,18 @@ export function SettingsView({
         </aside>
 
         <div className="lg:col-span-9 space-y-4">
+          {/* TAB: TAMPILAN & TEMA */}
+          {tab === 'appearance' && (
+            <WorkspaceAppearancePanel
+              activeWorkspace={activeWorkspace}
+              isDark={isDark}
+              reducedEffects={reducedEffects}
+              onToggleReducedEffects={onToggleReducedEffects}
+              onSwitchWorkspace={onSwitchWorkspace}
+              onToast={onToast}
+            />
+          )}
+
           {/* TAB 1: WORKSPACE & RUNTIME */}
           {tab === 'runtime' && (
             <div className="space-y-4">

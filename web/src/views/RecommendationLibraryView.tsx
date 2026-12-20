@@ -325,7 +325,7 @@ export function RecommendationLibraryView({
           if (!saveMut.isPending) setModalOpen(false);
         }}
         preventClose={saveMut.isPending}
-        panelClassName="w-full max-w-xl rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden"
+        panelClassName="w-full max-w-xl rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -482,7 +482,7 @@ export function RecommendationLibraryView({
           if (!deleteMut.isPending) setDeleteTarget(null);
         }}
         preventClose={deleteMut.isPending}
-        panelClassName="w-full max-w-md rounded-2xl border border-[var(--rose-line)] bg-[var(--surface-solid)] backdrop-blur-2xl shadow-2xl overflow-hidden"
+        panelClassName="w-full max-w-md rounded-2xl border border-[var(--rose-line)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden"
       >
         <div className="p-5 space-y-3 text-xs">
           <h3 className="text-sm font-bold text-[var(--rose)]">Hapus Blok Saran?</h3>
