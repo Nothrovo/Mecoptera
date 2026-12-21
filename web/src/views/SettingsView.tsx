@@ -97,18 +97,16 @@ const DEFAULT_MTTD_COLUMNS: SheetColumnConfig[] = [
   { id: 'col_detected_ts', header: 'Timestamp Detected', source: 'detected_time' },
   { id: 'col_iris_id', header: 'IRIS Case ID', source: 'iris_case_id' },
   { id: 'col_iris_closed', header: 'IRIS Closed', source: 'iris_closed_time' },
-  { id: 'col_mttd', header: 'MTTD', source: 'mttd' },
-  { id: 'col_mttr', header: 'MTTR', source: 'mttr' },
 ];
 
 const SHEET_FIELD_SOURCES: Array<{ value: string; label: string; sample: string }> = [
-  { value: 'date_wib', label: 'Tanggal WIB', sample: '2026-12-15' },
+  { value: 'date_wib', label: 'Tanggal WIB', sample: '15/12/2026' },
   { value: 'wazuh_id', label: 'Wazuh Log ID', sample: '1765789123.90412' },
   { value: 'tenant', label: 'Tenant', sample: 'tenant-a' },
-  { value: 'wazuh_timestamp', label: 'Timestamp Wazuh (WIB)', sample: '2026-12-15 10:12:04' },
-  { value: 'detected_time', label: 'Timestamp Detected (WIB)', sample: '2026-12-15 10:14:30' },
+  { value: 'wazuh_timestamp', label: 'Timestamp Wazuh (WIB)', sample: '15/12/2026 10:12:04' },
+  { value: 'detected_time', label: 'Timestamp Detected (WIB)', sample: '15/12/2026 10:14:30' },
   { value: 'iris_case_id', label: 'IRIS Case ID', sample: '3012' },
-  { value: 'iris_closed_time', label: 'IRIS Closed (WIB)', sample: '2026-12-15 10:29:10' },
+  { value: 'iris_closed_time', label: 'IRIS Closed (WIB)', sample: '15/12/2026 10:29:10' },
   { value: 'mttd', label: 'MTTD (hh:mm:ss)', sample: '00:02:26' },
   { value: 'mttr', label: 'MTTR (hh:mm:ss)', sample: '00:14:40' },
   { value: 'ticket_number', label: 'Nomor Tiket', sample: 'ASOC-2026-50210' },
@@ -1473,7 +1471,7 @@ export function SettingsView({
                           className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold"
                         >
                           <RotateCcw className="w-3 h-3" />
-                          Reset 9 Kolom Default
+                          Reset 7 Kolom Default
                         </button>
                         <button
                           type="button"

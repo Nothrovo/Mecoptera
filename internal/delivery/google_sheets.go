@@ -33,7 +33,7 @@ type SheetConfig struct {
 	SortOrder       string              `json:"sortOrder,omitempty"`
 }
 
-// DefaultMTTDColumns returns the 9 canonical MTTD/MTTR columns preserved for backward compatibility.
+// DefaultMTTDColumns returns the 7 canonical MTTD columns (A:G), leaving columns H:I untouched for spreadsheet formulas.
 func DefaultMTTDColumns() []SheetColumnConfig {
 	return []SheetColumnConfig{
 		{ID: "col_date", Header: "Tanggal", Source: "date_wib"},
@@ -43,8 +43,6 @@ func DefaultMTTDColumns() []SheetColumnConfig {
 		{ID: "col_detected_ts", Header: "Timestamp Detected", Source: "detected_time"},
 		{ID: "col_iris_id", Header: "IRIS Case ID", Source: "iris_case_id"},
 		{ID: "col_iris_closed", Header: "IRIS Closed", Source: "iris_closed_time"},
-		{ID: "col_mttd", Header: "MTTD", Source: "mttd"},
-		{ID: "col_mttr", Header: "MTTR", Source: "mttr"},
 	}
 }
 
@@ -77,20 +75,20 @@ func (r MTTDRow) fieldMap() map[string]string {
 	wib := stats.WIBLocation()
 	dateStr := strings.TrimSpace(r.DateWIB)
 	if dateStr == "" && !r.DetectedTime.IsZero() {
-		dateStr = r.DetectedTime.In(wib).Format("2006-01-02")
+		dateStr = r.DetectedTime.In(wib).Format("02/01/2006")
 	}
 
 	wazuhTS := "-"
 	if !r.WazuhTimestamp.IsZero() {
-		wazuhTS = r.WazuhTimestamp.In(wib).Format("2006-01-02 15:04:05")
+		wazuhTS = r.WazuhTimestamp.In(wib).Format("02/01/2006 15:04:05")
 	}
 	detTS := "-"
 	if !r.DetectedTime.IsZero() {
-		detTS = r.DetectedTime.In(wib).Format("2006-01-02 15:04:05")
+		detTS = r.DetectedTime.In(wib).Format("02/01/2006 15:04:05")
 	}
 	closedTS := "-"
 	if !r.IRISClosedTime.IsZero() {
-		closedTS = r.IRISClosedTime.In(wib).Format("2006-01-02 15:04:05")
+		closedTS = r.IRISClosedTime.In(wib).Format("02/01/2006 15:04:05")
 	}
 
 	mttd := "-"
@@ -128,12 +126,12 @@ func (r MTTDRow) fieldMap() map[string]string {
 	}
 }
 
-// FormatMTTDRow formats an MTTDRow into the exact default 9-column string slice for Google Sheets.
+// FormatMTTDRow formats an MTTDRow into the default 7-column string slice (A:G) for Google Sheets.
 func FormatMTTDRow(r MTTDRow) []string {
 	return FormatDynamicSheetRow(r, DefaultMTTDColumns())
 }
 
-// FormatDynamicSheetRow renders a flexible Google Sheets row matching cols; empty cols falls back to the 9 default MTTD columns.
+// FormatDynamicSheetRow renders a flexible Google Sheets row matching cols; empty cols falls back to the 7 default MTTD columns (A:G).
 func FormatDynamicSheetRow(r MTTDRow, cols []SheetColumnConfig) []string {
 	active := cols
 	if len(active) == 0 {
@@ -231,7 +229,7 @@ func NewGoogleSheetsClient(baseURL string) *GoogleSheetsClient {
 	}
 }
 
-// AppendAndSort appends a tracker row to sheetName and sorts ascending by column F (IRIS ID) when 9 columns are present.
+// AppendAndSort appends a tracker row to sheetName and sorts ascending by column F (IRIS ID) when the default 7 columns (A:G) are present.
 func (s *GoogleSheetsClient) AppendAndSort(
 	ctx context.Context,
 	accessToken string,

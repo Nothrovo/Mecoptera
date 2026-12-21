@@ -265,13 +265,13 @@ func TestGoogleOAuthRefreshDriveAndSheets(t *testing.T) {
 		case "/upload/drive/v3/files/file-99":
 			drivePatchCalls.Add(1)
 			_, _ = w.Write([]byte(`{"id":"file-99","webViewLink":"https://drive.google.com/file/d/file-99/view"}`))
-		case "/v4/spreadsheets/sheet123/values/MTTD!A:I":
+		case "/v4/spreadsheets/sheet123/values/MTTD!A:G":
 			if r.Method != http.MethodGet {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 				return
 			}
-			_, _ = w.Write([]byte(`{"values":[["Tanggal","Wazuh ID","Tenant","Wazuh TS","Detected TS","IRIS","Closed","MTTD","MTTR"]]}`))
-		case "/v4/spreadsheets/sheet123/values/MTTD!A2:I2":
+			_, _ = w.Write([]byte(`{"values":[["Tanggal","Wazuh ID","Tenant","Wazuh TS","Detected TS","IRIS","Closed"]]}`))
+		case "/v4/spreadsheets/sheet123/values/MTTD!A2:G2":
 			if r.Method != http.MethodPut {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 				return
@@ -282,10 +282,10 @@ func TestGoogleOAuthRefreshDriveAndSheets(t *testing.T) {
 				Values [][]string `json:"values"`
 			}
 			_ = json.Unmarshal(body, &p)
-			if len(p.Values) != 1 || len(p.Values[0]) != 9 {
-				t.Fatalf("expected 9-col row, got %+v", p.Values)
+			if len(p.Values) != 1 || len(p.Values[0]) != 7 {
+				t.Fatalf("expected 7-col row, got %+v", p.Values)
 			}
-			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet123","updatedRange":"MTTD!A2:I2","updatedRows":1,"updatedCells":9}`))
+			_, _ = w.Write([]byte(`{"spreadsheetId":"sheet123","updatedRange":"MTTD!A2:G2","updatedRows":1,"updatedCells":7}`))
 		case "/v4/spreadsheets/sheet123":
 			_, _ = w.Write([]byte(`{"sheets":[{"properties":{"sheetId":42,"title":"MTTD"}}]}`))
 		case "/v4/spreadsheets/sheet123:batchUpdate":
@@ -511,7 +511,7 @@ func TestSheetColumnIndexToLetterAndDynamicFormat(t *testing.T) {
 	}
 
 	cols := DefaultMTTDColumns()
-	if len(cols) != 9 || cols[1].Source != "wazuh_id" || cols[8].Source != "mttr" {
+	if len(cols) != 7 || cols[1].Source != "wazuh_id" || cols[6].Source != "iris_closed_time" {
 		t.Fatalf("unexpected DefaultMTTDColumns: %+v", cols)
 	}
 
@@ -533,7 +533,14 @@ func TestSheetColumnIndexToLetterAndDynamicFormat(t *testing.T) {
 	}
 
 	defaultVals := FormatMTTDRow(row)
-	if len(defaultVals) != 9 || defaultVals[1] != "wz-999" || defaultVals[2] != "tenant-b" || defaultVals[5] != "3001" {
+	if len(defaultVals) != 7 ||
+		defaultVals[0] != "15/12/2026" ||
+		defaultVals[1] != "wz-999" ||
+		defaultVals[2] != "tenant-b" ||
+		defaultVals[3] != "15/12/2026 17:00:00" ||
+		defaultVals[4] != "15/12/2026 17:02:00" ||
+		defaultVals[5] != "3001" ||
+		defaultVals[6] != "15/12/2026 17:15:00" {
 		t.Fatalf("unexpected FormatMTTDRow: %+v", defaultVals)
 	}
 

@@ -160,3 +160,53 @@ func TestSyncIRISSummaryPreCheckAndSuccess(t *testing.T) {
 		t.Fatalf("expected severityId=1 (Medium) in stepInput, got %+v", inpOK)
 	}
 }
+
+func TestWorkerLeaseTokenUniquenessAndActiveRunIDs(t *testing.T) {
+	w := NewWorker(nil, config.Config{}, nil, nil, nil, nil, nil)
+	ctx := context.Background()
+
+	tok1 := w.newLeaseToken()
+	tok2 := w.newLeaseToken()
+	if !strings.HasPrefix(tok1, w.workerID+":") || !strings.HasPrefix(tok2, w.workerID+":") {
+		t.Fatalf("expected lease tokens to start with %q, got %q and %q", w.workerID+":", tok1, tok2)
+	}
+	if tok1 == tok2 {
+		t.Fatalf("expected unique lease tokens, both were %q", tok1)
+	}
+
+	if got := w.activeRunIDs(); len(got) != 0 {
+		t.Fatalf("expected empty activeRunIDs initially, got %v", got)
+	}
+
+	_, cancel1 := context.WithCancel(ctx)
+	_, cancel2 := context.WithCancel(ctx)
+	defer cancel1()
+	defer cancel2()
+	w.activeMu.Lock()
+	w.activeRuns["run_a"] = cancel1
+	w.activeRuns["run_b"] = cancel2
+	w.activeMu.Unlock()
+
+	ids := w.activeRunIDs()
+	if len(ids) != 2 {
+		t.Fatalf("expected 2 activeRunIDs, got %v", ids)
+	}
+	w.activeMu.Lock()
+	delete(w.activeRuns, "run_a")
+	w.activeMu.Unlock()
+	ids = w.activeRunIDs()
+	if len(ids) != 1 || ids[0] != "run_b" {
+		t.Fatalf("expected [run_b] after removing run_a, got %v", ids)
+	}
+
+	// Nil-pool helpers should fail safe without panicking.
+	if w.isRunAlreadyDecided(ctx, "asoc", "run_b") {
+		t.Fatalf("expected isRunAlreadyDecided=false with nil pool")
+	}
+	if !w.ownsActiveLease(ctx, claimedRun{ID: "run_b", Workspace: "asoc", LeaseToken: tok1}) {
+		t.Fatalf("expected ownsActiveLease=true with nil pool")
+	}
+	stop := w.startLeaseHeartbeat(ctx, claimedRun{ID: "run_b", Workspace: "asoc", LeaseToken: tok1}, cancel2)
+	stop()
+	stop()
+}

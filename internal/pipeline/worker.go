@@ -63,6 +63,7 @@ type Worker struct {
 	wg             sync.WaitGroup
 	activeMu       sync.Mutex
 	activeRuns     map[string]context.CancelFunc
+	activeTokens   map[string]string
 	runPoolCache   sync.Map
 	claimCursor    uint64
 	failsafeMu     sync.Mutex
@@ -176,6 +177,7 @@ type claimedRun struct {
 	TicketNumber  string
 	IRISCaseID    string
 	GPUHostID     string
+	LeaseToken    string
 	IsDryRun      bool
 	RawAlert      string
 	CreatedByID   string
@@ -208,6 +210,7 @@ func NewWorker(
 		workerID:      "worker_" + hex.EncodeToString(buf),
 		kickCh:        make(chan struct{}, 16),
 		activeRuns:    make(map[string]context.CancelFunc),
+		activeTokens:  make(map[string]string),
 		failsafeState: QueueFailsafeState{HaltOnFailure: true},
 	}
 }
@@ -289,12 +292,122 @@ func (w *Worker) Wait() {
 	}
 }
 
+func (w *Worker) newLeaseToken() string {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err == nil {
+		return w.workerID + ":" + hex.EncodeToString(buf)
+	}
+	return w.workerID + ":" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+func (w *Worker) activeRunIDs() []string {
+	if w == nil {
+		return []string{}
+	}
+	w.activeMu.Lock()
+	defer w.activeMu.Unlock()
+	ids := make([]string, 0, len(w.activeRuns))
+	for id := range w.activeRuns {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (w *Worker) isRunAlreadyDecided(ctx context.Context, workspace, runID string) bool {
+	pool := w.wsPool(workspace)
+	if pool == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	approvalID := "apr_" + strings.TrimPrefix(runID, "run_")
+	var status string
+	err := pool.QueryRow(ctx, `SELECT status FROM approvals WHERE id = $1`, approvalID).Scan(&status)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "approved", "rejected", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Worker) ownsActiveLease(ctx context.Context, run claimedRun) bool {
+	pool := w.wsPool(run.Workspace)
+	if pool == nil {
+		return true
+	}
+	var status, lockedBy string
+	err := pool.QueryRow(ctx, `SELECT status, COALESCE(locked_by, '') FROM pipeline_runs WHERE id = $1`, run.ID).Scan(&status, &lockedBy)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		return true
+	}
+	if status != "running" {
+		return false
+	}
+	if run.LeaseToken != "" && lockedBy != run.LeaseToken {
+		return false
+	}
+	if w.isRunAlreadyDecided(ctx, run.Workspace, run.ID) {
+		return false
+	}
+	return true
+}
+
+func (w *Worker) startLeaseHeartbeat(ctx context.Context, run claimedRun, cancelRun context.CancelFunc) func() {
+	pool := w.wsPool(run.Workspace)
+	if pool == nil || run.LeaseToken == "" {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				tag, err := pool.Exec(ctx, `
+					UPDATE pipeline_runs
+					SET lease_expires_at = NOW() + INTERVAL '5 minutes', updated_at = NOW()
+					WHERE id = $1 AND status = 'running' AND locked_by = $2`, run.ID, run.LeaseToken)
+				if err == nil && tag.RowsAffected() == 0 && !w.ownsActiveLease(ctx, run) {
+					log.Printf("[WARN] pipeline %s lost active lease (token=%s); aborting duplicate execution", run.ID, run.LeaseToken)
+					if cancelRun != nil {
+						cancelRun()
+					}
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() { close(done) })
+	}
+}
+
 func (w *Worker) recoverExpiredLeases(ctx context.Context) {
+	activeIDs := w.activeRunIDs()
 	for _, wp := range w.wsPools() {
 		tag, err := wp.Pool.Exec(ctx, `
 			UPDATE pipeline_runs
 			SET status = 'queued', locked_by = NULL, lease_expires_at = NULL, updated_at = NOW()
-			WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < NOW()`)
+			WHERE status = 'running'
+			  AND lease_expires_at IS NOT NULL
+			  AND lease_expires_at < NOW()
+			  AND NOT (id = ANY($1::text[]))
+			  AND NOT EXISTS (
+			      SELECT 1 FROM approvals a
+			      WHERE a.job_id = pipeline_runs.id
+			        AND a.status IN ('approved', 'rejected', 'cancelled')
+			  )`, activeIDs)
 		if err == nil && tag.RowsAffected() > 0 {
 			log.Printf("[WARN] recovered %d expired pipeline runs back to queue (%s)", tag.RowsAffected(), wp.Name)
 		}
@@ -378,12 +491,14 @@ func (w *Worker) claimNextRunFromPool(ctx context.Context, pool *pgxpool.Pool) (
 		_ = json.Unmarshal(repRaw, &run.RepeatRaw)
 	}
 
+	leaseToken := w.newLeaseToken()
+	run.LeaseToken = leaseToken
 	if _, err := tx.Exec(ctx, `
 		UPDATE pipeline_runs
 		SET status = 'running', current_step = 'parse_alert', locked_by = $1,
 		    lease_expires_at = NOW() + INTERVAL '5 minutes',
 		    started_at = COALESCE(started_at, NOW()), updated_at = NOW()
-		WHERE id = $2`, w.workerID, run.ID); err != nil {
+		WHERE id = $2`, leaseToken, run.ID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -396,11 +511,20 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	ctx, cancelRun := context.WithCancel(parentCtx)
 	w.activeMu.Lock()
 	w.activeRuns[run.ID] = cancelRun
+	if w.activeTokens == nil {
+		w.activeTokens = make(map[string]string)
+	}
+	w.activeTokens[run.ID] = run.LeaseToken
 	w.activeMu.Unlock()
+	stopHeartbeat := w.startLeaseHeartbeat(ctx, run, cancelRun)
 	defer func() {
+		stopHeartbeat()
 		cancelRun()
 		w.activeMu.Lock()
-		delete(w.activeRuns, run.ID)
+		if w.activeTokens[run.ID] == run.LeaseToken {
+			delete(w.activeRuns, run.ID)
+			delete(w.activeTokens, run.ID)
+		}
 		w.activeMu.Unlock()
 	}()
 
@@ -590,6 +714,11 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	}
 	if isAborted() {
 		w.handleAbortedRun(run)
+		return
+	}
+
+	if !w.ownsActiveLease(ctx, run) {
+		log.Printf("[WARN] pipeline %s lost active lease before Step 6 (ai_3stage); aborting duplicate execution", run.ID)
 		return
 	}
 
@@ -785,6 +914,11 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		w.recordStep(ctx, run.ID, "guardrail_markdown", "skipped", 0, "", "", 0, nil, "", "Dinonaktifkan di Pipeline Studio", "")
 	}
 
+	if !w.ownsActiveLease(ctx, run) {
+		log.Printf("[WARN] pipeline %s lost active lease before Step 8 (iris_update_summary); aborting duplicate execution", run.ID)
+		return
+	}
+
 	// Persist composed report before Step 8 so retrying a failed iris_update_summary has the full markdown ready.
 	_, _ = w.wsPool(run.Workspace).Exec(ctx, `
 		UPDATE pipeline_runs
@@ -822,6 +956,11 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			"updateIrisSummary": repeatOpts.UpdateIrisSummary,
 			"stageEnabled":      isStageEnabled(stageEnabled, "iris"),
 		}, "", skipReason, "")
+	}
+
+	if !w.ownsActiveLease(ctx, run) {
+		log.Printf("[WARN] pipeline %s lost active lease before Step 9 (approval/history); aborting duplicate execution", run.ID)
+		return
 	}
 
 	// Step 9: Save history_entries + optional Approval record
@@ -884,7 +1023,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			"sourceEngine":         "mecoptera",
 			"deadlineAt":           deadlineAt.Format(time.RFC3339),
 		})
-		_, _ = w.wsPool(run.Workspace).Exec(ctx, `
+		tag, _ := w.wsPool(run.Workspace).Exec(ctx, `
 			INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, source_engine, data)
 			VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, 'mecoptera', $11::jsonb)
 			ON CONFLICT (id) DO UPDATE SET
@@ -900,12 +1039,13 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 				decided_at = NULL,
 				source_engine = 'mecoptera',
 				data = EXCLUDED.data,
-				updated_at = NOW()`,
+				updated_at = NOW()
+			WHERE approvals.status NOT IN ('approved', 'rejected', 'cancelled')`,
 			approvalID, run.Workspace, run.ID, irisCaseID, caseCtx.CaseName,
 			run.Tenant, caseCtx.Severity, nonEmptyStr(run.CreatedByID, "usr_admin"),
 			nonEmptyStr(run.CreatedByName, "Analis"), deadlineAt, string(apData),
 		)
-		if w.sseHub != nil {
+		if tag.RowsAffected() > 0 && w.sseHub != nil {
 			w.sseHub.Publish("approval.created", map[string]any{
 				"approvalId": approvalID,
 				"runId":      run.ID,
@@ -925,9 +1065,9 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		    report_markdown = $4, classification = $5, severity = $6, case_name = $7,
 		    parsed_context_json = $8::jsonb, locked_by = NULL, lease_expires_at = NULL,
 		    finished_at = NOW(), updated_at = NOW()
-		WHERE id = $9 AND status NOT IN ('cancelled', 'deleted')`,
+		WHERE id = $9 AND status NOT IN ('cancelled', 'deleted', 'completed') AND ($10 = '' OR locked_by = $10)`,
 		finalRunStatus, finalStep, irisCaseID, cleanedMD, caseCtx.Classification,
-		caseCtx.Severity, caseCtx.CaseName, string(ctxBytes), run.ID,
+		caseCtx.Severity, caseCtx.CaseName, string(ctxBytes), run.ID, run.LeaseToken,
 	)
 
 	if w.console != nil {
@@ -953,19 +1093,19 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 
 func (w *Worker) handleAbortedRun(run claimedRun) {
 	bg := context.Background()
-	_, _ = w.wsPool(run.Workspace).Exec(bg, `
+	tag, err := w.wsPool(run.Workspace).Exec(bg, `
 		UPDATE pipeline_runs
 		SET status = CASE WHEN status IN ('deleted','cancelled') THEN status ELSE 'cancelled' END,
 		    current_step = 'cancelled', locked_by = NULL, lease_expires_at = NULL, finished_at = NOW(), updated_at = NOW()
-		WHERE id = $1`, run.ID)
+		WHERE id = $1 AND status IN ('queued', 'running') AND ($2 = '' OR locked_by = $2)`, run.ID, run.LeaseToken)
 	w.runPoolCache.Delete(run.ID)
-	if w.sseHub != nil {
+	if err == nil && tag.RowsAffected() > 0 && w.sseHub != nil {
 		w.sseHub.Publish("queue.updated", map[string]any{"runId": run.ID, "status": "cancelled"})
 	}
 }
 
 func (w *Worker) updateCurrentStep(ctx context.Context, runID, step string) {
-	_, _ = w.runPool(ctx, runID, "").Exec(ctx, `UPDATE pipeline_runs SET current_step = $1, lease_expires_at = NOW() + INTERVAL '5 minutes', updated_at = NOW() WHERE id = $2`, step, runID)
+	_, _ = w.runPool(ctx, runID, "").Exec(ctx, `UPDATE pipeline_runs SET current_step = $1, lease_expires_at = NOW() + INTERVAL '5 minutes', updated_at = NOW() WHERE id = $2 AND status = 'running'`, step, runID)
 	if w.sseHub != nil {
 		w.sseHub.Publish("run.step", map[string]any{"runId": runID, "step": step})
 	}
@@ -977,11 +1117,15 @@ func (w *Worker) failRun(ctx context.Context, run claimedRun, msg string) {
 		return
 	}
 	bg := context.Background()
-	_, _ = w.runPool(bg, run.ID, run.Workspace).Exec(bg, `
+	tag, err := w.runPool(bg, run.ID, run.Workspace).Exec(bg, `
 		UPDATE pipeline_runs
 		SET status = 'failed', error_summary = $1, locked_by = NULL, lease_expires_at = NULL, finished_at = NOW(), updated_at = NOW()
-		WHERE id = $2 AND status NOT IN ('cancelled', 'deleted')`, msg, run.ID)
+		WHERE id = $2 AND status IN ('queued', 'running') AND ($3 = '' OR locked_by = $3)`, msg, run.ID, run.LeaseToken)
 	w.runPoolCache.Delete(run.ID)
+	if err == nil && tag.RowsAffected() == 0 {
+		log.Printf("[WARN] ignoring stale failure for run %s (lease/status already superseded): %s", run.ID, msg)
+		return
+	}
 	if w.console != nil {
 		w.console.Log("error", "pipeline", fmt.Sprintf("Pipeline %s gagal", run.ID), map[string]any{
 			"runId":  run.ID,
@@ -1719,7 +1863,7 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 				"sourceEngine":         "mecoptera",
 				"deadlineAt":           dl.Format(time.RFC3339),
 			})
-			_, _ = runPool.Exec(ctx, `
+			tag, _ := runPool.Exec(ctx, `
 				INSERT INTO approvals (id, workspace, status, job_id, iris_case_id, case_name, tenant, severity, created_by_user_id, created_by_name, deadline_at, source_engine, data)
 				VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, 'mecoptera', $11::jsonb)
 				ON CONFLICT (id) DO UPDATE SET
@@ -1735,11 +1879,12 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 					decided_at = NULL,
 					source_engine = 'mecoptera',
 					data = EXCLUDED.data,
-					updated_at = NOW()`,
+					updated_at = NOW()
+				WHERE approvals.status NOT IN ('approved', 'rejected', 'cancelled')`,
 				approvalID, ws, runID, irisID, caseName, tenant, sev,
 				nonEmptyStr(createdByID, "usr_admin"), nonEmptyStr(createdByName, "Analis"), dl, string(apData),
 			)
-			if w.sseHub != nil {
+			if tag.RowsAffected() > 0 && w.sseHub != nil {
 				w.sseHub.Publish("approval.created", map[string]any{
 					"approvalId": approvalID,
 					"runId":      runID,
