@@ -45,6 +45,7 @@ import {
   type StageOverrideConfig,
 } from '../lib/draftsDb';
 import { extractIPsFromText } from '../lib/markdown';
+import { useI18n } from '../lib/i18n';
 import { formatIrisID, lookupTenantLastTicket, recomputeDraftAutoNumbers } from '../lib/numbering';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { EmptyState, SectionCard, SeverityBadge, SourceEngineBadge, StatusPill } from '../components/ui/Primitives';
@@ -106,6 +107,7 @@ export function QueueView({
   onInspectIP,
   onToast,
 }: QueueViewProps) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
 
   const [selectedGPU, setSelectedGPU] = useState('a30');
@@ -209,7 +211,7 @@ export function QueueView({
         setDrafts([createEmptyDraft(workspace, '')]);
       }
       if (expiredCount > 0) {
-        onToast('info', `${expiredCount} draft raw log kedaluwarsa (>24 jam) dibersihkan otomatis`);
+        onToast('info', tx(`${expiredCount} draft raw log kedaluwarsa (>24 jam) dibersihkan otomatis`, `${expiredCount} expired raw log draft(s) (>24h) cleaned automatically`));
       }
       setDraftsLoaded(true);
     });
@@ -363,7 +365,7 @@ export function QueueView({
         c.repeatOptions.updateIrisSummary &&
         !c.irisCaseId.trim()
       ) {
-        onToast('error', `Mode Repeating (${c.tenant || 'draft'}) wajib mengisi IRIS Case ID existing untuk memperbarui case`);
+        onToast('error', tx(`Mode Repeating (${c.tenant || 'draft'}) wajib mengisi IRIS Case ID existing untuk memperbarui case`, `Repeating mode (${c.tenant || 'draft'}) requires an existing IRIS Case ID to update the case`));
         return;
       }
     }
@@ -417,12 +419,15 @@ export function QueueView({
             remaining.push({
               ...card,
               statusType: 'duplicate_warning',
-              statusNote: `Alert duplikat dari ${out.duplicateCreatedBy || 'analis lain'} (${out.duplicateRunId}). Centang "Paksa Kirim" bila perlu.`,
+              statusNote: tx(
+                `Alert duplikat dari ${out.duplicateCreatedBy || 'analis lain'} (${out.duplicateRunId}). Centang "Paksa Kirim" bila perlu.`,
+                `Duplicate alert from ${out.duplicateCreatedBy || 'another analyst'} (${out.duplicateRunId}). Check "Force Send" if needed.`,
+              ),
             });
           } else if (out.status === 'skipped') {
-            remaining.push({ ...card, statusType: 'skipped', statusNote: out.reason || 'Draft kosong dilewati' });
+            remaining.push({ ...card, statusType: 'skipped', statusNote: out.reason || tx('Draft kosong dilewati', 'Empty draft skipped') });
           } else if (out.status === 'error') {
-            remaining.push({ ...card, statusType: 'error', statusNote: out.error || 'Gagal enqueue' });
+            remaining.push({ ...card, statusType: 'error', statusNote: out.error || tx('Gagal enqueue', 'Failed to enqueue') });
           } else {
             remaining.push(card);
           }
@@ -435,10 +440,13 @@ export function QueueView({
 
       onToast(
         res.failedCount > 0 || res.duplicateCount > 0 ? 'info' : 'success',
-        `Terkirim ${res.enqueuedCount} · Dilewati ${res.skippedCount} · Duplikat ${res.duplicateCount} · Error ${res.failedCount}`,
+        tx(
+          `Terkirim ${res.enqueuedCount} · Dilewati ${res.skippedCount} · Duplikat ${res.duplicateCount} · Error ${res.failedCount}`,
+          `Sent ${res.enqueuedCount} · Skipped ${res.skippedCount} · Duplicate ${res.duplicateCount} · Error ${res.failedCount}`,
+        ),
       );
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Batch enqueue gagal'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Batch enqueue gagal', 'Batch enqueue failed')),
   });
 
   const restoreCancelledDraftToForm = (d: CancelledRunDraft) => {
@@ -489,7 +497,10 @@ export function QueueView({
       rawAlert: d.rawAlert || '',
       repeatOptions: repOpt,
       statusType: 'idle',
-      statusNote: 'Dikembalikan dari antrean yang dibatalkan — perbaiki lalu kirim ulang.',
+      statusNote: tx(
+        'Dikembalikan dari antrean yang dibatalkan — perbaiki lalu kirim ulang.',
+        'Restored from cancelled queue item — edit and resubmit.',
+      ),
       savedAt: Date.now(),
     };
 
@@ -520,21 +531,21 @@ export function QueueView({
       void qc.invalidateQueries({ queryKey: ['queue'] });
       if (res?.draft) {
         restoreCancelledDraftToForm(res.draft);
-        onToast('info', 'Job dibatalkan — alert, tiket, tenant & IRIS dikembalikan ke form untuk diperbaiki.');
+        onToast('info', tx('Job dibatalkan — alert, tiket, tenant & IRIS dikembalikan ke form untuk diperbaiki.', 'Job cancelled — alert, ticket, tenant & IRIS restored to the form for editing.'));
       } else {
-        onToast('info', 'Eksekusi job dihentikan');
+        onToast('info', tx('Eksekusi job dihentikan', 'Job execution stopped'));
       }
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal membatalkan job'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal membatalkan job', 'Failed to cancel job')),
   });
 
   const dismissMut = useMutation({
     mutationFn: dismissQueueRun,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['queue'] });
-      onToast('success', 'Job dihilangkan dari Antrean Server (data riwayat & DFIR-IRIS tetap tersimpan)');
+      onToast('success', tx('Job dihilangkan dari Antrean Server (data riwayat & DFIR-IRIS tetap tersimpan)', 'Job dismissed from Server Queue (history & DFIR-IRIS preserved)'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menghilangkan job dari antrean'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal menghilangkan job dari antrean', 'Failed to dismiss job from queue')),
   });
 
   const retryMut = useMutation({
@@ -542,9 +553,9 @@ export function QueueView({
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['run-detail'] });
-      onToast('success', 'Job dimasukkan ulang ke antrean');
+      onToast('success', tx('Job dimasukkan ulang ke antrean', 'Job re-queued'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal retry job'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal retry job', 'Failed to retry job')),
   });
 
   const resumeMut = useMutation({
@@ -552,9 +563,9 @@ export function QueueView({
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['run-detail'] });
-      onToast('success', 'Antrean dilanjutkan kembali');
+      onToast('success', tx('Antrean dilanjutkan kembali', 'Queue resumed'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal melanjutkan antrean'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal melanjutkan antrean', 'Failed to resume queue')),
   });
 
   const retryAndResumeMut = useMutation({
@@ -565,19 +576,19 @@ export function QueueView({
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['queue'] });
       void qc.invalidateQueries({ queryKey: ['run-detail'] });
-      onToast('success', 'Job diulang & antrean dilanjutkan');
+      onToast('success', tx('Job diulang & antrean dilanjutkan', 'Job retried & queue resumed'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal mengulang & melanjutkan antrean'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal mengulang & melanjutkan antrean', 'Failed to retry & resume queue')),
   });
 
   const pauseMut = useMutation({
-    mutationFn: () => pauseQueue('Dijeda manual dari antrean'),
+    mutationFn: () => pauseQueue(tx('Dijeda manual dari antrean', 'Manually paused from queue')),
     onSuccess: () => {
       setMenuOpen(false);
       void qc.invalidateQueries({ queryKey: ['queue'] });
-      onToast('info', 'Antrean dijeda manual — job queued berikutnya ditahan');
+      onToast('info', tx('Antrean dijeda manual — job queued berikutnya ditahan', 'Queue paused manually — subsequent queued jobs are held'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menjeda antrean'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal menjeda antrean', 'Failed to pause queue')),
   });
 
   const failsafeMut = useMutation({
@@ -585,9 +596,9 @@ export function QueueView({
     onSuccess: (r) => {
       setMenuOpen(false);
       void qc.invalidateQueries({ queryKey: ['queue'] });
-      onToast('info', r.failsafe.haltOnFailure ? 'Failsafe auto-halt diaktifkan' : 'Failsafe auto-halt dinonaktifkan');
+      onToast('info', r.failsafe.haltOnFailure ? tx('Failsafe auto-halt diaktifkan', 'Failsafe auto-halt enabled') : tx('Failsafe auto-halt dinonaktifkan', 'Failsafe auto-halt disabled'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal mengubah pengaturan failsafe'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal mengubah pengaturan failsafe', 'Failed to update failsafe setting')),
   });
 
   const purgeMut = useMutation({
@@ -595,14 +606,14 @@ export function QueueView({
     onSuccess: (r) => {
       setPurgeOpen(false);
       void qc.invalidateQueries({ queryKey: ['queue'] });
-      onToast('success', `Purge berhasil (${r.deleted} antrean dihapus)`);
+      onToast('success', tx(`Purge berhasil (${r.deleted} antrean dihapus)`, `Purge completed (${r.deleted} queue items removed)`));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Purge gagal'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Purge gagal', 'Purge failed')),
   });
 
   const handleReserveTicket = async (draft: IntakeDraftCard) => {
     if (!draft.tenant.trim()) {
-      onToast('info', 'Pilih tenant terlebih dahulu sebelum Auto-Reserve nomor tiket');
+      onToast('info', tx('Pilih tenant terlebih dahulu sebelum Auto-Reserve nomor tiket', 'Select a tenant first before Auto-Reserving a ticket number'));
       return;
     }
     try {
@@ -622,9 +633,9 @@ export function QueueView({
         draft.id,
       );
       void qc.invalidateQueries({ queryKey: ['counters'] });
-      onToast('success', `Nomor tiket dipesan: ${nextTicket}`);
+      onToast('success', tx(`Nomor tiket dipesan: ${nextTicket}`, `Ticket number reserved: ${nextTicket}`));
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Gagal reserve nomor tiket');
+      onToast('error', err instanceof Error ? err.message : tx('Gagal reserve nomor tiket', 'Failed to reserve ticket number'));
     }
   };
 
@@ -658,20 +669,20 @@ export function QueueView({
     <div className="space-y-4">
       {/* Clean Header + Compact KPI Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Antrian</h1>
+        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Antrian', 'Queue')}</h1>
 
         <div className="inline-flex items-center rounded-xl border border-[var(--line)] bg-[var(--surface)] divide-x divide-[var(--line)] shadow-xs">
           <div className="px-3.5 py-1.5 text-xs">
             <span className="font-mono-tabular font-bold text-[var(--text)] mr-1.5">{doneCount}</span>
-            <span className="text-[var(--muted)]">Selesai</span>
+            <span className="text-[var(--muted)]">{tx('Selesai', 'Done')}</span>
           </div>
           <div className="px-3.5 py-1.5 text-xs bg-[var(--ws-accent-soft)]">
             <span className="font-mono-tabular font-bold text-[var(--ws-accent-text)] mr-1.5">{procCount}</span>
-            <span className="text-[var(--ws-accent-text)] font-medium">Proses</span>
+            <span className="text-[var(--ws-accent-text)] font-medium">{tx('Proses', 'Active')}</span>
           </div>
           <div className="px-3.5 py-1.5 text-xs">
             <span className="font-mono-tabular font-bold text-[var(--text)] mr-1.5">{queuedCount}</span>
-            <span className="text-[var(--muted)]">Antre</span>
+            <span className="text-[var(--muted)]">{tx('Antre', 'Queued')}</span>
           </div>
         </div>
       </div>
@@ -713,9 +724,9 @@ export function QueueView({
 
           <div
             role="group"
-            aria-label="Pilih Node GPU"
+            aria-label={tx('Pilih Node GPU', 'Select GPU Node')}
             className="inline-flex p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
-            title={activeGPUPreset ? `Preset aktif: ${activeGPUPreset.name}` : 'Pilih node GPU'}
+            title={activeGPUPreset ? `${tx('Preset aktif', 'Active preset')}: ${activeGPUPreset.name}` : tx('Pilih node GPU', 'Select GPU node')}
           >
             {activeGPUs.map((g, idx) => {
               const active = selectedGPU === g.id;
@@ -744,7 +755,7 @@ export function QueueView({
 
           <div
             role="group"
-            aria-label="Mode Eksekusi"
+            aria-label={tx('Mode Eksekusi', 'Execution Mode')}
             className="inline-flex p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
           >
             <button
@@ -780,7 +791,7 @@ export function QueueView({
           {effectiveDryRun && (
             <label className="h-[36px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] text-xs text-[var(--text-2)] cursor-pointer">
               <input type="checkbox" checked={forceLiveAi} onChange={(e) => setForceLiveAi(e.target.checked)} />
-              <span>Uji AI</span>
+              <span>{tx('Uji AI', 'Test AI')}</span>
             </label>
           )}
         </div>
@@ -801,7 +812,7 @@ export function QueueView({
             className="h-[38px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
           >
             <Plus className="w-3.5 h-3.5" />
-            Tambah Form
+            {tx('Tambah Form', 'Add Form')}
           </button>
 
           <button
@@ -815,14 +826,14 @@ export function QueueView({
             }`}
           >
             <Send className="w-3.5 h-3.5" />
-            {enqueueMut.isPending ? 'Mengirim...' : `Kirim Semua (${readyDraftsCount})`}
+            {enqueueMut.isPending ? tx('Mengirim...', 'Sending...') : tx(`Kirim Semua (${readyDraftsCount})`, `Send All (${readyDraftsCount})`)}
           </button>
 
           <div ref={menuRef} className="relative">
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
-              aria-label="Menu opsi antrian"
+              aria-label={tx('Menu opsi antrian', 'Queue options menu')}
               className="h-[38px] w-[38px] inline-flex items-center justify-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]"
             >
               <MoreHorizontal className="w-4 h-4" />
@@ -834,7 +845,7 @@ export function QueueView({
                   onClick={toggleCollapseAll}
                   className="w-full text-left px-3 py-2 rounded-lg text-xs text-[var(--text-2)] hover:bg-[var(--surface-hover)]"
                 >
-                  {allCollapsed ? 'Buka Semua Form' : 'Tutup Semua Form'}
+                  {allCollapsed ? tx('Buka Semua Form', 'Expand All Forms') : tx('Tutup Semua Form', 'Collapse All Forms')}
                 </button>
                 <button
                   type="button"
@@ -844,21 +855,21 @@ export function QueueView({
                   }}
                   className="w-full text-left px-3 py-2 rounded-lg text-xs text-[var(--text-2)] hover:bg-[var(--surface-hover)]"
                 >
-                  {hideFinishedRuns ? 'Tampilkan Antrean Selesai' : 'Sembunyikan Antrean Selesai'}
+                  {hideFinishedRuns ? tx('Tampilkan Antrean Selesai', 'Show Finished Queue') : tx('Sembunyikan Antrean Selesai', 'Hide Finished Queue')}
                 </button>
                 <button
                   type="button"
                   onClick={() => (failsafe?.halted ? resumeMut.mutate() : pauseMut.mutate())}
                   className="w-full text-left px-3 py-2 rounded-lg text-xs text-[var(--text-2)] hover:bg-[var(--surface-hover)]"
                 >
-                  {failsafe?.halted ? 'Lanjutkan Antrian (Resume)' : 'Pause Antrian Manual'}
+                  {failsafe?.halted ? tx('Lanjutkan Antrian (Resume)', 'Resume Queue') : tx('Pause Antrian Manual', 'Pause Queue Manually')}
                 </button>
                 <button
                   type="button"
                   onClick={() => failsafeMut.mutate(!(failsafe?.haltOnFailure ?? true))}
                   className="w-full text-left px-3 py-2 rounded-lg text-xs text-[var(--text-2)] hover:bg-[var(--surface-hover)]"
                 >
-                  {(failsafe?.haltOnFailure ?? true) ? 'Failsafe Auto-Halt: Aktif' : 'Failsafe Auto-Halt: Nonaktif'}
+                  {(failsafe?.haltOnFailure ?? true) ? tx('Failsafe Auto-Halt: Aktif', 'Failsafe Auto-Halt: On') : tx('Failsafe Auto-Halt: Nonaktif', 'Failsafe Auto-Halt: Off')}
                 </button>
                 {isAdmin && (
                   <button
@@ -869,7 +880,7 @@ export function QueueView({
                     }}
                     className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-[var(--rose)] hover:bg-[var(--rose-bg)]"
                   >
-                    Purge Antrian (3FA)
+                    {tx('Purge Antrian (3FA)', 'Purge Queue (3FA)')}
                   </button>
                 )}
               </div>
@@ -887,7 +898,10 @@ export function QueueView({
           <span className="text-[var(--line-strong)]">|</span>
           {tenants.length === 0 ? (
             <span className="text-[var(--muted)]">
-              Belum ada tenant {workspace.toUpperCase()} — tambahkan di Pengaturan → Tenant &amp; Counter
+              {tx(
+                `Belum ada tenant ${workspace.toUpperCase()} — tambahkan di Pengaturan → Tenant & Counter`,
+                `No ${workspace.toUpperCase()} tenants yet — add them in Settings → Tenant & Counter`,
+              )}
             </span>
           ) : (
             tenants.map((t) => {
@@ -907,8 +921,8 @@ export function QueueView({
         <button
           type="button"
           onClick={() => void countersQ.refetch()}
-          aria-label="Sinkronisasi counter"
-          title="Refresh counter bersama"
+          aria-label={tx('Sinkronisasi counter', 'Sync counters')}
+          title={tx('Refresh counter bersama', 'Refresh shared counters')}
           className="p-1.5 rounded-lg border border-[var(--line)] hover:bg-[var(--surface-hover)] text-[var(--muted)] hover:text-[var(--text)]"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${countersQ.isFetching ? 'animate-spin' : ''}`} />
@@ -919,7 +933,7 @@ export function QueueView({
       <div className="space-y-3">
         {drafts.map((card, idx) => {
           const isCollapsed = Boolean(collapsedMap[card.id]);
-          const tenantLabel = tenants.find((t) => t.key === card.tenant)?.label || card.tenant || 'Belum pilih tenant';
+          const tenantLabel = tenants.find((t) => t.key === card.tenant)?.label || card.tenant || tx('Belum pilih tenant', 'No tenant selected');
           const summary = summarizeRawAlert(card.rawAlert);
           const effectiveMode = workspace === 'soc' ? 'reporting' : card.mode;
           const isRepeating = effectiveMode === 'repeating';
@@ -1023,7 +1037,7 @@ export function QueueView({
                         ),
                       )
                     }
-                    aria-label="Hapus form"
+                    aria-label={tx('Hapus form', 'Remove form')}
                     className="p-1.5 rounded-lg text-[var(--muted)] hover:text-[var(--rose)] hover:bg-[var(--rose-bg)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -1046,7 +1060,7 @@ export function QueueView({
                             checked={Boolean(card.forceDuplicate)}
                             onChange={(e) => updateDraft(card.id, { forceDuplicate: e.target.checked })}
                           />
-                          Paksa Kirim
+                          {tx('Paksa Kirim', 'Force Send')}
                         </label>
                       )}
                     </div>
@@ -1075,7 +1089,7 @@ export function QueueView({
                         }
                         className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
                       >
-                        <option value="">— Pilih tenant —</option>
+                        <option value="">{tx('— Pilih tenant —', '— Select tenant —')}</option>
                         {tenants.map((t) => (
                           <option key={t.key} value={t.key}>
                             {t.label}
@@ -1084,17 +1098,23 @@ export function QueueView({
                       </select>
                       <div className="text-xs text-[var(--muted)] min-h-[16px]">
                         {tenants.length === 0
-                          ? `Belum ada tenant ${workspace.toUpperCase()} — tambahkan di Pengaturan → Tenant & Counter (tab ${workspace.toUpperCase()})`
+                          ? tx(
+                              `Belum ada tenant ${workspace.toUpperCase()} — tambahkan di Pengaturan → Tenant & Counter (tab ${workspace.toUpperCase()})`,
+                              `No ${workspace.toUpperCase()} tenants yet — add in Settings → Tenant & Counter (${workspace.toUpperCase()} tab)`,
+                            )
                           : card.tenant
-                            ? `Riwayat terakhir: ${lookupTenantLastTicket(counters?.ticketsByTenant, card.tenant, tenantLabel) || 'belum ada'}`
-                            : 'Pilih tenant untuk mengisi tiket otomatis'}
+                            ? tx(
+                                `Riwayat terakhir: ${lookupTenantLastTicket(counters?.ticketsByTenant, card.tenant, tenantLabel) || 'belum ada'}`,
+                                `Last ticket: ${lookupTenantLastTicket(counters?.ticketsByTenant, card.tenant, tenantLabel) || 'none'}`,
+                              )
+                            : tx('Pilih tenant untuk mengisi tiket otomatis', 'Select a tenant to auto-fill ticket number')}
                       </div>
                     </div>
 
                     <div className="space-y-1">
                       <div className="h-5 flex items-center justify-between">
                         <label htmlFor={`ticket-${card.id}`} className="text-xs font-semibold text-[var(--text-2)]">
-                          Nomor Tiket <span className="text-[var(--rose)]">*</span>
+                          {tx('Nomor Tiket', 'Ticket Number')} <span className="text-[var(--rose)]">*</span>
                         </label>
                         <button
                           type="button"
@@ -1116,7 +1136,7 @@ export function QueueView({
                             card.id,
                           )
                         }
-                        placeholder={isRepeating ? 'Tiket existing (opsional)...' : 'Pilih tenant dahulu...'}
+                        placeholder={isRepeating ? tx('Tiket existing (opsional)...', 'Existing ticket (optional)...') : tx('Pilih tenant dahulu...', 'Select a tenant first...')}
                         className={`w-full h-[38px] px-3 rounded-lg border font-mono-tabular text-xs text-[var(--text)] ${
                           card.ticketAuto && card.ticketNumber && effectiveMode === 'reporting'
                             ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] font-semibold'
@@ -1125,9 +1145,9 @@ export function QueueView({
                       />
                       <div className="text-xs text-[var(--muted)] min-h-[16px]">
                         {effectiveMode === 'reporting' && card.ticketAuto && card.ticketNumber
-                          ? `Otomatis lanjutan antrean (${tenantLabel}) — bisa diubah`
+                          ? tx(`Otomatis lanjutan antrean (${tenantLabel}) — bisa diubah`, `Auto-incremented (${tenantLabel}) — editable`)
                           : isRepeating
-                            ? 'Mode Repeating tidak auto-increment tiket baru'
+                            ? tx('Mode Repeating tidak auto-increment tiket baru', 'Repeating mode does not auto-increment tickets')
                             : ''}
                       </div>
                     </div>
@@ -1144,7 +1164,7 @@ export function QueueView({
                             onClick={() => updateDraft(card.id, { forceManualCaseId: false, irisCaseId: '' })}
                             className="text-xs font-medium text-[var(--ws-accent-text)] hover:underline"
                           >
-                            Kembali otomatis
+                            {tx('Kembali otomatis', 'Use automatic')}
                           </button>
                         )}
                       </div>
@@ -1153,14 +1173,14 @@ export function QueueView({
                         <div className="w-full h-[38px] px-3 rounded-lg border border-dashed border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] flex items-center justify-between gap-2 text-xs text-[var(--ws-accent-text)]">
                           <span className="inline-flex items-center gap-1.5 font-medium truncate">
                             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                            {markdownOnlyRepeat ? 'Tidak diperlukan (Markdown saja)' : `Otomatis dari IRIS ${workspace.toUpperCase()}`}
+                            {markdownOnlyRepeat ? tx('Tidak diperlukan (Markdown saja)', 'Not required (Markdown only)') : tx(`Otomatis dari IRIS ${workspace.toUpperCase()}`, `Auto from IRIS ${workspace.toUpperCase()}`)}
                           </span>
                           <button
                             type="button"
                             onClick={() => updateDraft(card.id, { forceManualCaseId: true })}
                             className="text-xs font-semibold underline shrink-0"
                           >
-                            Isi manual
+                            {tx('Isi manual', 'Enter manually')}
                           </button>
                         </div>
                       ) : (
@@ -1171,16 +1191,16 @@ export function QueueView({
                           onChange={(e) =>
                             updateDraft(card.id, { irisCaseId: e.target.value, caseIdAuto: false }, false, card.id)
                           }
-                          placeholder={workspace === 'soc' ? 'Contoh: 1042' : 'Contoh: 2912'}
+                          placeholder={workspace === 'soc' ? tx('Contoh: 1042', 'e.g. 1042') : tx('Contoh: 2912', 'e.g. 2912')}
                           className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-xs text-[var(--text)]"
                         />
                       )}
 
                       <div className="text-xs text-[var(--muted)] min-h-[16px]">
                         {needsExistingIris
-                          ? 'Wajib isi Case ID IRIS existing untuk target repeating'
+                          ? tx('Wajib isi Case ID IRIS existing untuk target repeating', 'Existing IRIS Case ID required for repeating target')
                           : markdownOnlyRepeat
-                            ? 'Tidak membuat/mengubah case di IRIS'
+                            ? tx('Tidak membuat/mengubah case di IRIS', 'Does not create/modify IRIS cases')
                             : ''}
                       </div>
                     </div>
@@ -1189,38 +1209,38 @@ export function QueueView({
                   {workspace !== 'soc' && card.mode === 'repeating' && (
                     <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="font-semibold text-[var(--text-2)]">Preset Repeating:</span>
+                        <span className="font-semibold text-[var(--text-2)]">{tx('Preset Repeating:', 'Repeating Preset:')}</span>
                         <button
                           type="button"
                           onClick={() => applyRepeatPreset(card.id, 'markdown_only')}
                           className="px-2.5 py-1 rounded border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]"
                         >
-                          Markdown Saja
+                          {tx('Markdown Saja', 'Markdown Only')}
                         </button>
                         <button
                           type="button"
                           onClick={() => applyRepeatPreset(card.id, 'reupload_gdoc_sheets')}
                           className="px-2.5 py-1 rounded border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]"
                         >
-                          Re-upload GDoc &amp; Sheets
+                          {tx('Re-upload GDoc & Sheets', 'Re-upload GDoc & Sheets')}
                         </button>
                         <button
                           type="button"
                           onClick={() => applyRepeatPreset(card.id, 'update_iris_existing')}
                           className="px-2.5 py-1 rounded border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]"
                         >
-                          Update IRIS Existing
+                          {tx('Update IRIS Existing', 'Update Existing IRIS')}
                         </button>
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs">
                         {(
                           [
-                            ['createIrisCase', 'Buat IRIS'],
-                            ['updateIrisSummary', 'Update Summary'],
-                            ['requireApproval', 'Butuh Approval'],
-                            ['sendEmailPdf', 'Email PDF'],
-                            ['uploadGdoc', 'Upload GDoc'],
-                            ['appendSheet', 'Append Sheet'],
+                            ['createIrisCase', tx('Buat IRIS', 'Create IRIS')],
+                            ['updateIrisSummary', tx('Update Summary', 'Update Summary')],
+                            ['requireApproval', tx('Butuh Approval', 'Require Approval')],
+                            ['sendEmailPdf', tx('Email PDF', 'Email PDF')],
+                            ['uploadGdoc', tx('Upload GDoc', 'Upload GDoc')],
+                            ['appendSheet', tx('Append Sheet', 'Append Sheet')],
                           ] as const
                         ).map(([k, lbl]) => (
                           <label key={k} className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1262,7 +1282,7 @@ export function QueueView({
                       rows={4}
                       value={card.rawAlert}
                       onChange={(e) => updateDraft(card.id, { rawAlert: e.target.value, statusNote: undefined, statusType: 'idle' })}
-                      placeholder="Tempel JSON alert Wazuh (single object, hits.hits array, atau NDJSON)..."
+                      placeholder={tx('Tempel JSON alert Wazuh (single object, hits.hits array, atau NDJSON)...', 'Paste Wazuh alert JSON (single object, hits.hits array, or NDJSON)...')}
                       className="w-full px-3 py-2 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-xs text-[var(--text)]"
                     />
                   </div>
@@ -1280,7 +1300,7 @@ export function QueueView({
                         }`}
                       >
                         <Send className="w-3.5 h-3.5" />
-                        {isRepeating ? 'Jalankan Repeat' : 'Kirim'}
+                        {isRepeating ? tx('Jalankan Repeat', 'Run Repeat') : tx('Kirim', 'Submit')}
                       </button>
                       <button
                         type="button"
@@ -1288,7 +1308,7 @@ export function QueueView({
                         className="h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
                       >
                         <Copy className="w-3.5 h-3.5" />
-                        Duplikat
+                        {tx('Duplikat', 'Duplicate')}
                       </button>
                     </div>
                     <span className="text-xs font-mono-tabular text-[var(--muted)]">
@@ -1309,14 +1329,14 @@ export function QueueView({
             <AlertTriangle className="w-5 h-5 text-[var(--rose)] shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
               <div className="text-xs font-bold text-[var(--rose)]">
-                Antrian Dihentikan (Failsafe)
+                {tx('Antrian Dihentikan (Failsafe)', 'Queue Halted (Failsafe)')}
                 {failsafe.haltedTicket && ` · ${failsafe.haltedTicket}`}
                 {failsafe.haltedTenant && ` (${failsafe.haltedTenant})`}
               </div>
               <div className="text-xs text-[var(--text-2)]">
-                {failsafe.haltedReason || 'Job gagal atau dijeda manual — antrean berikutnya ditahan sementara.'}
+                {failsafe.haltedReason || tx('Job gagal atau dijeda manual — antrean berikutnya ditahan sementara.', 'Job failed or was paused manually — subsequent queued jobs are held.')}
                 {totalQueuedAll > 0 && (
-                  <span className="font-mono-tabular font-semibold"> · {totalQueuedAll} job queued menunggu resume</span>
+                  <span className="font-mono-tabular font-semibold"> · {tx(`${totalQueuedAll} job queued menunggu resume`, `${totalQueuedAll} queued job(s) waiting to resume`)}</span>
                 )}
               </div>
             </div>
@@ -1331,7 +1351,7 @@ export function QueueView({
                   className="h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
                 >
                   <Eye className="w-3.5 h-3.5" />
-                  Inspeksi Error
+                  {tx('Inspeksi Error', 'Inspect Error')}
                 </button>
                 <button
                   type="button"
@@ -1340,7 +1360,7 @@ export function QueueView({
                   className="h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-xs font-semibold"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  Retry &amp; Lanjutkan
+                  {tx('Retry & Lanjutkan', 'Retry & Resume')}
                 </button>
               </>
             )}
@@ -1351,7 +1371,7 @@ export function QueueView({
               className="h-[34px] inline-flex items-center gap-1.5 px-3.5 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
             >
               <Play className="w-3.5 h-3.5" />
-              {resumeMut.isPending ? 'Melanjutkan...' : 'Lanjutkan Antrian'}
+              {resumeMut.isPending ? tx('Melanjutkan...', 'Resuming...') : tx('Lanjutkan Antrian', 'Resume Queue')}
             </button>
           </div>
         </div>
@@ -1359,7 +1379,7 @@ export function QueueView({
 
       {/* Unified Server Queue Strip */}
       <SectionCard
-        title="Antrean Server"
+        title={tx('Antrean Server', 'Server Queue')}
         action={
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
             {finishedRunCount > 0 && (
@@ -1368,16 +1388,16 @@ export function QueueView({
                 onClick={() => setHideFinishedRuns((v) => !v)}
                 className="px-2.5 py-0.5 rounded-full border border-[var(--line)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] font-sans font-medium"
               >
-                {hideFinishedRuns ? `Tampilkan Selesai/Batal (${finishedRunCount})` : 'Sembunyikan Selesai/Batal'}
+                {hideFinishedRuns ? tx(`Tampilkan Selesai/Batal (${finishedRunCount})`, `Show Done/Cancelled (${finishedRunCount})`) : tx('Sembunyikan Selesai/Batal', 'Hide Done/Cancelled')}
               </button>
             )}
             {failsafe?.halted ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rose-bg)] text-[var(--rose)] border border-[var(--rose-line)] font-semibold">
                 <Pause className="w-3 h-3" />
-                Dihentikan
+                {tx('Dihentikan', 'Halted')}
               </span>
             ) : (
-              <span className="text-[var(--muted)]">{visibleRuns.length} job aktif</span>
+              <span className="text-[var(--muted)]">{tx(`${visibleRuns.length} job aktif`, `${visibleRuns.length} active job(s)`)}</span>
             )}
           </div>
         }
@@ -1385,8 +1405,8 @@ export function QueueView({
         {visibleRuns.length === 0 ? (
           <EmptyState
             icon={<Send className="w-5 h-5" />}
-            title="Antrean server kosong"
-            description="Isi form di atas lalu tekan Kirim Semua untuk menjalankan pipeline."
+            title={tx('Antrean server kosong', 'Server queue is empty')}
+            description={tx('Isi form di atas lalu tekan Kirim Semua untuk menjalankan pipeline.', 'Fill out the form above and click Send All to run the pipeline.')}
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -1469,18 +1489,18 @@ export function QueueView({
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[var(--muted)]">
                     <span className="font-mono-tabular">
-                      {r.createdByName || 'Analis'} · IRIS {formatIrisID(r.irisCaseId)}
+                      {r.createdByName || tx('Analis', 'Analyst')} · IRIS {formatIrisID(r.irisCaseId)}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         disabled={r.sourceEngine === 'diptera'}
-                        title={r.sourceEngine === 'diptera' ? 'Case diproses dari Diptera (n8n)' : 'Inspeksi step pipeline Mecoptera'}
+                        title={r.sourceEngine === 'diptera' ? tx('Case diproses dari Diptera (n8n)', 'Case processed by Diptera (n8n)') : tx('Inspeksi step pipeline Mecoptera', 'Inspect Mecoptera pipeline steps')}
                         onClick={() => onInspectRun(r.id)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        Inspeksi
+                        {tx('Inspeksi', 'Inspect')}
                       </button>
                       {(r.status === 'queued' || r.status === 'running') && (
                         <button
@@ -1489,7 +1509,7 @@ export function QueueView({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--rose-line)] text-[var(--rose)] hover:bg-[var(--rose-bg)]"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          Batal
+                          {tx('Batal', 'Cancel')}
                         </button>
                       )}
                       {(r.status === 'failed' || r.status === 'cancelled') && (
@@ -1507,11 +1527,11 @@ export function QueueView({
                           type="button"
                           disabled={dismissMut.isPending}
                           onClick={() => dismissMut.mutate(r.id)}
-                          title="Hilangkan dari daftar Antrean Server saja (tidak menghapus data Riwayat atau DFIR-IRIS)"
+                          title={tx('Hilangkan dari daftar Antrean Server saja (tidak menghapus data Riwayat atau DFIR-IRIS)', 'Remove from Server Queue only (does not delete History or DFIR-IRIS)')}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] disabled:opacity-50"
                         >
                           <X className="w-3.5 h-3.5" />
-                          Hilangkan
+                          {tx('Hilangkan', 'Dismiss')}
                         </button>
                       )}
                     </div>
@@ -1526,14 +1546,14 @@ export function QueueView({
       <PurgeConfirmModal
         open={purgeOpen}
         onClose={() => setPurgeOpen(false)}
-        title="Purge Semua Antrean (3FA)"
-        targetSummary="Menghapus seluruh job antrean di database (ASOC & SOC)"
+        title={tx('Purge Semua Antrean (3FA)', 'Purge All Queue Items (3FA)')}
+        targetSummary={tx('Menghapus seluruh job antrean di database (ASOC & SOC)', 'Deletes all queue jobs in the database (ASOC & SOC)')}
         confirmPhrase="PURGE ANTRIAN"
         busy={purgeMut.isPending}
         consequences={[
-          'Menghentikan seluruh eksekusi Ollama / Pipeline Worker yang sedang berjalan.',
-          'Menghapus case DFIR-IRIS terkait yang masih berstatus Open (Pre-Delete Guard melindungi case Closed).',
-          'Mengosongkan antrean pipeline_runs di server.',
+          tx('Menghentikan seluruh eksekusi Ollama / Pipeline Worker yang sedang berjalan.', 'Stops all running Ollama / Pipeline Worker executions.'),
+          tx('Menghapus case DFIR-IRIS terkait yang masih berstatus Open (Pre-Delete Guard melindungi case Closed).', 'Deletes associated Open DFIR-IRIS cases (Pre-Delete Guard protects Closed cases).'),
+          tx('Mengosongkan antrean pipeline_runs di server.', 'Clears the server pipeline_runs queue.'),
         ]}
         onConfirm={(phrase) => purgeMut.mutate(phrase)}
       />

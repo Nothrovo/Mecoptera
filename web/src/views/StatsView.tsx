@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import { Activity, BarChart3, CheckCircle2, FileText, ShieldAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { avatarUrlForUser, getStats, type StatsUserRow } from '../lib/api';
@@ -68,6 +69,7 @@ function formatDurationCompact(ms?: number): string {
 }
 
 export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) {
+  const { tx, locale } = useI18n();
   const [period, setPeriod] = useState<StatsPeriodKey>('week');
   const [wsScope, setWsScope] = useState<'all' | 'asoc' | 'soc' | 'poc'>(workspace);
   const [sortBy, setSortBy] = useState<SortMetric>('alerts');
@@ -112,7 +114,7 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Statistik</h1>
+        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Statistik', 'Statistics')}</h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -120,7 +122,7 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
             onChange={(e) => setWsScope(e.target.value as 'all' | 'asoc' | 'soc' | 'poc')}
             className="h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium"
           >
-            <option value="all">Semua Workspace</option>
+            <option value="all">{tx('Semua Workspace', 'All Workspaces')}</option>
             <option value="asoc">ASOC</option>
             <option value="soc">SOC</option>
             <option value="poc">POC</option>
@@ -149,12 +151,12 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         <SectionCard
           className="lg:col-span-6 h-full"
-          title="Performa Personal & Tim"
+          title={tx('Performa Personal & Tim', 'Personal & Team Performance')}
           bodyClassName="flex flex-col justify-between gap-4"
           action={
             personalRank ? (
               <span className="px-2.5 py-0.5 rounded-full text-xs font-mono-tabular font-semibold bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
-                Peringkat #{personalRank.rank} dari {personalRank.total}
+                {tx(`Peringkat #${personalRank.rank} dari ${personalRank.total}`, `Rank #${personalRank.rank} of ${personalRank.total}`)}
               </span>
             ) : undefined
           }
@@ -176,7 +178,7 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-xs text-[var(--muted)]">Kecepatan Review</div>
+                  <div className="text-xs text-[var(--muted)]">{tx('Kecepatan Review', 'Review Speed')}</div>
                   <div className="text-sm font-bold font-mono-tabular text-[var(--text)]">
                     {formatDurationCompact(personal.user.avgReviewDurationMs)}
                   </div>
@@ -191,12 +193,12 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
                   <ShieldAlert className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs text-[var(--muted)]">Alert Dikirim</div>
+                  <div className="text-xs text-[var(--muted)]">{tx('Alert Dikirim', 'Alerts Sent')}</div>
                   <div className="text-xl font-bold font-mono-tabular text-[var(--text)]">
-                    {personalAlerts.toLocaleString('id-ID')}
+                    {personalAlerts.toLocaleString(locale)}
                   </div>
                   <div className="text-xs font-mono-tabular text-[var(--muted)]">
-                    {avgAlertsPerCase > 0 ? `~${avgAlertsPerCase} / case` : 'Total periode'}
+                    {avgAlertsPerCase > 0 ? `~${avgAlertsPerCase} / case` : tx('Total periode', 'Period total')}
                   </div>
                 </div>
               </div>
@@ -206,11 +208,11 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
                   <FileText className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs text-[var(--muted)]">Case Dibuat</div>
+                  <div className="text-xs text-[var(--muted)]">{tx('Case Dibuat', 'Cases Created')}</div>
                   <div className="text-xl font-bold font-mono-tabular text-[var(--text)]">
-                    {personalCases.toLocaleString('id-ID')}
+                    {personalCases.toLocaleString(locale)}
                   </div>
-                  <div className="text-xs font-mono-tabular text-[var(--muted)]">Laporan selesai</div>
+                  <div className="text-xs font-mono-tabular text-[var(--muted)]">{tx('Laporan selesai', 'Reports done')}</div>
                 </div>
               </div>
 
@@ -219,9 +221,9 @@ export function StatsView({ workspace }: { workspace: 'asoc' | 'soc' | 'poc' }) 
                   <CheckCircle2 className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs text-[var(--muted)]">Review Selesai</div>
+                  <div className="text-xs text-[var(--muted)]">{tx('Review Selesai', 'Reviews Done')}</div>
                   <div className="text-xl font-bold font-mono-tabular text-[var(--text)]">
-                    {personalReviews.toLocaleString('id-ID')}
+                    {personalReviews.toLocaleString(locale)}
                   </div>
                   <div className="text-xs font-mono-tabular text-[var(--muted)]">
                     Avg {formatDurationCompact(personal?.user.avgReviewDurationMs)}

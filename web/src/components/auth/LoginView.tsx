@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { login, type AuthUser } from '../../lib/api';
+import { LanguageToggle, useI18n } from '../../lib/i18n';
 import { MecopteraIcon } from '../ui/BrandIcons';
 
 export interface LoginHealthStatus {
@@ -29,6 +30,7 @@ export function LoginView({
   onToggleTheme?: () => void;
   healthStatus?: LoginHealthStatus;
 }) {
+  const { tx } = useI18n();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -43,7 +45,7 @@ export function LoginView({
       const res = await login(username.trim(), password);
       onSuccess(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login gagal');
+      setError(err instanceof Error ? err.message : tx('Login gagal', 'Login failed'));
     } finally {
       setLoading(false);
     }
@@ -55,8 +57,8 @@ export function LoginView({
         ? 'Backend Online (Sandbox)'
         : 'Backend Online'
       : healthStatus?.status === 'offline'
-        ? 'Backend Tidak Terjangkau'
-        : 'Memeriksa Status Layanan...';
+        ? tx('Backend Tidak Terjangkau', 'Backend Unreachable')
+        : tx('Memeriksa Status Layanan...', 'Checking Service Status...');
 
   const healthToneCls =
     healthStatus?.status === 'online'
@@ -84,21 +86,27 @@ export function LoginView({
                 </div>
               </div>
 
-              {onToggleTheme && (
-                <button
-                  type="button"
-                  onClick={onToggleTheme}
-                  aria-label="Ganti tema tampilan"
-                  title={theme === 'light' ? 'Mode Gelap' : 'Mode Terang'}
-                  className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] transition-colors shrink-0"
-                >
-                  {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-                </button>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                <LanguageToggle compact />
+                {onToggleTheme && (
+                  <button
+                    type="button"
+                    onClick={onToggleTheme}
+                    aria-label={tx('Ganti tema tampilan', 'Toggle display theme')}
+                    title={theme === 'light' ? tx('Mode Gelap', 'Dark Mode') : tx('Mode Terang', 'Light Mode')}
+                    className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] transition-colors shrink-0"
+                  >
+                    {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                  </button>
+                )}
+              </div>
             </div>
 
             <p className="text-sm text-[var(--text-2)] leading-relaxed">
-              Konsol operasional terpadu untuk triase alert Wazuh, enrichment intelijen IP, generasi laporan 3-tahap AI, hingga approval dan pengiriman ke DFIR-IRIS, Email PDF, Drive, dan Sheets.
+              {tx(
+                'Konsol operasional terpadu untuk triase alert Wazuh, enrichment intelijen IP, generasi laporan 3-tahap AI, hingga approval dan pengiriman ke DFIR-IRIS, Email PDF, Drive, dan Sheets.',
+                'Unified operations console for Wazuh alert triage, IP intelligence enrichment, 3-stage AI report generation, approval workflows, and delivery to DFIR-IRIS, PDF Email, Drive, and Sheets.',
+              )}
             </p>
 
             <div className="space-y-2.5">
@@ -107,9 +115,14 @@ export function LoginView({
                   <Layers className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text)]">Isolasi Multi-Workspace (ASOC, SOC, POC)</div>
+                  <div className="text-xs font-bold text-[var(--text)]">
+                    {tx('Isolasi Multi-Workspace (ASOC, SOC, POC)', 'Multi-Workspace Isolation (ASOC, SOC, POC)')}
+                  </div>
                   <p className="text-xs text-[var(--muted)] mt-0.5">
-                    Tenant, counter tiket, integrasi DFIR-IRIS, dan penyimpanan terpisah per ruang kerja.
+                    {tx(
+                      'Tenant, counter tiket, integrasi DFIR-IRIS, dan penyimpanan terpisah per ruang kerja.',
+                      'Separate tenants, ticket counters, DFIR-IRIS integrations, and storage per workspace.',
+                    )}
                   </p>
                 </div>
               </div>
@@ -119,9 +132,14 @@ export function LoginView({
                   <GitBranch className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--text)]">Pipeline 3-Tahap &amp; Approval Workbench</div>
+                  <div className="text-xs font-bold text-[var(--text)]">
+                    {tx('Pipeline 3-Tahap & Approval Workbench', '3-Stage Pipeline & Approval Workbench')}
+                  </div>
                   <p className="text-xs text-[var(--muted)] mt-0.5">
-                    Flowchart eksekusi, revisi AI multi-seksi, pratinjau PDF Gotenberg, dan audit trail penuh.
+                    {tx(
+                      'Flowchart eksekusi, revisi AI multi-seksi, pratinjau PDF Gotenberg, dan audit trail penuh.',
+                      'Execution flowchart, multi-section AI revision, Gotenberg PDF preview, and full audit trail.',
+                    )}
                   </p>
                 </div>
               </div>
@@ -144,8 +162,10 @@ export function LoginView({
         {/* Right Form Column: Ready immediately with zero extra click */}
         <section className="lg:col-span-5 p-6 sm:p-8 flex flex-col justify-center">
           <div className="mb-5">
-            <h2 className="text-base font-bold text-[var(--text)] font-display">Masuk ke Konsol</h2>
-            <p className="text-xs text-[var(--muted)] mt-0.5">Gunakan akun analis atau admin Mecoptera Anda.</p>
+            <h2 className="text-base font-bold text-[var(--text)] font-display">{tx('Masuk ke Konsol', 'Sign in to Console')}</h2>
+            <p className="text-xs text-[var(--muted)] mt-0.5">
+              {tx('Gunakan akun analis atau admin Mecoptera Anda.', 'Use your Mecoptera analyst or admin account.')}
+            </p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -170,7 +190,7 @@ export function LoginView({
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="analis / admin"
+                placeholder={tx('analis / admin', 'analyst / admin')}
                 className="w-full h-[40px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-sm text-[var(--text)]"
               />
             </div>
@@ -194,7 +214,7 @@ export function LoginView({
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  aria-label={showPassword ? tx('Sembunyikan password', 'Hide password') : tx('Tampilkan password', 'Show password')}
                   aria-pressed={showPassword}
                   className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--muted)] hover:text-[var(--text)]"
                 >
@@ -209,7 +229,7 @@ export function LoginView({
               className="w-full h-[42px] inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-sm font-semibold transition-colors disabled:opacity-60"
             >
               <LogIn className="w-4 h-4" />
-              {loading ? 'Memverifikasi...' : 'Masuk ke Mecoptera'}
+              {loading ? tx('Memverifikasi...', 'Verifying...') : tx('Masuk ke Mecoptera', 'Sign in to Mecoptera')}
             </button>
           </form>
         </section>

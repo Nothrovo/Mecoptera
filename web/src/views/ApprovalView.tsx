@@ -56,6 +56,7 @@ import { resolveCaseAttackerIPs } from '../lib/markdown';
 import { buildIrisCaseUrl, formatIrisID } from '../lib/numbering';
 import type { SSERevisionProgress } from '../lib/sse';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
+import { useI18n } from '../lib/i18n';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { RecommendationPickerModal } from '../components/ui/RecommendationPickerModal';
@@ -71,16 +72,16 @@ import {
   StatusPill,
 } from '../components/ui/Primitives';
 
-const REVISION_SECTIONS: ReadonlyArray<{ id: string; shortLabel: string }> = [
-  { id: 'header', shortLabel: 'Header' },
-  { id: 'sec1', shortLabel: '1. Ringkasan' },
-  { id: 'sec2', shortLabel: '2. Detail Alert' },
-  { id: 'sec3', shortLabel: '3. Kronologi' },
-  { id: 'sec4', shortLabel: '4. IoA & IoC' },
-  { id: 'sec5', shortLabel: '5. Analisis Teknis' },
-  { id: 'sec6', shortLabel: '6. Dampak Bisnis' },
-  { id: 'sec7', shortLabel: '7. Rekomendasi' },
-  { id: 'sec8', shortLabel: '8. Kesimpulan' },
+const REVISION_SECTIONS: ReadonlyArray<{ id: string; labelId: string; labelEn: string }> = [
+  { id: 'header', labelId: 'Header', labelEn: 'Header' },
+  { id: 'sec1', labelId: '1. Ringkasan', labelEn: '1. Summary' },
+  { id: 'sec2', labelId: '2. Detail Alert', labelEn: '2. Alert Details' },
+  { id: 'sec3', labelId: '3. Kronologi', labelEn: '3. Timeline' },
+  { id: 'sec4', labelId: '4. IoA & IoC', labelEn: '4. IoA & IoC' },
+  { id: 'sec5', labelId: '5. Analisis Teknis', labelEn: '5. Technical Analysis' },
+  { id: 'sec6', labelId: '6. Dampak Bisnis', labelEn: '6. Business Impact' },
+  { id: 'sec7', labelId: '7. Rekomendasi', labelEn: '7. Recommendations' },
+  { id: 'sec8', labelId: '8. Kesimpulan', labelEn: '8. Conclusion' },
 ];
 const NARRATIVE_SECTION_IDS = ['sec1', 'sec5', 'sec6', 'sec7', 'sec8'];
 
@@ -137,6 +138,7 @@ export function ApprovalView({
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx, locale } = useI18n();
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<ApprovalStatusTab>(() => normalizeApprovalStatusTab(initialStatus));
   const [searchQ, setSearchQ] = useState('');
@@ -409,10 +411,10 @@ export function ApprovalView({
   };
 
   const quickSortLabel = useMemo(() => {
-    if (sortBy === 'case') return sortDir === 'asc' ? 'IRIS: Kecil -> Besar' : 'IRIS: Besar -> Kecil';
-    if (sortBy === 'severity') return sortDir === 'desc' ? 'Severity: Tertinggi' : 'Severity: Terendah';
-    return sortDir === 'desc' ? 'Waktu: Terbaru -> Terlama' : 'Waktu: Terlama -> Terbaru';
-  }, [sortBy, sortDir]);
+    if (sortBy === 'case') return sortDir === 'asc' ? tx('IRIS: Kecil -> Besar', 'IRIS: Asc') : tx('IRIS: Besar -> Kecil', 'IRIS: Desc');
+    if (sortBy === 'severity') return sortDir === 'desc' ? tx('Severity: Tertinggi', 'Severity: Highest') : tx('Severity: Terendah', 'Severity: Lowest');
+    return sortDir === 'desc' ? tx('Waktu: Terbaru -> Terlama', 'Time: Newest') : tx('Waktu: Terlama -> Terbaru', 'Time: Oldest');
+  }, [sortBy, sortDir, tx]);
 
   const items = listQ.data?.items ?? [];
   const total = listQ.data?.total ?? items.length;
@@ -534,12 +536,12 @@ export function ApprovalView({
       onToast(
         'success',
         hasGdoc
-          ? 'Rekomendasi Seksi 7 diterapkan & tersinkron ke DFIR-IRIS + Google Doc'
-          : 'Rekomendasi Seksi 7 diterapkan & tersinkron ke DFIR-IRIS',
+          ? tx('Rekomendasi Seksi 7 diterapkan & tersinkron ke DFIR-IRIS + Google Doc', 'Section 7 recommendations applied & synced to DFIR-IRIS + Google Doc')
+          : tx('Rekomendasi Seksi 7 diterapkan & tersinkron ke DFIR-IRIS', 'Section 7 recommendations applied & synced to DFIR-IRIS'),
       );
       if (gdocWarn) onToast('info', gdocWarn);
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menerapkan Seksi 7'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal menerapkan Seksi 7', 'Failed to apply Section 7')),
   });
 
   const defaultRevModelLabel = useMemo(() => {
@@ -601,14 +603,14 @@ export function ApprovalView({
       onToast(
         'success',
         hasGdoc
-          ? 'Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS + Google Doc'
-          : 'Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS',
+          ? tx('Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS + Google Doc', 'Markdown & classification synced to DFIR-IRIS + Google Doc')
+          : tx('Perubahan Markdown & klasifikasi tersinkron ke DFIR-IRIS', 'Markdown & classification synced to DFIR-IRIS'),
       );
       if (gdocWarn) {
         onToast('info', gdocWarn);
       }
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal update inline'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal update inline', 'Inline update failed')),
   });
 
   const quickClsMut = useMutation({
@@ -616,9 +618,9 @@ export function ApprovalView({
       syncApprovalClassification(id, { classification }),
     onSuccess: (_res, vars) => {
       void qc.invalidateQueries({ queryKey: ['approvals'] });
-      onToast('success', `Klasifikasi diubah ke ${vars.classification} & disinkronkan ke DFIR-IRIS`);
+      onToast('success', tx(`Klasifikasi diubah ke ${vars.classification} & disinkronkan ke DFIR-IRIS`, `Classification changed to ${vars.classification} & synced to DFIR-IRIS`));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal sinkron klasifikasi'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal sinkron klasifikasi', 'Failed to sync classification')),
   });
 
   const decideMut = useMutation({
@@ -632,7 +634,7 @@ export function ApprovalView({
           approvalId: detail.id,
           percent: 3,
           stage: 'starting',
-          message: 'Mengirim permintaan revisi AI...',
+          message: tx('Mengirim permintaan revisi AI...', 'Sending AI revision request...'),
           gpu: effectiveRevGpu || undefined,
           model: revModel || defaultRevModelLabel,
           sections: args.sections,
@@ -661,7 +663,7 @@ export function ApprovalView({
             approvalId: detail.id,
             percent: 100,
             stage: 'done',
-            message: `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui)!`,
+            message: tx(`Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui)!`, `AI revision complete (${vars.sections?.length ?? 0} section(s) updated)!`),
             gpu: cur?.gpu ?? (effectiveRevGpu || undefined),
             model: cur?.model ?? (revModel || defaultRevModelLabel),
           }));
@@ -686,7 +688,10 @@ export function ApprovalView({
           .join('; ');
         onToast(
           'error',
-          `Approval disetujui, namun delivery gagal pada: ${detailSummary} — buka tab Disetujui atau Flowchart untuk Retry`,
+          tx(
+            `Approval disetujui, namun delivery gagal pada: ${detailSummary} — buka tab Disetujui atau Flowchart untuk Retry`,
+            `Approval approved, but delivery failed on: ${detailSummary} — open Approved tab or Flowchart to Retry`,
+          ),
         );
       } else {
         const dataObj = (res?.approval?.data as Record<string, unknown> | undefined) ?? {};
@@ -695,8 +700,11 @@ export function ApprovalView({
         onToast(
           'success',
           st === 'pending'
-            ? `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui${hasGdoc ? ' & tersinkron ke Google Doc' : ''}) — siap ditinjau ulang`
-            : `Approval diproses (${st})`,
+            ? tx(
+                `Revisi AI selesai (${vars.sections?.length ?? 0} seksi diperbarui${hasGdoc ? ' & tersinkron ke Google Doc' : ''}) — siap ditinjau ulang`,
+                `AI revision complete (${vars.sections?.length ?? 0} section(s) updated${hasGdoc ? ' & synced to Google Doc' : ''}) — ready for review`,
+              )
+            : tx(`Approval diproses (${st})`, `Approval processed (${st})`),
         );
         if (gdocWarn) {
           onToast('info', gdocWarn);
@@ -707,7 +715,7 @@ export function ApprovalView({
       if (vars.reviseWithAi) {
         setRevProgress(null);
       }
-      onToast('error', err instanceof Error ? err.message : 'Keputusan gagal diproses');
+      onToast('error', err instanceof Error ? err.message : tx('Keputusan gagal diproses', 'Failed to process decision'));
     },
   });
 
@@ -719,14 +727,14 @@ export function ApprovalView({
       void qc.invalidateQueries({ queryKey: ['run-detail'] });
       const ch = res?.channel;
       if (ch?.status === 'failed') {
-        onToast('error', `Retry ${ch.channel} gagal: ${ch.error || 'lihat Konsol Live SSE'}`);
+        onToast('error', tx(`Retry ${ch.channel} gagal: ${ch.error || 'lihat Konsol Live SSE'}`, `Retry ${ch.channel} failed: ${ch.error || 'check Live SSE Console'}`));
       } else if (ch?.status === 'skipped') {
-        onToast('info', `Channel ${ch.channel} dilewati: ${ch.externalRef || 'konfigurasi nonaktif'}`);
+        onToast('info', tx(`Channel ${ch.channel} dilewati: ${ch.externalRef || 'konfigurasi nonaktif'}`, `Channel ${ch.channel} skipped: ${ch.externalRef || 'disabled in config'}`));
       } else {
-        onToast('success', `Channel ${ch?.channel || 'delivery'} berhasil (${ch?.status || 'ok'})`);
+        onToast('success', tx(`Channel ${ch?.channel || 'delivery'} berhasil (${ch?.status || 'ok'})`, `Channel ${ch?.channel || 'delivery'} succeeded (${ch?.status || 'ok'})`));
       }
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Retry channel gagal'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Retry channel gagal', 'Channel retry failed')),
   });
 
   const deadlineMut = useMutation({
@@ -734,15 +742,18 @@ export function ApprovalView({
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ['approvals'] });
       if (r.result.expired === 0) {
-        onToast('info', 'Tidak ada case pending yang melewati batas deadline saat ini.');
+        onToast('info', tx('Tidak ada case pending yang melewati batas deadline saat ini.', 'No pending cases are past their deadline.'));
       } else {
         onToast(
           'info',
-          `${r.result.expired} case melewati deadline dan dipindahkan ke tab Kedaluwarsa (IRIS case tidak dihapus otomatis).`,
+          tx(
+            `${r.result.expired} case melewati deadline dan dipindahkan ke tab Kedaluwarsa (IRIS case tidak dihapus otomatis).`,
+            `${r.result.expired} case(s) passed deadline and moved to Expired tab (IRIS cases are not auto-deleted).`,
+          ),
         );
       }
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal memeriksa deadline approval'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal memeriksa deadline approval', 'Failed to check approval deadlines')),
   });
 
   const deleteMut = useMutation({
@@ -756,13 +767,13 @@ export function ApprovalView({
       onToast(
         'success',
         r.irisDeleted
-          ? 'Case dihapus & DFIR-IRIS dihapus'
+          ? tx('Case dihapus & DFIR-IRIS dihapus', 'Case deleted & DFIR-IRIS deleted')
           : r.irisPreserved
-            ? 'Approval dihapus (DFIR-IRIS Closed dipertahankan)'
-            : 'Approval & eksekusi dihentikan',
+            ? tx('Approval dihapus (DFIR-IRIS Closed dipertahankan)', 'Approval deleted (Closed DFIR-IRIS preserved)')
+            : tx('Approval & eksekusi dihentikan', 'Approval & execution stopped'),
       );
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menghapus case'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal menghapus case', 'Failed to delete case')),
   });
 
   const cancelMut = useMutation({
@@ -777,11 +788,11 @@ export function ApprovalView({
       onToast(
         'info',
         r.alreadyCancelled
-          ? 'Approval ini sudah berstatus Dibatalkan'
-          : 'Case dibatalkan dari approval (DFIR-IRIS dipertahankan tanpa delivery lanjutan)',
+          ? tx('Approval ini sudah berstatus Dibatalkan', 'This approval is already Cancelled')
+          : tx('Case dibatalkan dari approval (DFIR-IRIS dipertahankan tanpa delivery lanjutan)', 'Case cancelled from approval (DFIR-IRIS preserved without further delivery)'),
       );
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal membatalkan case'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal membatalkan case', 'Failed to cancel case')),
   });
 
   const reopenMut = useMutation({
@@ -804,18 +815,24 @@ export function ApprovalView({
       if (r.irisWarning) {
         onToast(
           'info',
-          `Case dibuka ulang ke Pending, namun reopen DFIR-IRIS gagal: ${r.irisWarning}`,
+          tx(
+            `Case dibuka ulang ke Pending, namun reopen DFIR-IRIS gagal: ${r.irisWarning}`,
+            `Case reopened to Pending, but DFIR-IRIS reopen failed: ${r.irisWarning}`,
+          ),
         );
       } else {
         onToast(
           'success',
           r.alreadyPending
-            ? 'Case sudah berstatus Pending dan siap diedit.'
-            : `Case dibuka ulang ke Pending${r.irisReopened ? ' (DFIR-IRIS dibuka ulang)' : ''} — silakan edit, revisi AI, atau retry node.`,
+            ? tx('Case sudah berstatus Pending dan siap diedit.', 'Case is already Pending and ready to edit.')
+            : tx(
+                `Case dibuka ulang ke Pending${r.irisReopened ? ' (DFIR-IRIS dibuka ulang)' : ''} — silakan edit, revisi AI, atau retry node.`,
+                `Case reopened to Pending${r.irisReopened ? ' (DFIR-IRIS reopened)' : ''} — edit, run AI revision, or retry nodes.`,
+              ),
         );
       }
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal membuka ulang case'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal membuka ulang case', 'Failed to reopen case')),
   });
 
   const purgeMut = useMutation({
@@ -828,10 +845,13 @@ export function ApprovalView({
       void qc.invalidateQueries({ queryKey: ['rejections'] });
       onToast(
         'success',
-        `Purge selesai: ${r.result.deletedCount} approval, ${r.result.irisDeletedCount} IRIS dihapus (${r.result.irisPreservedCount} Closed aman)`,
+        tx(
+          `Purge selesai: ${r.result.deletedCount} approval, ${r.result.irisDeletedCount} IRIS dihapus (${r.result.irisPreservedCount} Closed aman)`,
+          `Purge complete: ${r.result.deletedCount} approvals, ${r.result.irisDeletedCount} IRIS deleted (${r.result.irisPreservedCount} Closed preserved)`,
+        ),
       );
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Purge approval gagal'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Purge approval gagal', 'Approval purge failed')),
   });
 
   const counts = listQ.data?.counts ?? { pending: 0, approved: 0, rejected: 0, expired: 0, cancelled: 0 };
@@ -844,7 +864,7 @@ export function ApprovalView({
   const renderDetailContent = () => {
     const isMenuOpen = moreMenuOpen;
     if (detailQ.isLoading && !detail) {
-      return <div className="p-8 text-center text-xs font-mono-tabular text-[var(--muted)]">Memuat detail laporan...</div>;
+      return <div className="p-8 text-center text-xs font-mono-tabular text-[var(--muted)]">{tx('Memuat detail laporan...', 'Loading report details...')}</div>;
     }
     if (!detail) return null;
     const isActionable = detail.status === 'pending' || detail.status === 'expired' || detail.status === 'expired_preserved';
@@ -877,14 +897,14 @@ export function ApprovalView({
                     <div className="text-xs font-mono-tabular text-[var(--muted)] mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span>{detail.tenant || '-'}</span>
                       <span>
-                        · Pembuat: <strong className="text-[var(--text)]">{detail.createdByName || 'Otomatis'}</strong>
+                        · {tx('Pembuat', 'Author')}: <strong className="text-[var(--text)]">{detail.createdByName || tx('Otomatis', 'Automated')}</strong>
                       </span>
                       {detail.decidedBy && (
                         <span>
                           · Reviewer: <strong className="text-[var(--text)]">{detail.decidedBy}</strong>
                         </span>
                       )}
-                      {detail.deadlineAt && <span>· Deadline: {new Date(detail.deadlineAt).toLocaleString('id-ID')}</span>}
+                      {detail.deadlineAt && <span>· Deadline: {new Date(detail.deadlineAt).toLocaleString(locale)}</span>}
                     </div>
                   </div>
 
@@ -932,12 +952,12 @@ export function ApprovalView({
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 bg-[var(--ws-accent-soft)] text-xs font-semibold text-[var(--ws-accent-text)] hover:opacity-90 transition-opacity"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        Lihat PDF
+                        {tx('Lihat PDF', 'Preview PDF')}
                       </button>
                       <a
                         href={docxDownloadLink}
                         download
-                        title="Unduh laporan format Microsoft Word (.docx)"
+                        title={tx('Unduh laporan format Microsoft Word (.docx)', 'Download report as Microsoft Word (.docx)')}
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -947,13 +967,13 @@ export function ApprovalView({
                         type="button"
                         onClick={() => {
                           void copyToClipboard(mdText).then((ok) =>
-                            onToast(ok ? 'success' : 'error', ok ? 'Markdown laporan disalin' : 'Gagal menyalin Markdown'),
+                            onToast(ok ? 'success' : 'error', ok ? tx('Markdown laporan disalin', 'Report Markdown copied') : tx('Gagal menyalin Markdown', 'Failed to copy Markdown')),
                           );
                         }}
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] transition-colors"
                       >
                         <Copy className="w-3.5 h-3.5" />
-                        Salin MD
+                        {tx('Salin MD', 'Copy MD')}
                       </button>
                     </div>
 
@@ -965,17 +985,17 @@ export function ApprovalView({
                           className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          {editing ? 'Batal Edit' : 'Edit Inline'}
+                          {editing ? tx('Batal Edit', 'Cancel Edit') : tx('Edit Inline', 'Inline Edit')}
                         </button>
                         {mdText && (
                           <button
                             type="button"
                             onClick={() => setRecApplyOpen(true)}
-                            title="Buka Library Saran plug-and-play & rakit rekomendasi Seksi 7 untuk case ini"
+                            title={tx('Buka Library Saran plug-and-play & rakit rekomendasi Seksi 7 untuk case ini', 'Open plug-and-play Recommendation Library & assemble Section 7 for this case')}
                             className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] hover:opacity-90 text-xs font-semibold"
                           >
                             <BookMarked className="w-3.5 h-3.5" />
-                            Library Saran
+                            {tx('Library Saran', 'Rec Library')}
                           </button>
                         )}
                       </>
@@ -985,11 +1005,11 @@ export function ApprovalView({
                       <button
                         type="button"
                         onClick={() => onInspectRun(detail.jobId!)}
-                        title="Buka Flowchart Inspector untuk melihat log step atau Retry dari Node mana saja"
+                        title={tx('Buka Flowchart Inspector untuk melihat log step atau Retry dari Node mana saja', 'Open Flowchart Inspector to view step logs or retry from any node')}
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
                       >
                         <Eye className="w-3.5 h-3.5" />
-                        Inspeksi / Retry Node
+                        {tx('Inspeksi / Retry Node', 'Inspect / Retry Node')}
                       </button>
                     )}
 
@@ -997,11 +1017,11 @@ export function ApprovalView({
                       <button
                         type="button"
                         onClick={() => setReopenModalOpen(true)}
-                        title="Buka ulang case agar dapat diedit, direvisi AI, retry node, lalu di-approve & kirim ulang"
+                        title={tx('Buka ulang case agar dapat diedit, direvisi AI, retry node, lalu di-approve & kirim ulang', 'Reopen case to edit, run AI revision, retry nodes, then re-approve & resend')}
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90 text-xs font-semibold"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        Buka Ulang Case
+                        {tx('Buka Ulang Case', 'Reopen Case')}
                       </button>
                     )}
 
@@ -1009,11 +1029,11 @@ export function ApprovalView({
                       <button
                         type="button"
                         onClick={() => onSendEmail({ source: 'approval', id: detail.id })}
-                        title="Kirim laporan case ini via email ke alamat default atau email khusus tenant"
+                        title={tx('Kirim laporan case ini via email ke alamat default atau email khusus tenant', 'Send this case report via email to default or custom tenant address')}
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] hover:opacity-90 text-xs font-semibold"
                       >
                         <Mail className="w-3.5 h-3.5" />
-                        Kirim Email
+                        {tx('Kirim Email', 'Send Email')}
                       </button>
                     )}
 
@@ -1023,7 +1043,7 @@ export function ApprovalView({
                       className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
                     >
                       {enlarged ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                      {enlarged ? 'Kecilkan' : 'Perbesar'}
+                      {enlarged ? tx('Kecilkan', 'Shrink') : tx('Perbesar', 'Enlarge')}
                     </button>
 
                     {(detail.status === 'rejected' || detail.status === 'denied') && onRepeatCase && detail.workspace !== 'soc' && (
@@ -1040,7 +1060,7 @@ export function ApprovalView({
                         className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] text-xs font-semibold"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        Ulangi
+                        {tx('Ulangi', 'Repeat')}
                       </button>
                     )}
                   </div>
@@ -1054,7 +1074,7 @@ export function ApprovalView({
                       className="h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)] transition-colors"
                     >
                       <MoreHorizontal className="w-3.5 h-3.5" />
-                      <span>Lainnya</span>
+                      <span>{tx('Lainnya', 'More')}</span>
                       <ChevronDown className="w-3 h-3 opacity-75" />
                     </button>
 
@@ -1089,7 +1109,7 @@ export function ApprovalView({
                           className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-xs font-semibold text-[var(--rose)] hover:bg-[var(--rose-bg)] transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Hapus Case (3FA)</span>
+                          <span>{tx('Hapus Case (3FA)', 'Delete Case (3FA)')}</span>
                         </button>
                       </div>
                     )}
@@ -1160,7 +1180,7 @@ export function ApprovalView({
                 className="h-[38px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold"
               >
                 <Save className="w-3.5 h-3.5" />
-                {inlineMut.isPending ? 'Menyimpan...' : 'Simpan & Sinkron IRIS'}
+                {inlineMut.isPending ? tx('Menyimpan...', 'Saving...') : tx('Simpan & Sinkron IRIS', 'Save & Sync IRIS')}
               </button>
             </div>
           )}
@@ -1172,7 +1192,7 @@ export function ApprovalView({
               showAllIPs ? 'max-h-36 overflow-y-auto overscroll-contain' : ''
             }`}
           >
-            <span className="text-xs text-[var(--muted)] mr-1">Indikator IP:</span>
+            <span className="text-xs text-[var(--muted)] mr-1">{tx('Indikator IP:', 'IP Indicators:')}</span>
             {(showAllIPs ? ipChips : ipChips.slice(0, 5)).map((chip) => {
               const metaBadge = [
                 typeof chip.abuseScore === 'number' && chip.abuseScore > 0 ? `${chip.abuseScore}%` : '',
@@ -1207,7 +1227,7 @@ export function ApprovalView({
                 onClick={() => setShowAllIPs((v) => !v)}
                 className="inline-flex items-center font-mono-tabular text-xs px-2.5 py-0.5 rounded-full border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] hover:opacity-90 font-semibold transition-opacity"
               >
-                {showAllIPs ? 'Ringkas (Top 5)' : `Tampilkan semua (+${ipChips.length - 5})`}
+                {showAllIPs ? tx('Ringkas (Top 5)', 'Collapse (Top 5)') : tx(`Tampilkan semua (+${ipChips.length - 5})`, `Show all (+${ipChips.length - 5})`)}
               </button>
             )}
           </div>
@@ -1264,7 +1284,7 @@ export function ApprovalView({
                   type="text"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Catatan penolakan atau ringkasan alasan (opsional saat menyetujui)..."
+                  placeholder={tx('Catatan penolakan atau ringkasan alasan (opsional saat menyetujui)...', 'Rejection note or reason summary (optional when approving)...')}
                   className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs"
                 />
               )}
@@ -1314,25 +1334,25 @@ export function ApprovalView({
                     className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--rose-line)] bg-[var(--surface)] text-[var(--rose)] hover:bg-[var(--rose-bg)] text-xs font-semibold"
                   >
                     <XCircle className="w-3.5 h-3.5" />
-                    Tolak
+                    {tx('Tolak', 'Reject')}
                   </button>
                   <button
                     type="button"
                     disabled={decideMut.isPending || detail.sourceEngine === 'diptera'}
                     title={
                       detail.sourceEngine === 'diptera'
-                        ? 'Revisi AI hanya untuk case Mecoptera'
-                        : 'Buka pop-up Revisi Laporan dengan AI'
+                        ? tx('Revisi AI hanya untuk case Mecoptera', 'AI Revision is only available for Mecoptera cases')
+                        : tx('Buka pop-up Revisi Laporan dengan AI', 'Open AI Report Revision dialog')
                     }
                     onClick={() => setRevPanelOpen(true)}
                     className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] hover:opacity-90 text-xs font-semibold transition-all disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     {decideMut.isPending && decideMut.variables?.reviseWithAi
-                      ? `Merevisi (${pct}%)...`
+                      ? tx(`Merevisi (${pct}%)...`, `Revising (${pct}%)...`)
                       : revisionSections.length > 0
-                        ? `Revisi AI (${revisionSections.length} seksi)`
-                        : 'Revisi AI'}
+                        ? tx(`Revisi AI (${revisionSections.length} seksi)`, `AI Revise (${revisionSections.length} sections)`)
+                        : tx('Revisi AI', 'AI Revise')}
                   </button>
                   <button
                     type="button"
@@ -1341,7 +1361,7 @@ export function ApprovalView({
                     className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--green)] text-white text-xs font-semibold hover:opacity-90"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    {decideMut.isPending && !decideMut.variables?.reviseWithAi ? 'Memproses...' : 'Setujui & Kirim'}
+                    {decideMut.isPending && !decideMut.variables?.reviseWithAi ? tx('Memproses...', 'Processing...') : tx('Setujui & Kirim', 'Approve & Send')}
                   </button>
                 </div>
               )}
@@ -1408,8 +1428,8 @@ export function ApprovalView({
               type="search"
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
-              placeholder="Cari case, IRIS, tenant, pembuat..."
-              aria-label="Cari case atau IRIS"
+              placeholder={tx('Cari case, IRIS, tenant, pembuat...', 'Search case, IRIS, tenant, author...')}
+              aria-label={tx('Cari case atau IRIS', 'Search case or IRIS')}
               className="h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs w-56"
             />
           </search>
@@ -1436,7 +1456,7 @@ export function ApprovalView({
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
-              <span>Filter &amp; Urutkan</span>
+              <span>{tx('Filter & Urutkan', 'Filter & Sort')}</span>
               {activeFilterCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-[var(--primary-bg)] text-[var(--primary-ink)] font-mono-tabular text-xs">
                   {activeFilterCount}
@@ -1447,7 +1467,7 @@ export function ApprovalView({
             {filterOpen && (
               <div className="mecoptera-pop-in absolute right-0 mt-2 z-50 w-[min(94vw,430px)] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl p-4 space-y-3.5 text-xs">
                 <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
-                  <span className="font-bold text-[var(--text)]">Filter &amp; Pengurutan Approval</span>
+                  <span className="font-bold text-[var(--text)]">{tx('Filter & Pengurutan Approval', 'Filter & Sort Approvals')}</span>
                   <button
                     type="button"
                     onClick={() => setFilterOpen(false)}
@@ -1459,11 +1479,11 @@ export function ApprovalView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="font-semibold text-[var(--text-2)]">Urutkan Berdasarkan</div>
+                  <div className="font-semibold text-[var(--text-2)]">{tx('Urutkan Berdasarkan', 'Sort By')}</div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
-                        ['time', 'Waktu'],
+                        ['time', tx('Waktu', 'Time')],
                         ['case', 'IRIS ID'],
                         ['severity', 'Severity'],
                       ] as const
@@ -1500,7 +1520,7 @@ export function ApprovalView({
                         onChange={(e) => setTenantFilter(e.target.value)}
                         className="w-full h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)]"
                       >
-                        <option value="all">Semua Tenant</option>
+                        <option value="all">{tx('Semua Tenant', 'All Tenants')}</option>
                         {tenants.map((t) => (
                           <option key={t.key} value={t.key}>
                             {t.label}
@@ -1517,7 +1537,7 @@ export function ApprovalView({
                       onChange={(e) => setSeverityFilter(e.target.value)}
                       className="w-full h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)]"
                     >
-                      <option value="all">Semua Severity</option>
+                      <option value="all">{tx('Semua Severity', 'All Severities')}</option>
                       <option value="Critical">Critical</option>
                       <option value="High">High</option>
                       <option value="Medium">Medium</option>
@@ -1526,20 +1546,20 @@ export function ApprovalView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="block font-semibold text-[var(--text-2)]">Klasifikasi</span>
+                    <span className="block font-semibold text-[var(--text-2)]">{tx('Klasifikasi', 'Classification')}</span>
                     <select
                       value={classificationFilter}
                       onChange={(e) => setClassificationFilter(e.target.value)}
                       className="w-full h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)]"
                     >
-                      <option value="all">Semua Klasifikasi</option>
+                      <option value="all">{tx('Semua Klasifikasi', 'All Classifications')}</option>
                       <option value="True Positive">True Positive</option>
                       <option value="False Positive">False Positive</option>
                     </select>
                   </label>
 
                   <label className="space-y-1">
-                    <span className="block font-semibold text-[var(--text-2)]">Pembuat</span>
+                    <span className="block font-semibold text-[var(--text-2)]">{tx('Pembuat', 'Author')}</span>
                     <select
                       value={creatorFilter}
                       onChange={(e) => {
@@ -1548,9 +1568,9 @@ export function ApprovalView({
                       }}
                       className="w-full h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)]"
                     >
-                      <option value="all">Semua Pembuat</option>
-                      {currentUserId && <option value="others">Selain Saya (Analis Lain)</option>}
-                      {currentUserId && <option value="me">Case Saya</option>}
+                      <option value="all">{tx('Semua Pembuat', 'All Authors')}</option>
+                      {currentUserId && <option value="others">{tx('Selain Saya (Analis Lain)', 'Others (Other Analysts)')}</option>}
+                      {currentUserId && <option value="me">{tx('Case Saya', 'My Cases')}</option>}
                       {(usersQ.data?.users ?? []).map((u) => (
                         <option key={u.id} value={u.displayName || u.username}>
                           {u.displayName || u.username}
@@ -1562,7 +1582,7 @@ export function ApprovalView({
                 </div>
 
                 <div className="space-y-1">
-                  <span className="block font-semibold text-[var(--text-2)]">Rentang Waktu (WIB)</span>
+                  <span className="block font-semibold text-[var(--text-2)]">{tx('Rentang Waktu (WIB)', 'Time Range (WIB)')}</span>
                   <DateTimeRangePicker from={range.from} to={range.to} onChange={setRange} />
                 </div>
 
@@ -1579,7 +1599,7 @@ export function ApprovalView({
                     onClick={() => setFilterOpen(false)}
                     className="px-3.5 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
                   >
-                    Terapkan
+                    {tx('Terapkan', 'Apply')}
                   </button>
                 </div>
               </div>
@@ -1604,7 +1624,7 @@ export function ApprovalView({
             className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium disabled:opacity-60"
           >
             <Clock className={`w-3.5 h-3.5 ${deadlineMut.isPending ? 'animate-spin' : ''}`} />
-            {deadlineMut.isPending ? 'Mengecek...' : 'Cek Deadline'}
+            {deadlineMut.isPending ? tx('Mengecek...', 'Checking...') : tx('Cek Deadline', 'Check Deadlines')}
           </button>
 
           <button
@@ -1613,7 +1633,7 @@ export function ApprovalView({
             className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-xs font-semibold"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Purge Semua
+            {tx('Purge Semua', 'Purge All')}
           </button>
         </div>
       </div>
@@ -1624,11 +1644,11 @@ export function ApprovalView({
           {(
             [
               ['pending', `Pending (${counts.pending})`],
-              ['approved', `Disetujui (${counts.approved})`],
-              ['rejected', `Ditolak (${counts.rejected})`],
-              ['expired', `Kedaluwarsa (${counts.expired})`],
-              ['cancelled', `Dibatalkan (${counts.cancelled ?? 0})`],
-              ['all', 'Semua'],
+              ['approved', tx(`Disetujui (${counts.approved})`, `Approved (${counts.approved})`)],
+              ['rejected', tx(`Ditolak (${counts.rejected})`, `Rejected (${counts.rejected})`)],
+              ['expired', tx(`Kedaluwarsa (${counts.expired})`, `Expired (${counts.expired})`)],
+              ['cancelled', tx(`Dibatalkan (${counts.cancelled ?? 0})`, `Cancelled (${counts.cancelled ?? 0})`)],
+              ['all', tx('Semua', 'All')],
             ] as const
           ).map(([k, lbl]) => (
             <button
@@ -1734,11 +1754,14 @@ export function ApprovalView({
           <div className="p-6">
             <EmptyState
               icon={<CheckCircle2 className="w-5 h-5" />}
-              title="Antrean approval kosong"
+              title={tx('Antrean approval kosong', 'Approval queue is empty')}
               description={
                 creatorFilter === 'others'
-                  ? 'Tidak ada case dari analis lain pada filter ini. Ubah filter Pembuat ke Semua Pembuat atau Case Saya untuk melihat case buatan Anda sendiri.'
-                  : 'Tidak ada case pada filter status ini.'
+                  ? tx(
+                      'Tidak ada case dari analis lain pada filter ini. Ubah filter Pembuat ke Semua Pembuat atau Case Saya untuk melihat case buatan Anda sendiri.',
+                      'No cases from other analysts match this filter. Change Author filter to All Authors or My Cases to view your own cases.',
+                    )
+                  : tx('Tidak ada case pada filter status ini.', 'No cases match this status filter.')
               }
             />
           </div>
@@ -1803,7 +1826,7 @@ export function ApprovalView({
                         <div className="text-xs font-semibold text-[var(--text)] line-clamp-2">{a.caseName}</div>
                         <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-mono-tabular text-[var(--muted)]">
                           <span className="truncate">
-                            {a.tenant || '-'} · Oleh {a.createdByName || 'Otomatis'}
+                            {a.tenant || '-'} · {tx('Oleh', 'By')} {a.createdByName || tx('Otomatis', 'Automated')}
                             {a.decidedBy ? ` · Rev ${a.decidedBy}` : ''}
                           </span>
                           <span className="shrink-0">
@@ -1846,17 +1869,23 @@ export function ApprovalView({
         open={Boolean(cancelTargetId)}
         onClose={() => setCancelTargetId(null)}
         tone="amber"
-        title="Batalkan Case Approval (Cancel Case 3FA)"
-        targetSummary={detail ? `${detail.caseName} (IRIS ${formatIrisID(detail.irisCaseId)})` : 'Case terpilih'}
+        title={tx('Batalkan Case Approval (Cancel Case 3FA)', 'Cancel Approval Case (3FA)')}
+        targetSummary={detail ? `${detail.caseName} (IRIS ${formatIrisID(detail.irisCaseId)})` : tx('Case terpilih', 'Selected case')}
         confirmPhrase="CANCEL CASE"
-        confirmButtonLabel="Batalkan Case"
-        step2Warning="Case DFIR-IRIS TIDAK akan dihapus maupun ditutup. Tidak ada Email, GDoc, Sheet MTTD, atau Telegram yang dikirim. Approval & run hanya ditandai Dibatalkan."
-        ackLabel="Saya memahami case dibatalkan dari approval tanpa mengubah atau menghapus DFIR-IRIS."
+        confirmButtonLabel={tx('Batalkan Case', 'Cancel Case')}
+        step2Warning={tx(
+          'Case DFIR-IRIS TIDAK akan dihapus maupun ditutup. Tidak ada Email, GDoc, Sheet MTTD, atau Telegram yang dikirim. Approval & run hanya ditandai Dibatalkan.',
+          'The DFIR-IRIS case will NOT be deleted or closed. No Email, GDoc, MTTD Sheet, or Telegram will be sent. The approval & run are only marked Cancelled.',
+        )}
+        ackLabel={tx(
+          'Saya memahami case dibatalkan dari approval tanpa mengubah atau menghapus DFIR-IRIS.',
+          'I understand the case is cancelled from approval without modifying or deleting DFIR-IRIS.',
+        )}
         busy={cancelMut.isPending}
         consequences={[
-          'Menghentikan pipeline worker jika proses masih berjalan dan menandai status Dibatalkan.',
-          'Case di DFIR-IRIS tetap utuh apa adanya (tidak dihapus dan tidak di-close).',
-          'Tidak menjalankan pengiriman Email SMTP, Google Docs, Google Sheets MTTD, maupun Telegram.',
+          tx('Menghentikan pipeline worker jika proses masih berjalan dan menandai status Dibatalkan.', 'Stops the pipeline worker if still running and marks status Cancelled.'),
+          tx('Case di DFIR-IRIS tetap utuh apa adanya (tidak dihapus dan tidak di-close).', 'The DFIR-IRIS case remains intact (not deleted or closed).'),
+          tx('Tidak menjalankan pengiriman Email SMTP, Google Docs, Google Sheets MTTD, maupun Telegram.', 'Skips Email SMTP, Google Docs, Google Sheets MTTD, and Telegram delivery.'),
         ]}
         onConfirm={(phrase) => {
           if (cancelTargetId) cancelMut.mutate({ id: cancelTargetId, phrase });
@@ -1867,14 +1896,14 @@ export function ApprovalView({
       <PurgeConfirmModal
         open={Boolean(deleteTargetId)}
         onClose={() => setDeleteTargetId(null)}
-        title="Hapus Case Approval (3FA)"
-        targetSummary={detail ? `${detail.caseName} (IRIS #${detail.irisCaseId || '-'})` : 'Case terpilih'}
+        title={tx('Hapus Case Approval (3FA)', 'Delete Approval Case (3FA)')}
+        targetSummary={detail ? `${detail.caseName} (IRIS #${detail.irisCaseId || '-'})` : tx('Case terpilih', 'Selected case')}
         confirmPhrase="HAPUS CASE"
         busy={deleteMut.isPending}
         consequences={[
-          'Menghentikan eksekusi pipeline worker jika job masih berjalan.',
-          'Menghapus case DFIR-IRIS apabila masih berstatus Open (case Closed tetap dipertahankan).',
-          'Menghapus entri approval dan rejection notice terkait secara permanen.',
+          tx('Menghentikan eksekusi pipeline worker jika job masih berjalan.', 'Stops pipeline worker execution if the job is still running.'),
+          tx('Menghapus case DFIR-IRIS apabila masih berstatus Open (case Closed tetap dipertahankan).', 'Deletes the DFIR-IRIS case if still Open (Closed cases are preserved).'),
+          tx('Menghapus entri approval dan rejection notice terkait secara permanen.', 'Permanently deletes the approval entry and related rejection notices.'),
         ]}
         onConfirm={(phrase) => {
           if (deleteTargetId) deleteMut.mutate({ id: deleteTargetId, phrase });
@@ -1885,14 +1914,17 @@ export function ApprovalView({
       <PurgeConfirmModal
         open={purgeOpen}
         onClose={() => setPurgeOpen(false)}
-        title="Purge Approval & DFIR-IRIS (3FA)"
-        targetSummary={`Filter aktif: Workspace ${workspace.toUpperCase()} · Status ${statusFilter.toUpperCase()}`}
+        title={tx('Purge Approval & DFIR-IRIS (3FA)', 'Purge Approvals & DFIR-IRIS (3FA)')}
+        targetSummary={tx(
+          `Filter aktif: Workspace ${workspace.toUpperCase()} · Status ${statusFilter.toUpperCase()}`,
+          `Active filter: Workspace ${workspace.toUpperCase()} · Status ${statusFilter.toUpperCase()}`,
+        )}
         confirmPhrase="PURGE APPROVAL"
         busy={purgeMut.isPending}
         consequences={[
-          'Menghentikan seluruh proses pipeline aktif untuk approval pada filter ini.',
-          'Menghapus seluruh case DFIR-IRIS terkait yang masih berstatus Open (case Closed dilindungi).',
-          'Mengosongkan antrean approval & rejection notice yang cocok dengan filter.',
+          tx('Menghentikan seluruh proses pipeline aktif untuk approval pada filter ini.', 'Stops all active pipeline runs for approvals matching this filter.'),
+          tx('Menghapus seluruh case DFIR-IRIS terkait yang masih berstatus Open (case Closed dilindungi).', 'Deletes all associated Open DFIR-IRIS cases (Closed cases are protected).'),
+          tx('Mengosongkan antrean approval & rejection notice yang cocok dengan filter.', 'Clears approval entries & rejection notices matching this filter.'),
         ]}
         onConfirm={(phrase) => purgeMut.mutate(phrase)}
       />
@@ -1911,7 +1943,7 @@ export function ApprovalView({
           <div className="flex items-start gap-2.5">
             <RotateCcw className="w-5 h-5 text-[var(--amber)] shrink-0 mt-0.5" />
             <div>
-              <h1 className="text-base font-bold text-[var(--amber)] font-display">Buka Ulang Case Approval</h1>
+              <h1 className="text-base font-bold text-[var(--amber)] font-display">{tx('Buka Ulang Case Approval', 'Reopen Approval Case')}</h1>
               <p className="text-xs text-[var(--text-2)] mt-0.5">
                 {detail ? `${detail.caseName} (IRIS ${formatIrisID(detail.irisCaseId)})` : ''}
               </p>
@@ -1937,12 +1969,12 @@ export function ApprovalView({
             <li>Status delivery akan di-reset agar laporan hasil perubahan dapat dikirim ulang saat di-Approve kembali.</li>
           </ul>
           <div className="space-y-1.5 pt-1">
-            <label className="block text-xs font-medium text-[var(--text)]">Catatan pembukaan ulang (opsional)</label>
+            <label className="block text-xs font-medium text-[var(--text)]">{tx('Catatan pembukaan ulang (opsional)', 'Reopen note (optional)')}</label>
             <input
               type="text"
               value={reopenReason}
               onChange={(e) => setReopenReason(e.target.value)}
-              placeholder="Mis. Perlu perbaikan tabel kronologi / retry parse_alert sebelum kirim ulang..."
+              placeholder={tx('Mis. Perlu perbaikan tabel kronologi / retry parse_alert sebelum kirim ulang...', 'e.g. Fix timeline table / retry parse_alert before resending...')}
               className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
             />
           </div>
@@ -1955,7 +1987,7 @@ export function ApprovalView({
             onClick={() => setReopenModalOpen(false)}
             className="h-[36px] px-3.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
           >
-            Batal
+            {tx('Batal', 'Cancel')}
           </button>
           <button
             type="button"
@@ -1966,7 +1998,7 @@ export function ApprovalView({
             className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold disabled:opacity-50"
           >
             {reopenMut.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
-            {reopenMut.isPending ? 'Membuka Ulang...' : 'Konfirmasi Buka Ulang'}
+            {reopenMut.isPending ? tx('Membuka Ulang...', 'Reopening...') : tx('Konfirmasi Buka Ulang', 'Confirm Reopen')}
           </button>
         </div>
       </NativeDialog>
@@ -2005,7 +2037,7 @@ export function ApprovalView({
               <div className="flex items-start gap-2.5 min-w-0">
                 <Sparkles className="w-5 h-5 text-[var(--amber)] shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <h1 className="text-base font-bold text-[var(--amber)] font-display">Revisi Laporan dengan AI</h1>
+                  <h1 className="text-base font-bold text-[var(--amber)] font-display">{tx('Revisi Laporan dengan AI', 'Revise Report with AI')}</h1>
                   <p className="text-xs text-[var(--text-2)] mt-0.5 truncate">
                     {detail ? `${detail.caseName} (IRIS ${formatIrisID(detail.irisCaseId)})` : ''}
                   </p>
@@ -2025,7 +2057,7 @@ export function ApprovalView({
             <div className="p-5 space-y-3.5 text-xs max-h-[72dvh] overflow-y-auto overscroll-contain">
               <div className="space-y-1.5">
                 <label htmlFor="rev-instruction-input" className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                  Instruksi Revisi AI
+                  {tx('Instruksi Revisi AI', 'AI Revision Instructions')}
                 </label>
                 <textarea
                   id="rev-instruction-input"
@@ -2033,7 +2065,7 @@ export function ApprovalView({
                   value={reason}
                   disabled={revBusy}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Jelaskan perubahan yang diinginkan AI pada seksi terpilih..."
+                  placeholder={tx('Jelaskan perubahan yang diinginkan AI pada seksi terpilih...', 'Describe the changes you want AI to make on the selected sections...')}
                   className="w-full p-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)] resize-y"
                 />
               </div>
@@ -2209,7 +2241,7 @@ export function ApprovalView({
                         }`}
                       >
                         {checked ? '✓ ' : ''}
-                        {sec.shortLabel}
+                        {tx(sec.labelId, sec.labelEn)}
                       </button>
                     );
                   })}
@@ -2252,7 +2284,7 @@ export function ApprovalView({
                   onClick={() => setRevPanelOpen(false)}
                   className="h-[36px] px-3.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-medium text-[var(--text-2)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                 >
-                  Batal
+                  {tx('Batal', 'Cancel')}
                 </button>
                 <button
                   type="button"
@@ -2262,10 +2294,10 @@ export function ApprovalView({
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   {revBusy
-                    ? `Merevisi (${modalPct}%)...`
+                    ? tx(`Merevisi (${modalPct}%)...`, `Revising (${modalPct}%)...`)
                     : revisionSections.length > 0
-                      ? `Jalankan Revisi AI (${revisionSections.length} seksi)`
-                      : 'Jalankan Revisi AI'}
+                      ? tx(`Jalankan Revisi AI (${revisionSections.length} seksi)`, `Run AI Revision (${revisionSections.length} sections)`)
+                      : tx('Jalankan Revisi AI', 'Run AI Revision')}
                 </button>
               </div>
             </div>

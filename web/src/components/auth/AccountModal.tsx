@@ -2,6 +2,7 @@ import { Camera, KeyRound, Palette, Trash2, User, X } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { avatarUrlForUser, changePassword, deleteAvatar, uploadAvatar, type AuthUser } from '../../lib/api';
 import type { WorkspaceThemeKey } from '../../lib/workspaceTheme';
+import { useI18n } from '../../lib/i18n';
 import { WorkspaceAppearancePanel } from '../settings/WorkspaceAppearancePanel';
 import { NativeDialog, UserAvatar, type ToastItem } from '../ui/Primitives';
 
@@ -45,6 +46,7 @@ export function AccountModal({
   onUserRefreshed,
   onToast,
 }: AccountModalProps) {
+  const { tx } = useI18n();
   const titleId = useId();
   const curPassId = useId();
   const newPassId = useId();
@@ -63,7 +65,7 @@ export function AccountModal({
     try {
       const dataUrl = await resizeImageToDataUrl(file);
       await uploadAvatar(dataUrl);
-      onToast('success', 'Foto profil berhasil diperbarui');
+      onToast('success', tx('Foto profil berhasil diperbarui', 'Profile photo updated'));
       onUserRefreshed();
     } catch (e) {
       onToast('error', (e as Error).message);
@@ -76,7 +78,7 @@ export function AccountModal({
     setBusyAvatar(true);
     try {
       await deleteAvatar();
-      onToast('success', 'Foto profil dihapus');
+      onToast('success', tx('Foto profil dihapus', 'Profile photo removed'));
       onUserRefreshed();
     } catch (e) {
       onToast('error', (e as Error).message);
@@ -88,15 +90,15 @@ export function AccountModal({
   const handlePassword = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!curPass || !newPass) {
-      onToast('error', 'Password lama dan password baru wajib diisi');
+      onToast('error', tx('Password lama dan password baru wajib diisi', 'Current password and new password are required'));
       return;
     }
     if (newPass.length < 8) {
-      onToast('error', 'Password baru minimal 8 karakter');
+      onToast('error', tx('Password baru minimal 8 karakter', 'New password must be at least 8 characters'));
       return;
     }
     if (newPass !== confPass) {
-      onToast('error', 'Konfirmasi password baru tidak cocok');
+      onToast('error', tx('Konfirmasi password baru tidak cocok', 'New password confirmation does not match'));
       return;
     }
     setBusyPassword(true);
@@ -105,7 +107,7 @@ export function AccountModal({
       setCurPass('');
       setNewPass('');
       setConfPass('');
-      onToast('success', 'Password berhasil diubah');
+      onToast('success', tx('Password berhasil diubah', 'Password updated successfully'));
     } catch (err) {
       onToast('error', (err as Error).message);
     } finally {
@@ -123,14 +125,14 @@ export function AccountModal({
       <div className="px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-3 shrink-0">
         <div>
           <h1 id={titleId} className="text-base font-bold text-[var(--text)] font-display">
-            Akun Saya
+            {tx('Akun Saya', 'My Account')}
           </h1>
-          <p className="text-xs text-[var(--muted)]">Foto profil, keamanan &amp; tema pribadi akun Anda</p>
+          <p className="text-xs text-[var(--muted)]">{tx('Foto profil, keamanan & tema pribadi akun Anda', 'Profile photo, security & personal account theme')}</p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Tutup dialog akun"
+          aria-label={tx('Tutup dialog akun', 'Close account dialog')}
           className="p-1.5 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]"
         >
           <X className="w-4 h-4" />
@@ -200,7 +202,7 @@ export function AccountModal({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
               >
                 <Camera className="w-3.5 h-3.5" />
-                {busyAvatar ? 'Mengunggah...' : 'Ganti Foto'}
+                {busyAvatar ? tx('Mengunggah...', 'Uploading...') : tx('Ganti Foto', 'Change Photo')}
               </button>
               {user.hasAvatar && (
                 <button
@@ -210,7 +212,7 @@ export function AccountModal({
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-xs"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  Hapus PP
+                  {tx('Hapus PP', 'Remove Photo')}
                 </button>
               )}
             </div>
@@ -221,12 +223,12 @@ export function AccountModal({
         <form onSubmit={(e) => void handlePassword(e)} className="space-y-3 pt-1">
           <div className="flex items-center gap-1.5 text-sm font-bold text-[var(--text)]">
             <KeyRound className="w-4 h-4 text-[var(--ws-accent-text)]" />
-            Ganti Password
+            {tx('Ganti Password', 'Change Password')}
           </div>
           <input type="text" name="username" value={user.username} autoComplete="username" readOnly className="hidden" tabIndex={-1} aria-hidden="true" />
           <div className="space-y-1">
             <label htmlFor={curPassId} className="block text-xs font-medium text-[var(--text-2)]">
-              Password Saat Ini
+              {tx('Password Saat Ini', 'Current Password')}
             </label>
             <input
               id={curPassId}
@@ -236,13 +238,13 @@ export function AccountModal({
               required
               value={curPass}
               onChange={(e) => setCurPass(e.target.value)}
-              placeholder="Password saat ini"
+              placeholder={tx('Password saat ini', 'Current password')}
               className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
             />
           </div>
           <div className="space-y-1">
             <label htmlFor={newPassId} className="block text-xs font-medium text-[var(--text-2)]">
-              Password Baru (min. 8 karakter)
+              {tx('Password Baru (min. 8 karakter)', 'New Password (min. 8 characters)')}
             </label>
             <input
               id={newPassId}
@@ -253,13 +255,13 @@ export function AccountModal({
               required
               value={newPass}
               onChange={(e) => setNewPass(e.target.value)}
-              placeholder="Password baru (min. 8 karakter)"
+              placeholder={tx('Password baru (min. 8 karakter)', 'New password (min. 8 characters)')}
               className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
             />
           </div>
           <div className="space-y-1">
             <label htmlFor={confPassId} className="block text-xs font-medium text-[var(--text-2)]">
-              Ulangi Password Baru
+              {tx('Ulangi Password Baru', 'Confirm New Password')}
             </label>
             <input
               id={confPassId}
@@ -270,7 +272,7 @@ export function AccountModal({
               required
               value={confPass}
               onChange={(e) => setConfPass(e.target.value)}
-              placeholder="Ulangi password baru"
+              placeholder={tx('Ulangi password baru', 'Confirm new password')}
               className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
             />
           </div>
@@ -279,7 +281,7 @@ export function AccountModal({
             disabled={busyPassword}
             className="w-full h-[38px] rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold disabled:opacity-60"
           >
-            {busyPassword ? 'Menyimpan...' : 'Simpan Password Baru'}
+            {busyPassword ? tx('Menyimpan...', 'Saving...') : tx('Simpan Password Baru', 'Save New Password')}
           </button>
         </form>
       </div>

@@ -1,20 +1,21 @@
 import { ArrowRight, Search, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../../lib/i18n';
 import { NativeDialog } from '../ui/Primitives';
 import type { NavKey } from './Sidebar';
 
-const MENU_OPTIONS: Array<{ key: NavKey; label: string; hint: string; adminOnly?: boolean }> = [
-  { key: 'queue', label: 'Antrian', hint: 'Submit batch alert, pilih GPU & pantau eksekusi antrean' },
-  { key: 'history', label: 'Riwayat Case', hint: 'Pencarian isi laporan Markdown & filter waktu WIB' },
-  { key: 'approvals', label: 'Approval', hint: 'Review laporan, Enlarge reader, Revisi AI & Delivery Channels' },
-  { key: 'email', label: 'Kirim Email', hint: 'Kirim ulang atau teruskan laporan PDF ke email default / khusus tenant' },
-  { key: 'recommendations', label: 'Library Saran', hint: 'Kelola & rakit blok rekomendasi plug-and-play untuk Seksi 7' },
-  { key: 'stats', label: 'Statistik & Streak', hint: 'KPI personal, Burning Shield streak WIB & Leaderboard PP' },
-  { key: 'wazuh', label: 'Wazuh Hit Counter', hint: 'Agregasi alert per tenant/grup, severity & Top Agent/Rule' },
-  { key: 'actors', label: 'Cari Actor / IP', hint: 'Analitik serangan IPv4/IPv6/CIDR, riwayat kasus & Neuroptera' },
-  { key: 'studio', label: 'Pipeline Studio', hint: 'Alur stage/channel, 9 prompt modular, versi & preset GPU', adminOnly: true },
-  { key: 'console', label: 'Konsol & Health', hint: 'Health Matrix, Inspeksi Step, Konsol SSE & Audit Trail' },
-  { key: 'settings', label: 'Pengaturan', hint: 'Tenant, Wazuh, Google OAuth2 Vault, GPU Node & User', adminOnly: true },
+const MENU_OPTIONS: Array<{ key: NavKey; labelId: string; labelEn: string; hintId: string; hintEn: string; adminOnly?: boolean }> = [
+  { key: 'queue', labelId: 'Antrian', labelEn: 'Queue', hintId: 'Submit batch alert, pilih GPU & pantau eksekusi antrean', hintEn: 'Submit alert batches, select GPU & monitor queue execution' },
+  { key: 'history', labelId: 'Riwayat Case', labelEn: 'Case History', hintId: 'Pencarian isi laporan Markdown & filter waktu WIB', hintEn: 'Search Markdown report content & filter WIB time range' },
+  { key: 'approvals', labelId: 'Approval', labelEn: 'Approval', hintId: 'Review laporan, Enlarge reader, Revisi AI & Delivery Channels', hintEn: 'Review reports, Enlarge reader, AI Revision & Delivery Channels' },
+  { key: 'email', labelId: 'Kirim Email', labelEn: 'Send Email', hintId: 'Kirim ulang atau teruskan laporan PDF ke email default / khusus tenant', hintEn: 'Resend or forward PDF reports to default / tenant emails' },
+  { key: 'recommendations', labelId: 'Library Saran', labelEn: 'Recommendation Library', hintId: 'Kelola & rakit blok rekomendasi plug-and-play untuk Seksi 7', hintEn: 'Manage & assemble plug-and-play recommendation blocks for Section 7' },
+  { key: 'stats', labelId: 'Statistik & Streak', labelEn: 'Statistics & Streak', hintId: 'KPI personal, Burning Shield streak WIB & Leaderboard PP', hintEn: 'Personal KPIs, Burning Shield WIB streak & Avatar Leaderboard' },
+  { key: 'wazuh', labelId: 'Wazuh Hit Counter', labelEn: 'Wazuh Hit Counter', hintId: 'Agregasi alert per tenant/grup, severity & Top Agent/Rule', hintEn: 'Alert aggregation by tenant/group, severity & Top Agent/Rule' },
+  { key: 'actors', labelId: 'Cari Actor / IP', labelEn: 'Search Actor / IP', hintId: 'Analitik serangan IPv4/IPv6/CIDR, riwayat kasus & Neuroptera', hintEn: 'IPv4/IPv6/CIDR attack analytics, case history & Neuroptera' },
+  { key: 'studio', labelId: 'Pipeline Studio', labelEn: 'Pipeline Studio', hintId: 'Alur stage/channel, 9 prompt modular, versi & preset GPU', hintEn: 'Stage/channel flow, 9 modular prompts, versions & GPU presets', adminOnly: true },
+  { key: 'console', labelId: 'Konsol & Health', labelEn: 'Console & Health', hintId: 'Health Matrix, Inspeksi Step, Konsol SSE & Audit Trail', hintEn: 'Health Matrix, Step Inspector, SSE Console & Audit Trail' },
+  { key: 'settings', labelId: 'Pengaturan', labelEn: 'Settings', hintId: 'Tenant, Wazuh, Google OAuth2 Vault, GPU Node & User', hintEn: 'Tenants, Wazuh, Google OAuth2 Vault, GPU Nodes & Users', adminOnly: true },
 ];
 
 const IP_OR_CIDR_HINT = /^[0-9a-fA-F.:/]+$/;
@@ -32,6 +33,7 @@ export function CommandPalette({
   onNavigate: (key: NavKey) => void;
   onLookupActor: (query: string) => void;
 }) {
+  const { tx } = useI18n();
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -45,14 +47,20 @@ export function CommandPalette({
   const q = query.trim().toLowerCase();
   const looksLikeIP = q.length >= 3 && IP_OR_CIDR_HINT.test(q) && (q.includes('.') || q.includes(':'));
   const filteredMenus = MENU_OPTIONS.filter(
-    (m) => (!m.adminOnly || isAdmin) && (!q || m.label.toLowerCase().includes(q) || m.hint.toLowerCase().includes(q)),
+    (m) =>
+      (!m.adminOnly || isAdmin) &&
+      (!q ||
+        m.labelId.toLowerCase().includes(q) ||
+        m.labelEn.toLowerCase().includes(q) ||
+        m.hintId.toLowerCase().includes(q) ||
+        m.hintEn.toLowerCase().includes(q)),
   );
 
   return (
     <NativeDialog
       open={open}
       onClose={onClose}
-      ariaLabel="Pencarian cepat"
+      ariaLabel={tx('Pencarian cepat', 'Quick search')}
       variant="top"
       panelClassName="w-full max-w-lg rounded-xl bg-[var(--surface-solid)] border border-[var(--line-strong)] shadow-2xl overflow-hidden"
     >
@@ -62,7 +70,7 @@ export function CommandPalette({
           ref={inputRef}
           autoFocus
           value={query}
-          aria-label="Ketik IP, CIDR, atau nama halaman"
+          aria-label={tx('Ketik IP, CIDR, atau nama halaman', 'Type an IP, CIDR, or page name')}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return;
@@ -76,10 +84,10 @@ export function CommandPalette({
               onClose();
             }
           }}
-          placeholder="Ketik IP (185.220.101.44 / /24) atau nama halaman..."
+          placeholder={tx('Ketik IP (185.220.101.44 / /24) atau nama halaman...', 'Type an IP (203.0.113.42 / /24) or page name...')}
           className="flex-1 bg-transparent text-sm text-[var(--text)] focus:outline-none"
         />
-        <button type="button" onClick={onClose} aria-label="Tutup">
+        <button type="button" onClick={onClose} aria-label={tx('Tutup', 'Close')}>
           <X className="w-4 h-4 text-[var(--muted)]" />
         </button>
       </div>
@@ -95,7 +103,7 @@ export function CommandPalette({
             className="w-full px-3 py-2 rounded-lg bg-[var(--ws-accent-soft)] border border-[var(--ws-accent-line)] text-left flex items-center justify-between text-xs"
           >
             <span>
-              Cari Actor IP / CIDR <strong className="font-mono-tabular">{query.trim()}</strong>
+              {tx('Cari Actor IP / CIDR', 'Search Actor IP / CIDR')} <strong className="font-mono-tabular">{query.trim()}</strong>
             </span>
             <ArrowRight className="w-3.5 h-3.5 text-[var(--ws-accent-text)]" />
           </button>
@@ -112,8 +120,8 @@ export function CommandPalette({
             className="w-full px-3 py-2 rounded-lg hover:bg-[var(--surface-hover)] text-left flex items-center justify-between gap-3 transition-colors"
           >
             <div>
-              <div className="text-xs font-semibold text-[var(--text)]">{m.label}</div>
-              <div className="text-xs text-[var(--muted)]">{m.hint}</div>
+              <div className="text-xs font-semibold text-[var(--text)]">{tx(m.labelId, m.labelEn)}</div>
+              <div className="text-xs text-[var(--muted)]">{tx(m.hintId, m.hintEn)}</div>
             </div>
             <ArrowRight className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" />
           </button>

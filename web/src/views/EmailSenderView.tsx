@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -145,6 +146,7 @@ export function EmailSenderView({
   initialId?: string;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
 
   const [sourceTab, setSourceTab] = useState<'history' | 'approval'>(
@@ -425,10 +427,13 @@ export function EmailSenderView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">
-            Kirim Email Laporan
+            {tx('Kirim Email Laporan', 'Send Report Email')}
           </h1>
           <p className="text-xs text-[var(--muted)] mt-0.5">
-            Kirim ulang atau teruskan laporan insiden PDF ke email default tenant maupun alamat email pengganti (PIC baru).
+            {tx(
+              'Kirim ulang atau teruskan laporan insiden PDF ke email default tenant maupun alamat email pengganti (PIC baru).',
+              'Resend or forward incident PDF reports to the default tenant email or a custom recipient address.',
+            )}
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-xs font-semibold text-[var(--ws-accent-text)]">
@@ -441,14 +446,17 @@ export function EmailSenderView({
         {/* Left Column: Composer Form */}
         <SectionCard
           className="xl:col-span-6 h-full"
-          title="1. Pilih Case & Penerima Email"
-          subtitle="Pilih laporan case, tentukan tenant tujuan, lalu kosongkan override untuk memakai email default atau isi email baru."
+          title={tx('1. Pilih Case & Penerima Email', '1. Select Case & Email Recipient')}
+          subtitle={tx(
+            'Pilih laporan case, tentukan tenant tujuan, lalu kosongkan override untuk memakai email default atau isi email baru.',
+            'Select a case report and tenant, leave override empty for the default email or enter a custom recipient.',
+          )}
         >
           <div className="space-y-4">
             {/* Step 1: Case Picker */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-[var(--text)]">Laporan Case</label>
+                <label className="text-xs font-semibold text-[var(--text)]">{tx('Laporan Case', 'Case Report')}</label>
                 <div
                   role="group"
                   aria-label="Sumber Laporan Case"

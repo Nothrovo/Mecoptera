@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCheck, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import { completeRejection, listRejections } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 
 export function RejectionBanner({
   sseConnected,
@@ -13,6 +14,7 @@ export function RejectionBanner({
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const qc = useQueryClient();
+  const { tx } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [resolvingIds, setResolvingIds] = useState<string[]>([]);
 
@@ -40,9 +42,9 @@ export function RejectionBanner({
     },
     onSuccess: () => {
       invalidateRejections();
-      onToast('success', 'Notifikasi penolakan ditandai selesai');
+      onToast('success', tx('Notifikasi penolakan ditandai selesai', 'Rejection notification marked as resolved'));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal update penolakan'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal update penolakan', 'Failed to update rejection')),
   });
 
   const bulkMut = useMutation({
@@ -52,14 +54,14 @@ export function RejectionBanner({
     onSuccess: (_data, ids) => {
       setExpanded(false);
       invalidateRejections();
-      onToast('success', `${ids.length} notifikasi penolakan ditandai selesai`);
+      onToast('success', tx(`${ids.length} notifikasi penolakan ditandai selesai`, `${ids.length} rejection notifications marked as resolved`));
     },
-    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal menyelesaikan semua penolakan'),
+    onError: (err) => onToast('error', err instanceof Error ? err.message : tx('Gagal menyelesaikan semua penolakan', 'Failed to resolve all rejections')),
   });
 
   if (items.length === 0) return null;
 
-  const getReason = (r: (typeof items)[number]) => r.data?.reason || 'Alasan tidak dicatat';
+  const getReason = (r: (typeof items)[number]) => r.data?.reason || tx('Alasan tidak dicatat', 'No reason recorded');
   const getReviewer = (r: (typeof items)[number]) => r.decidedBy || r.completedByName || 'Reviewer';
 
   if (items.length === 1) {
@@ -71,13 +73,13 @@ export function RejectionBanner({
           <AlertCircle className="w-4 h-4 text-[var(--rose)] shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="font-bold text-[13px] text-[var(--rose)] leading-snug">
-              Approval ditolak [{r.workspace.toUpperCase()}]
+              {tx('Approval ditolak', 'Approval rejected')} [{r.workspace.toUpperCase()}]
             </div>
             <div className="font-semibold text-[var(--text)] line-clamp-2">
               {r.caseName || r.tenant || r.id}
             </div>
             <div className="text-[var(--text-2)] line-clamp-2">
-              {getReason(r)} <span className="text-[var(--muted)]">(oleh {getReviewer(r)})</span>
+              {getReason(r)} <span className="text-[var(--muted)]">({tx('oleh', 'by')} {getReviewer(r)})</span>
             </div>
           </div>
         </div>
@@ -89,7 +91,7 @@ export function RejectionBanner({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text)]"
             >
               <ExternalLink className="w-3 h-3" />
-              Buka Approval
+              {tx('Buka Approval', 'Open Approval')}
             </button>
           )}
           <button
@@ -99,7 +101,7 @@ export function RejectionBanner({
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] hover:opacity-90 text-xs font-semibold text-[var(--text)] disabled:opacity-50"
           >
             <CheckCheck className="w-3.5 h-3.5 text-[var(--green)]" />
-            {busy ? 'Menyimpan...' : 'Tandai Selesai'}
+            {busy ? tx('Menyimpan...', 'Saving...') : tx('Tandai Selesai', 'Mark Resolved')}
           </button>
         </div>
       </div>
@@ -113,7 +115,7 @@ export function RejectionBanner({
           <AlertCircle className="w-4 h-4 text-[var(--rose)] shrink-0 mt-0.5" />
           <div className="min-w-0">
             <div className="font-bold text-[13px] text-[var(--rose)]">
-              {items.length} laporan ditolak belum diselesaikan
+              {tx(`${items.length} laporan ditolak belum diselesaikan`, `${items.length} unresolved rejected reports`)}
             </div>
             <div className="text-[var(--text-2)] truncate">
               [{items[0].workspace.toUpperCase()}] {items[0].caseName || items[0].tenant || items[0].id}
@@ -129,7 +131,7 @@ export function RejectionBanner({
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text)]"
         >
           {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          {expanded ? 'Tutup' : `Lihat (${items.length})`}
+          {expanded ? tx('Tutup', 'Close') : tx(`Lihat (${items.length})`, `View (${items.length})`)}
         </button>
         <button
           type="button"
@@ -138,7 +140,7 @@ export function RejectionBanner({
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] hover:opacity-90 text-xs font-semibold text-[var(--text)] disabled:opacity-50"
         >
           <CheckCheck className="w-3.5 h-3.5 text-[var(--green)]" />
-          {bulkMut.isPending ? 'Menyimpan...' : 'Selesaikan Semua'}
+          {bulkMut.isPending ? tx('Menyimpan...', 'Saving...') : tx('Selesaikan Semua', 'Resolve All')}
         </button>
       </div>
 
@@ -158,7 +160,7 @@ export function RejectionBanner({
                     </span>
                   </div>
                   <div className="text-[var(--text-2)] truncate">
-                    {getReason(r)} <span className="text-[var(--muted)]">(oleh {getReviewer(r)})</span>
+                    {getReason(r)} <span className="text-[var(--muted)]">({tx('oleh', 'by')} {getReviewer(r)})</span>
                   </div>
                 </div>
                 <div className="flex items-center justify-end gap-1.5">
@@ -169,7 +171,7 @@ export function RejectionBanner({
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[11px] font-medium text-[var(--text)]"
                     >
                       <ExternalLink className="w-3 h-3" />
-                      Buka
+                      {tx('Buka', 'Open')}
                     </button>
                   )}
                   <button
@@ -179,7 +181,7 @@ export function RejectionBanner({
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--rose-line)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[11px] font-medium text-[var(--text)] disabled:opacity-50"
                   >
                     <CheckCheck className="w-3 h-3 text-[var(--green)]" />
-                    {resolvingIds.includes(r.id) ? '...' : 'Selesai'}
+                    {resolvingIds.includes(r.id) ? '...' : tx('Selesai', 'Done')}
                   </button>
                 </div>
               </div>

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import {
   Activity,
   ArrowDown,
@@ -218,6 +219,7 @@ export function SettingsView({
   onChangeTab?: (tab: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
   const initialTab: SettingsTab =
     activeTab && VALID_SETTINGS_TABS.includes(activeTab as SettingsTab) ? (activeTab as SettingsTab) : 'runtime';
@@ -825,18 +827,18 @@ export function SettingsView({
   const activeTenants = studioQ.data?.workspaceProfiles.find((w) => w.workspace === tenantWs)?.tenants ?? [];
 
   const NAV_TABS: Array<{ key: SettingsTab; label: string; sub: string; icon: typeof Sliders }> = [
-    { key: 'runtime', label: 'Workspace & Runtime', sub: 'Sandbox, URL service & Sheets', icon: Sliders },
-    { key: 'appearance', label: 'Tampilan & Tema', sub: 'Warna & animasi ASOC/SOC/POC', icon: Palette },
-    { key: 'tenants', label: 'Tenant & Counter', sub: 'Tambah/hapus tenant & tiket', icon: Building2 },
-    { key: 'wazuh', label: 'Wazuh & Indexer', sub: 'OpenSearch auth & pola indeks', icon: Activity },
-    { key: 'vault', label: 'Integrasi & Vault', sub: 'Google OAuth2 & AES-256-GCM', icon: Shield },
-    { key: 'gpu', label: 'GPU & Model AI', sub: 'Node Ollama & default per GPU', icon: Cpu },
-    { key: 'users', label: 'Manajemen User', sub: 'Akun analis, PP & hak akses', icon: Users },
+    { key: 'runtime', label: tx('Workspace & Runtime', 'Workspace & Runtime'), sub: tx('Sandbox, URL service & Sheets', 'Sandbox, service URLs & Sheets'), icon: Sliders },
+    { key: 'appearance', label: tx('Tampilan & Tema', 'Appearance & Theme'), sub: tx('Warna & animasi ASOC/SOC/POC', 'Colors & animations ASOC/SOC/POC'), icon: Palette },
+    { key: 'tenants', label: tx('Tenant & Counter', 'Tenants & Counters'), sub: tx('Tambah/hapus tenant & tiket', 'Add/remove tenants & tickets'), icon: Building2 },
+    { key: 'wazuh', label: tx('Wazuh & Indexer', 'Wazuh & Indexer'), sub: tx('OpenSearch auth & pola indeks', 'OpenSearch auth & index patterns'), icon: Activity },
+    { key: 'vault', label: tx('Integrasi & Vault', 'Integrations & Vault'), sub: 'Google OAuth2 & AES-256-GCM', icon: Shield },
+    { key: 'gpu', label: tx('GPU & Model AI', 'GPU & AI Models'), sub: tx('Node Ollama & default per GPU', 'Ollama nodes & defaults per GPU'), icon: Cpu },
+    { key: 'users', label: tx('Manajemen User', 'User Management'), sub: tx('Akun analis, PP & hak akses', 'Analyst accounts, avatars & roles'), icon: Users },
   ];
 
   return (
     <div className="space-y-4">
-      <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Pengaturan</h1>
+      <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Pengaturan', 'Settings')}</h1>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <aside className="lg:col-span-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-2 space-y-1 shadow-[var(--shadow)]">

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import {
   ArrowDown,
   ArrowUp,
@@ -32,6 +33,7 @@ export function StudioView({
 }: {
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
   const [tab, setTab] = useState<'flow' | 'prompts' | 'presets'>('flow');
   const [bundleModalOpen, setBundleModalOpen] = useState(false);
@@ -183,7 +185,7 @@ export function StudioView({
         <button
           type="button"
           onClick={() => setBundleModalOpen(true)}
-          title="Ekspor atau impor seluruh prompt, preset, stage & channel dalam JSON (bebas secret)"
+          title={tx('Ekspor atau impor seluruh prompt, preset, stage & channel dalam JSON (bebas secret)', 'Export or import all prompts, presets, stages & channels as JSON (secret-free)')}
           className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)]"
         >
           <FileJson className="w-3.5 h-3.5" />
@@ -196,9 +198,9 @@ export function StudioView({
         <aside className="lg:col-span-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-2 space-y-1 shadow-[var(--shadow)]">
           {(
             [
-              ['flow', 'Alur & Channel', 'Urutan & toggle stage dan delivery'],
-              ['prompts', 'Prompt & Versi', `${data?.promptTemplates.length ?? 9} prompt modular + rollback`],
-              ['presets', 'Preset Model AI', 'Buat, edit, hapus & default per GPU'],
+              ['flow', tx('Alur & Channel', 'Flow & Channels'), tx('Urutan & toggle stage dan delivery', 'Stage & delivery order and toggles')],
+              ['prompts', tx('Prompt & Versi', 'Prompts & Versions'), tx(`${data?.promptTemplates.length ?? 9} prompt modular + rollback`, `${data?.promptTemplates.length ?? 9} modular prompts + rollback`)],
+              ['presets', tx('Preset Model AI', 'AI Model Presets'), tx('Buat, edit, hapus & default per GPU', 'Create, edit, delete & default per GPU')],
             ] as const
           ).map(([k, title, sub]) => {
             const active = tab === k;
@@ -225,7 +227,7 @@ export function StudioView({
           {tab === 'flow' && (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
               <SectionCard
-                title="Tahap Pipeline"
+                title={tx('Tahap Pipeline', 'Pipeline Stages')}
                 action={
                   <button
                     type="button"
@@ -234,7 +236,7 @@ export function StudioView({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    Simpan Stage
+                    {tx('Simpan Stage', 'Save Stages')}
                   </button>
                 }
               >

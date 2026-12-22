@@ -20,6 +20,7 @@ import {
 } from './lib/api';
 import { clearLiveConsoleEntries, pushLiveConsoleEntry } from './lib/consoleStore';
 import { createEmptyDraft, loadDrafts, saveDrafts } from './lib/draftsDb';
+import { useI18n } from './lib/i18n';
 import { useAppRouter } from './lib/router';
 import { useDipteraSSE, type SSEApprovalNotification } from './lib/sse';
 import {
@@ -117,6 +118,7 @@ function readInitialSidebar(): boolean {
 }
 
 export function App() {
+  const { tx } = useI18n();
   const qc = useQueryClient();
   const { route, navigate } = useAppRouter();
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
@@ -371,9 +373,12 @@ export function App() {
       const caseLabel = `${ev.irisCaseId ? `#${ev.irisCaseId} - ` : ''}${ev.caseName || ev.tenant || ev.approvalId || 'Case'}`;
 
       if (ev.eventType === 'approval.created') {
-        pushToast('success', 'Otomatis dihapus dari daftar Antrian karena sudah masuk Approval.', {
-          title: `Case selesai & masuk Approval (${ev.tenant || (ev.workspace || 'SOC').toUpperCase()})`,
-          actionLabel: openApproval ? 'Buka Approval' : undefined,
+        pushToast('success', tx('Otomatis dihapus dari daftar Antrian karena sudah masuk Approval.', 'Automatically removed from Queue as it moved to Approval.'), {
+          title: tx(
+            `Case selesai & masuk Approval (${ev.tenant || (ev.workspace || 'SOC').toUpperCase()})`,
+            `Case completed & moved to Approval (${ev.tenant || (ev.workspace || 'SOC').toUpperCase()})`,
+          ),
+          actionLabel: openApproval ? tx('Buka Approval', 'Open Approval') : undefined,
           onAction: openApproval,
           durationMs: 7500,
         });
@@ -381,9 +386,9 @@ export function App() {
       }
 
       if (ev.eventType === 'approval.reopened') {
-        pushToast('info', `${caseLabel} — dibuka ulang oleh ${ev.reopenedBy || 'Analis'} untuk edit / retry ulang.`, {
-          title: 'Case dibuka ulang',
-          actionLabel: openApproval ? 'Buka Approval' : undefined,
+        pushToast('info', `${caseLabel} — ${tx(`dibuka ulang oleh ${ev.reopenedBy || 'Analis'} untuk edit / retry ulang.`, `reopened by ${ev.reopenedBy || 'Analyst'} for edit / retry.`)}`, {
+          title: tx('Case dibuka ulang', 'Case reopened'),
+          actionLabel: openApproval ? tx('Buka Approval', 'Open Approval') : undefined,
           onAction: openApproval,
           durationMs: 6500,
         });
@@ -391,25 +396,25 @@ export function App() {
       }
 
       if (ev.decision === 'approved') {
-        pushToast('success', `${caseLabel} — delivery post-approval dilanjutkan.`, {
-          title: 'Approval disetujui',
+        pushToast('success', `${caseLabel} — ${tx('delivery post-approval dilanjutkan.', 'post-approval delivery resumed.')}`, {
+          title: tx('Approval disetujui', 'Approval approved'),
           durationMs: 6500,
         });
       } else if (ev.decision === 'cancelled') {
-        pushToast('info', `${caseLabel} — dihentikan di Approval (DFIR-IRIS dipertahankan).`, {
-          title: 'Case dibatalkan',
+        pushToast('info', `${caseLabel} — ${tx('dihentikan di Approval (DFIR-IRIS dipertahankan).', 'stopped in Approval (DFIR-IRIS preserved).')}`, {
+          title: tx('Case dibatalkan', 'Case cancelled'),
           durationMs: 6500,
         });
       } else if (ev.decision === 'rejected') {
-        pushToast('error', `${caseLabel} — ${ev.reason || 'Perlu perbaikan'}`, {
-          title: 'Approval ditolak',
-          actionLabel: openApproval ? 'Buka Approval' : undefined,
+        pushToast('error', `${caseLabel} — ${ev.reason || tx('Perlu perbaikan', 'Needs revision')}`, {
+          title: tx('Approval ditolak', 'Approval rejected'),
+          actionLabel: openApproval ? tx('Buka Approval', 'Open Approval') : undefined,
           onAction: openApproval,
           durationMs: 7500,
         });
       }
     },
-    [navigate, pushToast],
+    [navigate, pushToast, tx],
   );
 
   const { connected: sseConnected } = useDipteraSSE(isAuthenticated, pushLiveConsoleEntry, handleApprovalEvent);
@@ -434,10 +439,13 @@ export function App() {
       window.dispatchEvent(new CustomEvent('diptera:drafts-updated', { detail: { draftId: card.id, mode: card.mode } }));
       pushToast(
         'success',
-        `${targetWs !== 'soc' ? 'Draft Repeating' : 'Draft Duplikat'} disiapkan (${card.tenant || targetWs.toUpperCase()}${card.irisCaseId ? ` · IRIS #${card.irisCaseId}` : ''}) — silakan tempel raw log`,
+        tx(
+          `${targetWs !== 'soc' ? 'Draft Repeating' : 'Draft Duplikat'} disiapkan (${card.tenant || targetWs.toUpperCase()}${card.irisCaseId ? ` · IRIS #${card.irisCaseId}` : ''}) — silakan tempel raw log`,
+          `${targetWs !== 'soc' ? 'Repeating Draft' : 'Duplicate Draft'} prepared (${card.tenant || targetWs.toUpperCase()}${card.irisCaseId ? ` · IRIS #${card.irisCaseId}` : ''}) — paste raw log`,
+        ),
       );
     },
-    [pushToast, setActiveNav],
+    [pushToast, setActiveNav, tx],
   );
 
   const handleLogout = async () => {
@@ -456,7 +464,7 @@ export function App() {
       <>
         <GlacierSnowCanvas enabled={!reducedEffects} />
         <div className="min-h-dvh bg-transparent flex items-center justify-center text-xs font-mono-tabular text-[var(--muted)]">
-          Memuat sesi Mecoptera...
+          {tx('Memuat sesi Mecoptera...', 'Loading Mecoptera session...')}
         </div>
       </>
     );
@@ -541,7 +549,7 @@ export function App() {
               <Suspense
                 fallback={
                   <div className="py-12 text-center text-xs font-mono-tabular text-[var(--muted)]">
-                    Memuat halaman...
+                    {tx('Memuat halaman...', 'Loading page...')}
                   </div>
                 }
               >

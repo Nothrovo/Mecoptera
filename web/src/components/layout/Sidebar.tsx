@@ -16,6 +16,7 @@ import type { ComponentType, MouseEvent } from 'react';
 import { listApprovals, listQueue } from '../../lib/api';
 import { navPath } from '../../lib/router';
 import type { WorkspaceKey } from './Topbar';
+import { useI18n } from '../../lib/i18n';
 
 export type NavKey =
   | 'queue'
@@ -32,26 +33,27 @@ export type NavKey =
 
 interface NavItem {
   key: NavKey;
-  label: string;
+  labelId: string;
+  labelEn: string;
   icon: ComponentType<{ className?: string }>;
   adminOnly?: boolean;
 }
 
 const OPS_ITEMS: NavItem[] = [
-  { key: 'queue', label: 'Antrian', icon: Inbox },
-  { key: 'history', label: 'Riwayat', icon: Clock },
-  { key: 'approvals', label: 'Approval', icon: CheckCircle2 },
-  { key: 'email', label: 'Kirim Email', icon: Mail },
-  { key: 'recommendations', label: 'Library Saran', icon: BookMarked },
-  { key: 'stats', label: 'Statistik', icon: BarChart3 },
-  { key: 'wazuh', label: 'Wazuh Hit', icon: Activity },
+  { key: 'queue', labelId: 'Antrian', labelEn: 'Queue', icon: Inbox },
+  { key: 'history', labelId: 'Riwayat', labelEn: 'History', icon: Clock },
+  { key: 'approvals', labelId: 'Approval', labelEn: 'Approval', icon: CheckCircle2 },
+  { key: 'email', labelId: 'Kirim Email', labelEn: 'Send Email', icon: Mail },
+  { key: 'recommendations', labelId: 'Library Saran', labelEn: 'Recommendation Library', icon: BookMarked },
+  { key: 'stats', labelId: 'Statistik', labelEn: 'Statistics', icon: BarChart3 },
+  { key: 'wazuh', labelId: 'Wazuh Hit', labelEn: 'Wazuh Hit', icon: Activity },
 ];
 
 const SYS_ITEMS: NavItem[] = [
-  { key: 'actors', label: 'Cari Actor', icon: Search },
-  { key: 'studio', label: 'Pipeline Studio', icon: SlidersHorizontal, adminOnly: true },
-  { key: 'console', label: 'Konsol & Health', icon: Terminal },
-  { key: 'settings', label: 'Pengaturan', icon: Settings2, adminOnly: true },
+  { key: 'actors', labelId: 'Cari Actor', labelEn: 'Actor Search', icon: Search },
+  { key: 'studio', labelId: 'Pipeline Studio', labelEn: 'Pipeline Studio', icon: SlidersHorizontal, adminOnly: true },
+  { key: 'console', labelId: 'Konsol & Health', labelEn: 'Console & Health', icon: Terminal },
+  { key: 'settings', labelId: 'Pengaturan', labelEn: 'Settings', icon: Settings2, adminOnly: true },
 ];
 
 interface SidebarProps {
@@ -73,6 +75,7 @@ export function Sidebar({
   workspace,
   sseConnected,
 }: SidebarProps) {
+  const { tx } = useI18n();
   const queueQ = useQuery({
     queryKey: ['queue', workspace],
     queryFn: () => listQueue(workspace),
@@ -136,7 +139,7 @@ export function Sidebar({
                 >
                   <span className="flex items-center gap-2.5">
                     <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{item.label}</span>
+                    <span>{tx(item.labelId, item.labelEn)}</span>
                   </span>
                   {badge !== undefined && (
                     <span
@@ -176,10 +179,10 @@ export function Sidebar({
         }`}
       >
         <div className="w-[228px] h-full overflow-y-auto p-3">
-          <nav aria-label="Navigasi utama" className="space-y-5">
-            {renderGroup('Operasi', OPS_ITEMS)}
+          <nav aria-label={tx('Navigasi utama', 'Main navigation')} className="space-y-5">
+            {renderGroup(tx('Operasi', 'Operations'), OPS_ITEMS)}
             <div className="border-t border-[var(--line)]" />
-            {renderGroup('Intelijen & Sistem', SYS_ITEMS)}
+            {renderGroup(tx('Intelijen & Sistem', 'Intelligence & System'), SYS_ITEMS)}
           </nav>
         </div>
       </aside>

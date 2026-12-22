@@ -15,6 +15,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { renderSafeMarkdownHTML } from '../../lib/markdown';
+import { useI18n } from '../../lib/i18n';
 import { DipteraIcon, MecopteraIcon } from './BrandIcons';
 
 export function SeverityBadge({ severity }: { severity?: string }) {
@@ -35,6 +36,7 @@ export function SeverityBadge({ severity }: { severity?: string }) {
 }
 
 export function StatusPill({ status, label, tooltip }: { status?: string; label?: string; tooltip?: string }) {
+  const { tx } = useI18n();
   const s = (status || '').toLowerCase();
   let cls = 'bg-[var(--control)] text-[var(--text-2)] border-[var(--line)]';
   if (['ok', 'completed', 'approved', 'sent', 'true positive', 'healthy'].includes(s)) {
@@ -48,7 +50,7 @@ export function StatusPill({ status, label, tooltip }: { status?: string; label?
   } else if (['skipped', 'expired_preserved', 'unconfigured', 'false positive', 'cancelled'].includes(s)) {
     cls = 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]';
   }
-  const displayLabel = label ?? (s === 'cancelled' ? 'Dibatalkan' : status || '-');
+  const displayLabel = label ?? (s === 'cancelled' ? tx('Dibatalkan', 'Cancelled') : status || '-');
   const pill = (
     <span
       tabIndex={tooltip ? 0 : undefined}
@@ -83,9 +85,10 @@ export function SourceEngineBadge({
   id?: string;
   compact?: boolean;
 }) {
+  const { tx } = useI18n();
   const norm = (engine || (id?.startsWith('run_') || id?.startsWith('apr_20') ? 'mecoptera' : 'diptera')).toLowerCase();
   const isDiptera = norm === 'diptera';
-  const label = isDiptera ? 'Diproses dari Diptera' : 'Diproses dari Mecoptera';
+  const label = isDiptera ? tx('Diproses dari Diptera', 'Processed by Diptera') : tx('Diproses dari Mecoptera', 'Processed by Mecoptera');
   const cls = isDiptera
     ? 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)]'
     : 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]';
@@ -742,6 +745,7 @@ export function PaginationBar({
   pageSizeOptions?: number[];
   compact?: boolean;
 }) {
+  const { tx } = useI18n();
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const start = total === 0 ? 0 : (safePage - 1) * pageSize + 1;
@@ -775,17 +779,17 @@ export function PaginationBar({
     >
       <div className="flex items-center gap-2 font-mono-tabular text-[var(--muted)]">
         <span>
-          {compact ? `${start}–${end} / ${total}` : `Menampilkan ${start}–${end} dari ${total} case`}
+          {compact ? `${start}–${end} / ${total}` : tx(`Menampilkan ${start}–${end} dari ${total} case`, `Showing ${start}–${end} of ${total} cases`)}
         </span>
         <select
-          aria-label="Jumlah item per halaman"
+          aria-label={tx('Jumlah item per halaman', 'Items per page')}
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
           className="h-[30px] px-2 rounded-md border border-[var(--line-strong)] bg-[var(--surface)] text-xs text-[var(--text)] font-mono-tabular"
         >
           {pageSizeOptions.map((n) => (
             <option key={n} value={n}>
-              {n} / hal
+              {n} / {tx('hal', 'page')}
             </option>
           ))}
         </select>
@@ -796,7 +800,7 @@ export function PaginationBar({
           type="button"
           disabled={safePage <= 1}
           onClick={() => onPageChange(safePage - 1)}
-          aria-label="Halaman sebelumnya"
+          aria-label={tx('Halaman sebelumnya', 'Previous page')}
           className="h-[30px] px-2 inline-flex items-center justify-center rounded-md border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] disabled:opacity-40"
         >
           <ChevronLeft className="w-3.5 h-3.5" />
@@ -828,7 +832,7 @@ export function PaginationBar({
           type="button"
           disabled={safePage >= totalPages}
           onClick={() => onPageChange(safePage + 1)}
-          aria-label="Halaman berikutnya"
+          aria-label={tx('Halaman berikutnya', 'Next page')}
           className="h-[30px] px-2 inline-flex items-center justify-center rounded-md border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)] disabled:opacity-40"
         >
           <ChevronRight className="w-3.5 h-3.5" />

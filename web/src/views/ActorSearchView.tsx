@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import {
   ArrowDownUp,
   ChevronLeft,
@@ -111,6 +112,7 @@ export function ActorSearchView({
   onInspectRun: (runId: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx } = useI18n();
   const [input, setInput] = useState(initialQuery || '');
   const [wsFilter, setWsFilter] = useState('all');
 
@@ -320,7 +322,7 @@ export function ActorSearchView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Cari Actor</h1>
+        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Cari Actor', 'Actor Search')}</h1>
         {isAdmin && (
           <button
             type="button"
@@ -329,7 +331,7 @@ export function ActorSearchView({
             className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
           >
             <Database className="w-3.5 h-3.5" />
-            {backfillMut.isPending ? 'Memindai...' : 'Backfill Riwayat'}
+            {backfillMut.isPending ? tx('Memindai...', 'Scanning...') : tx('Backfill Riwayat', 'Backfill History')}
           </button>
         )}
       </div>
@@ -346,7 +348,10 @@ export function ActorSearchView({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="Masukkan 1 IP, daftar beberapa IP/CIDR (pisah baris baru/koma/spasi), atau tempel potongan log... (maks 50)"
+                placeholder={tx(
+                  'Masukkan 1 IP, daftar beberapa IP/CIDR (pisah baris baru/koma/spasi), atau tempel potongan log... (maks 50)',
+                  'Enter 1 IP, a list of IPs/CIDRs (newline/comma/space separated), or paste log snippet... (max 50)',
+                )}
                 className="w-full min-h-[38px] max-h-[168px] pl-9 pr-3 py-2 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-sm text-[var(--text)] resize-y leading-snug"
               />
             </div>
@@ -355,7 +360,7 @@ export function ActorSearchView({
               onChange={(e) => setWsFilter(e.target.value)}
               className="h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs font-semibold"
             >
-              <option value="all">Semua Workspace</option>
+              <option value="all">{tx('Semua Workspace', 'All Workspaces')}</option>
               <option value="asoc">ASOC</option>
               <option value="soc">SOC</option>
               <option value="poc">POC</option>
@@ -366,8 +371,8 @@ export function ActorSearchView({
               className="h-[38px] px-4 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold disabled:opacity-50"
             >
               {detectedTargets.length > 1
-                ? `Cari ${Math.min(MAX_BATCH, detectedTargets.length)} Actor`
-                : 'Cari Actor'}
+                ? tx(`Cari ${Math.min(MAX_BATCH, detectedTargets.length)} Actor`, `Search ${Math.min(MAX_BATCH, detectedTargets.length)} Actors`)
+                : tx('Cari Actor', 'Search Actor')}
             </button>
             {input.trim() && (
               <button

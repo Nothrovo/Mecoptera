@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import { Activity, Copy, Layers, PlugZap, Plus, Search, Settings2, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
@@ -28,6 +29,7 @@ export function WazuhHitView({
   onNavigateSettings?: () => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
   const cfgQ = useQuery({ queryKey: ['wazuh-config'], queryFn: getWazuhConfig });
 
@@ -143,7 +145,7 @@ export function WazuhHitView({
               className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium"
             >
               <Settings2 className="w-3.5 h-3.5" />
-              Kelola Indexer
+              {tx('Kelola Indexer', 'Manage Indexer')}
             </button>
           )}
           <button
@@ -153,20 +155,20 @@ export function WazuhHitView({
             className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium"
           >
             <PlugZap className="w-3.5 h-3.5" />
-            Test Koneksi
+            {tx('Test Koneksi', 'Test Connection')}
           </button>
           {result?.formattedFull && (
             <button
               type="button"
               onClick={() => {
                 void copyToClipboard(result.formattedFull || '').then((ok) =>
-                  onToast(ok ? 'success' : 'error', ok ? 'Ringkasan Wazuh Hit disalin' : 'Gagal menyalin ringkasan'),
+                  onToast(ok ? 'success' : 'error', ok ? tx('Ringkasan Wazuh Hit disalin', 'Wazuh Hit summary copied') : tx('Gagal menyalin ringkasan', 'Failed to copy summary')),
                 );
               }}
               className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium"
             >
               <Copy className="w-3.5 h-3.5" />
-              Salin Ringkasan
+              {tx('Salin Ringkasan', 'Copy Summary')}
             </button>
           )}
           <button
@@ -176,7 +178,7 @@ export function WazuhHitView({
             className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
           >
             <Search className="w-3.5 h-3.5" />
-            {hitsMut.isPending ? 'Menghitung...' : 'Hitung Alert'}
+            {hitsMut.isPending ? tx('Menghitung...', 'Counting...') : tx('Hitung Alert', 'Count Alerts')}
           </button>
         </div>
       </div>
@@ -190,9 +192,9 @@ export function WazuhHitView({
               <div className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]">
                 {(
                   [
-                    ['all', 'Semua Tenant'],
-                    ['tenants', 'Pilih Tenant'],
-                    ['group', 'Grup Tenant'],
+                    ['all', tx('Semua Tenant', 'All Tenants')],
+                    ['tenants', tx('Pilih Tenant', 'Select Tenants')],
+                    ['group', tx('Grup Tenant', 'Tenant Group')],
                   ] as const
                 ).map(([k, lbl]) => (
                   <button
@@ -216,7 +218,7 @@ export function WazuhHitView({
                   className="h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs text-[var(--text-2)]"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Grup Baru
+                  {tx('Grup Baru', 'New Group')}
                 </button>
               )}
             </div>

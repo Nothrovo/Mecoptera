@@ -1,5 +1,6 @@
 import { LogOut, Moon, Search, Sun } from 'lucide-react';
 import { avatarUrlForUser, type AuthUser } from '../../lib/api';
+import { LanguageToggle, useI18n } from '../../lib/i18n';
 import { MecopteraIcon } from '../ui/BrandIcons';
 import { UserAvatar } from '../ui/Primitives';
 
@@ -33,6 +34,7 @@ export function Topbar({
   onOpenQuickSearch,
   onLogout,
 }: TopbarProps) {
+  const { tx } = useI18n();
   return (
     <header className="sticky top-0 z-30 h-14 px-4 lg:px-5 border-b border-[var(--line)] bg-[var(--topbar-bg)] backdrop-blur-md flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
@@ -40,8 +42,8 @@ export function Topbar({
           type="button"
           onClick={onToggleSidebar}
           aria-expanded={sidebarOpen}
-          aria-label={sidebarOpen ? 'Tutup Sidebar' : 'Buka Sidebar'}
-          title={sidebarOpen ? 'Tutup Sidebar' : 'Buka Sidebar'}
+          aria-label={sidebarOpen ? tx('Tutup Sidebar', 'Close Sidebar') : tx('Buka Sidebar', 'Open Sidebar')}
+          title={sidebarOpen ? tx('Tutup Sidebar', 'Close Sidebar') : tx('Buka Sidebar', 'Open Sidebar')}
           className="inline-flex items-center gap-2.5 px-2 py-1.5 -ml-2 rounded-lg hover:bg-[var(--surface-hover)] transition-colors group"
         >
           <span
@@ -68,7 +70,7 @@ export function Topbar({
           className="hidden md:inline-flex items-center gap-2 h-[36px] px-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs text-[var(--muted)] transition-colors"
         >
           <Search className="w-3.5 h-3.5" />
-          <span>Cari IP / Menu...</span>
+          <span>{tx('Cari IP / Menu...', 'Search IP / Menu...')}</span>
           <kbd className="font-mono-tabular text-xs px-1.5 py-0.5 rounded bg-[var(--control)] text-[var(--text-2)]">
             Ctrl+K
           </kbd>
@@ -76,7 +78,7 @@ export function Topbar({
 
         <div
           role="group"
-          aria-label="Pilih Workspace"
+          aria-label={tx('Pilih Workspace', 'Select Workspace')}
           className="h-[36px] inline-flex items-center p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
         >
           {(['asoc', 'soc', 'poc'] as const).map((ws) => {
@@ -101,11 +103,13 @@ export function Topbar({
           })}
         </div>
 
+        <LanguageToggle />
+
         <button
           type="button"
           onClick={onToggleTheme}
-          aria-label="Ganti tema tampilan"
-          title={theme === 'light' ? 'Mode Gelap' : 'Mode Terang'}
+          aria-label={tx('Ganti tema tampilan', 'Toggle display theme')}
+          title={theme === 'light' ? tx('Mode Gelap', 'Dark Mode') : tx('Mode Terang', 'Light Mode')}
           className="h-[36px] w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-medium text-[var(--text-2)] transition-colors"
         >
           {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
@@ -115,7 +119,7 @@ export function Topbar({
           <button
             type="button"
             onClick={onOpenAccount}
-            title="Akun Saya (Foto Profil & Password)"
+            title={tx('Akun Saya (Foto Profil & Password)', 'My Account (Profile Photo & Password)')}
             className="h-[36px] inline-flex items-center gap-2 px-2 rounded-lg hover:bg-[var(--surface-hover)] transition-colors text-left"
           >
             <UserAvatar displayName={user.displayName} avatarUrl={avatarUrlForUser(user)} size="sm" />

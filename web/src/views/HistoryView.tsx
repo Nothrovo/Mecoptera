@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import {
   ChevronDown,
   Clock,
@@ -77,6 +78,7 @@ export function HistoryView({
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [searchInBody, setSearchInBody] = useState(false);
@@ -356,8 +358,8 @@ export function HistoryView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Riwayat</h1>
-        <span className="text-xs font-mono-tabular text-[var(--muted)]">{total} kasus ditemukan</span>
+        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Riwayat', 'History')}</h1>
+        <span className="text-xs font-mono-tabular text-[var(--muted)]">{tx(`${total} kasus ditemukan`, `${total} case(s) found`)}</span>
       </div>
 
       {/* Unified Filter Bar */}
@@ -370,10 +372,10 @@ export function HistoryView({
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               searchInBody
-                ? 'Cari tiket, IRIS ID, nama case, atau isi konten laporan...'
-                : 'Cari tiket, IRIS ID, nama case, tenant, atau pembuat...'
+                ? tx('Cari tiket, IRIS ID, nama case, atau isi konten laporan...', 'Search ticket, IRIS ID, case name, or report content...')
+                : tx('Cari tiket, IRIS ID, nama case, tenant, atau pembuat...', 'Search ticket, IRIS ID, case name, tenant, or author...')
             }
-            aria-label="Cari riwayat"
+            aria-label={tx('Cari riwayat', 'Search history')}
             className="w-full h-[38px] pl-9 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
           />
         </div>
@@ -388,7 +390,7 @@ export function HistoryView({
             onChange={(e) => setSearchInBody(e.target.checked)}
             className="rounded border-[var(--line-strong)]"
           />
-          <span>Cari isi laporan</span>
+          <span>{tx('Cari isi laporan', 'Search report body')}</span>
         </label>
 
         <DateTimeRangePicker from={range.from} to={range.to} onChange={setRange} />
@@ -399,7 +401,7 @@ export function HistoryView({
           aria-label="Filter tenant"
           className="h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
         >
-          <option value="all">Semua Tenant</option>
+          <option value="all">{tx('Semua Tenant', 'All Tenants')}</option>
           {tenants.map((t) => (
             <option key={t.key} value={t.key}>
               {t.label}
@@ -414,7 +416,7 @@ export function HistoryView({
             aria-label="Filter mode"
             className="h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
           >
-            <option value="all">Semua Mode</option>
+            <option value="all">{tx('Semua Mode', 'All Modes')}</option>
             <option value="reporting">Reporting</option>
             <option value="repeating">Repeating</option>
           </select>
@@ -426,7 +428,7 @@ export function HistoryView({
           aria-label="Filter pembuat"
           className="h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)] min-w-[165px]"
         >
-          <option value="all">Semua Pembuat</option>
+          <option value="all">{tx('Semua Pembuat', 'All Authors')}</option>
           {(usersQ.data?.users ?? []).map((u) => (
             <option key={u.id} value={u.displayName || u.username}>
               {u.displayName || u.username} (@{u.username})
@@ -441,8 +443,8 @@ export function HistoryView({
           <div className="p-6">
             <EmptyState
               icon={<Clock className="w-5 h-5" />}
-              title="Riwayat tidak ditemukan"
-              description="Coba ubah kata kunci pencarian, pembuat, tenant, atau rentang waktu WIB."
+              title={tx('Riwayat tidak ditemukan', 'No history found')}
+              description={tx('Coba ubah kata kunci pencarian, pembuat, tenant, atau rentang waktu WIB.', 'Try adjusting search keywords, author, tenant, or WIB time range.')}
             />
           </div>
         ) : (
@@ -450,16 +452,16 @@ export function HistoryView({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]">
-                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Waktu (WIB)</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">{tx('Waktu (WIB)', 'Time (WIB)')}</th>
                   <th className="py-3 px-3 font-semibold whitespace-nowrap">Tenant</th>
-                  <th className="py-3 px-3 font-semibold whitespace-nowrap">Tiket</th>
+                  <th className="py-3 px-3 font-semibold whitespace-nowrap">{tx('Tiket', 'Ticket')}</th>
                   <th className="py-3 px-3 font-semibold whitespace-nowrap">IRIS</th>
-                  <th className="py-3 px-3 font-semibold">Case &amp; Cuplikan Laporan</th>
+                  <th className="py-3 px-3 font-semibold">{tx('Case & Cuplikan Laporan', 'Case & Report Snippet')}</th>
                   <th className="py-3 px-3 font-semibold whitespace-nowrap">Severity</th>
-                  <th className="py-3 px-3 font-semibold whitespace-nowrap">Klasifikasi</th>
+                  <th className="py-3 px-3 font-semibold whitespace-nowrap">{tx('Klasifikasi', 'Classification')}</th>
                   <th className="py-3 px-3 font-semibold whitespace-nowrap">Status</th>
-                  <th className="py-3 px-3 font-semibold whitespace-nowrap">Analis (Buat / Review)</th>
-                  <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Aksi</th>
+                  <th className="py-3 px-3 font-semibold whitespace-nowrap">{tx('Analis (Buat / Review)', 'Analyst (Author / Review)')}</th>
+                  <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">{tx('Aksi', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--line)]">

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import { BookMarked, Copy, Edit3, Plus, Search, Tag, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { EmptyState, NativeDialog, SectionCard } from '../components/ui/Primitives';
@@ -57,6 +58,7 @@ export function RecommendationLibraryView({
 }: {
   onToast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
+  const { tx } = useI18n();
   const qc = useQueryClient();
   const [searchQ, setSearchQ] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -141,9 +143,12 @@ export function RecommendationLibraryView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Library Saran</h1>
+          <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Library Saran', 'Recommendation Library')}</h1>
           <p className="text-xs text-[var(--muted)] mt-0.5">
-            Blok rekomendasi modular plug-and-play per tipe serangan — langsung dipasang ke Seksi 7 Approval atau disisipkan ke Revisi AI.
+            {tx(
+              'Blok rekomendasi modular plug-and-play per tipe serangan — langsung dipasang ke Seksi 7 Approval atau disisipkan ke Revisi AI.',
+              'Modular plug-and-play recommendation blocks per attack type — apply directly to Section 7 or inject into AI Revision.',
+            )}
           </p>
         </div>
 
@@ -153,7 +158,7 @@ export function RecommendationLibraryView({
           className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold transition-colors"
         >
           <Plus className="w-4 h-4" />
-          Tambah Saran
+          {tx('Tambah Saran', 'Add Recommendation')}
         </button>
       </div>
 
@@ -165,8 +170,8 @@ export function RecommendationLibraryView({
               type="search"
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
-              placeholder="Cari judul, isi tindakan, tag, atau tipe alert..."
-              aria-label="Cari Library Saran"
+              placeholder={tx('Cari judul, isi tindakan, tag, atau tipe alert...', 'Search title, action text, tag, or alert type...')}
+              aria-label={tx('Cari Library Saran', 'Search Recommendation Library')}
               className="w-full h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs"
             />
           </search>
@@ -202,7 +207,7 @@ export function RecommendationLibraryView({
                 : 'border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
             }`}
           >
-            Semua Kategori
+            {tx('Semua Kategori', 'All Categories')}
           </button>
           {(listQ.data?.categories ?? PRESET_CATEGORIES).map((cat) => {
             const active = categoryFilter.toLowerCase() === cat.toLowerCase();
@@ -226,14 +231,17 @@ export function RecommendationLibraryView({
 
       {listQ.isLoading ? (
         <div className="p-8 text-center text-xs font-mono-tabular text-[var(--muted)]">
-          Memuat Library Saran...
+          {tx('Memuat Library Saran...', 'Loading Recommendation Library...')}
         </div>
       ) : items.length === 0 ? (
         <SectionCard className="p-8">
           <EmptyState
             icon={<BookMarked className="w-6 h-6" />}
-            title="Belum ada blok saran yang cocok"
-            description="Ubah kata kunci pencarian/filter atau klik Tambah Saran untuk membuat blok rekomendasi baru."
+            title={tx('Belum ada blok saran yang cocok', 'No matching recommendation blocks')}
+            description={tx(
+              'Ubah kata kunci pencarian/filter atau klik Tambah Saran untuk membuat blok rekomendasi baru.',
+              'Adjust your search/filters or click Add Recommendation to create a new block.',
+            )}
           />
         </SectionCard>
       ) : (

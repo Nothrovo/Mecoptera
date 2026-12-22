@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useI18n } from '../lib/i18n';
 import { Activity, AlertTriangle, Eye, RefreshCw, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -44,6 +45,7 @@ export function TroubleshootingView({
   onInspectRun: (runId: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx, locale } = useI18n();
   const qc = useQueryClient();
   const liveConsoleEntries = useLiveConsoleEntries();
   const resolveTab = (raw?: string): ConsoleTab => {
@@ -129,14 +131,14 @@ export function TroubleshootingView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">Konsol &amp; Health</h1>
+        <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">{tx('Konsol & Health', 'Console & Health')}</h1>
 
         <div className="inline-flex p-0.5 rounded-lg bg-[var(--control)] border border-[var(--line)]">
           {(
             [
               ['health', 'Health Matrix'],
-              ['steps', 'Inspeksi Step'],
-              ...(isAdmin ? ([['console', 'Konsol Live SSE']] as const) : []),
+              ['steps', tx('Inspeksi Step', 'Step Inspector')],
+              ...(isAdmin ? ([['console', tx('Konsol Live SSE', 'Live SSE Console')]] as const) : []),
               ['audit', 'Audit Trail'],
             ] as const
           ).map(([k, lbl]) => (
@@ -157,10 +159,13 @@ export function TroubleshootingView({
       {/* TAB 1: HEALTH MATRIX */}
       {tab === 'health' && (
         <SectionCard
-          title="Status Dependensi Infrastruktur"
+          title={tx('Status Dependensi Infrastruktur', 'Infrastructure Dependency Status')}
           subtitle={
             healthQ.data
-              ? `Overall: ${healthQ.data.overall.toUpperCase()} · Terakhir dicek ${new Date(healthQ.data.checkedAt).toLocaleTimeString('id-ID')} WIB`
+              ? tx(
+                  `Overall: ${healthQ.data.overall.toUpperCase()} · Terakhir dicek ${new Date(healthQ.data.checkedAt).toLocaleTimeString(locale)} WIB`,
+                  `Overall: ${healthQ.data.overall.toUpperCase()} · Last checked ${new Date(healthQ.data.checkedAt).toLocaleTimeString(locale)} WIB`,
+                )
               : undefined
           }
           action={
@@ -201,7 +206,7 @@ export function TroubleshootingView({
                 className="h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${testMut.isPending || healthQ.isFetching ? 'animate-spin' : ''}`} />
-                {testMut.isPending ? 'Menguji...' : 'Test Semua Koneksi'}
+                {testMut.isPending ? tx('Menguji...', 'Testing...') : tx('Test Semua Koneksi', 'Test All Connections')}
               </button>
             </div>
           }
@@ -209,7 +214,7 @@ export function TroubleshootingView({
           {healthQ.isLoading && !healthQ.data ? (
             <div className="py-10 text-center text-xs font-mono-tabular text-[var(--muted)] flex items-center justify-center gap-2">
               <RefreshCw className="w-4 h-4 animate-spin text-[var(--ws-accent-text)]" />
-              Memeriksa konektivitas seluruh layanan Mecoptera...
+              {tx('Memeriksa konektivitas seluruh layanan Mecoptera...', 'Checking connectivity of all Mecoptera services...')}
             </div>
           ) : healthQ.isError ? (
             <div className="rounded-xl border border-[var(--rose-line)] bg-[var(--rose-bg)] p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--rose)]">
