@@ -85,7 +85,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Authenticated routes (Admin + Analyst)
 	r.Group(func(pr chi.Router) {
-		pr.Use(auth.RequireAuth(deps.Auth, deps.Config.AuthEnabled))
+		pr.Use(auth.RequireAuth(deps.Auth, deps.Config.AuthEnabled, deps.Config.CookieSecure))
 
 		pr.Get("/api/v3/meta", handleMeta(deps))
 		pr.Get("/api/auth/me", handleAuthMe(deps))
@@ -265,11 +265,50 @@ func handleHealthz(deps Dependencies) http.HandlerFunc {
 			}
 			dbStatus = "connected"
 		}
+		stats := map[string]int{
+			"workspaces":     3,
+			"pipelineStages": 9,
+			"aiStages":       3,
+			"activeGpuHosts": 0,
+		}
+		corePool := deps.Pool
+		if deps.DB != nil && deps.DB.Core() != nil {
+			corePool = deps.DB.Core()
+		}
+		if corePool != nil {
+			sCtx, sCancel := context.WithTimeout(r.Context(), 2*time.Second)
+			var wsCount, gpuCount int
+			if err := corePool.QueryRow(sCtx, `SELECT COUNT(*) FROM workspace_profiles`).Scan(&wsCount); err == nil && wsCount > 0 {
+				stats["workspaces"] = wsCount
+			}
+			if err := corePool.QueryRow(sCtx, `SELECT COUNT(*) FROM gpu_hosts WHERE is_active = TRUE`).Scan(&gpuCount); err == nil && gpuCount >= 0 {
+				stats["activeGpuHosts"] = gpuCount
+			}
+			var stagesRaw []byte
+			if err := corePool.QueryRow(sCtx, `SELECT value_json FROM pipeline_configs WHERE key = 'stages'`).Scan(&stagesRaw); err == nil && len(stagesRaw) > 0 {
+				var stageList []struct {
+					Enabled bool `json:"enabled"`
+				}
+				if json.Unmarshal(stagesRaw, &stageList) == nil && len(stageList) > 0 {
+					enabled := 0
+					for _, st := range stageList {
+						if st.Enabled {
+							enabled++
+						}
+					}
+					if enabled > 0 {
+						stats["pipelineStages"] = enabled
+					}
+				}
+			}
+			sCancel()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"service":     "mecoptera",
 			"db":          dbStatus,
 			"sandboxMode": sandbox,
+			"stats":       stats,
 		})
 	}
 }

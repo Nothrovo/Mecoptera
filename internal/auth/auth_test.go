@@ -3,8 +3,12 @@ package auth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/HETSHI-PLAY/diptera/internal/config"
 )
@@ -138,5 +142,74 @@ func TestValidateUIPreferences(t *testing.T) {
 		t.Fatalf("expected error on oversized UI preferences")
 	} else if apiErr, ok := err.(*APIError); !ok || apiErr.Status != http.StatusBadRequest {
 		t.Fatalf("expected 400 APIError on oversized prefs, got %v", err)
+	}
+}
+
+func TestComputeSessionParamsAndPolicy(t *testing.T) {
+	base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	// keepSession = true: 8h max TTL, no idle timeout, persistent cookie (28800s)
+	expKeep, idleKeep, maxAgeKeep := ComputeSessionParams(base, true)
+	if !expKeep.Equal(base.Add(8 * time.Hour)) {
+		t.Fatalf("expected 8h expiry for keepSession=true, got %v", expKeep)
+	}
+	if idleKeep != 0 || maxAgeKeep != 28800 {
+		t.Fatalf("expected idle=0 maxAge=28800 for keepSession=true, got idle=%d maxAge=%d", idleKeep, maxAgeKeep)
+	}
+	if err := EvaluateSessionPolicy(base.Add(31*time.Minute), expKeep, base, true, idleKeep); err != nil {
+		t.Fatalf("keepSession=true must survive 31m idle: %v", err)
+	}
+	if err := EvaluateSessionPolicy(base.Add(8*time.Hour), expKeep, base.Add(7*time.Hour), true, idleKeep); err == nil {
+		t.Fatalf("keepSession=true must expire at 8h cap")
+	} else {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != ErrCodeSessionExpired || apiErr.Message != MsgSessionExpired {
+			t.Fatalf("unexpected expiry error: %+v", err)
+		}
+	}
+
+	// keepSession = false: 8h hard cap, 30m idle timeout, browser session cookie (MaxAge=0)
+	expSess, idleSess, maxAgeSess := ComputeSessionParams(base, false)
+	if !expSess.Equal(base.Add(8 * time.Hour)) {
+		t.Fatalf("expected 8h hard cap for keepSession=false, got %v", expSess)
+	}
+	if idleSess != 1800 || maxAgeSess != 0 {
+		t.Fatalf("expected idle=1800 maxAge=0 for keepSession=false, got idle=%d maxAge=%d", idleSess, maxAgeSess)
+	}
+	if err := EvaluateSessionPolicy(base.Add(29*time.Minute), expSess, base, false, idleSess); err != nil {
+		t.Fatalf("keepSession=false must be valid at 29m idle: %v", err)
+	}
+	if err := EvaluateSessionPolicy(base.Add(30*time.Minute), expSess, base, false, idleSess); err == nil {
+		t.Fatalf("keepSession=false must expire at 30m idle")
+	} else {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != ErrCodeSessionExpired || apiErr.Message != MsgSessionExpired {
+			t.Fatalf("unexpected idle expiry error: %+v", err)
+		}
+	}
+	// Active user still hits 8h hard ceiling even without idle gap
+	if err := EvaluateSessionPolicy(base.Add(8*time.Hour), expSess, base.Add(7*time.Hour+59*time.Minute), false, idleSess); err == nil {
+		t.Fatalf("keepSession=false must expire at 8h hard ceiling")
+	}
+}
+
+func TestSetSessionCookieSessionVsPersistent(t *testing.T) {
+	// Persistent (keepSession=true) -> includes Max-Age=28800
+	recKeep := httptest.NewRecorder()
+	SetSessionCookie(recKeep, "tok_keep", 28800, false)
+	hdrKeep := recKeep.Header().Get("Set-Cookie")
+	if !strings.Contains(hdrKeep, "Max-Age=28800") || !strings.Contains(hdrKeep, "HttpOnly") {
+		t.Fatalf("expected persistent HttpOnly cookie with Max-Age=28800, got %q", hdrKeep)
+	}
+
+	// Non-persistent (keepSession=false) -> NO Max-Age or Expires (browser session cookie)
+	recSess := httptest.NewRecorder()
+	SetSessionCookie(recSess, "tok_sess", 0, false)
+	hdrSess := recSess.Header().Get("Set-Cookie")
+	if strings.Contains(hdrSess, "Max-Age=") || strings.Contains(hdrSess, "Expires=") {
+		t.Fatalf("expected session cookie without Max-Age/Expires, got %q", hdrSess)
+	}
+	if !strings.Contains(hdrSess, "HttpOnly") {
+		t.Fatalf("expected HttpOnly on session cookie, got %q", hdrSess)
 	}
 }

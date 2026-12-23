@@ -24,6 +24,12 @@ const (
 	MaxUIPreferencesBytes = 8 * 1024
 	rateLimitWindow       = 5 * time.Minute
 	rateLimitMaxRetries   = 10
+
+	KeepSessionMaxTTL     = 8 * time.Hour
+	IdleSessionTimeout    = 30 * time.Minute
+	IdleSessionTimeoutSec = 1800
+	ErrCodeSessionExpired = "session_expired"
+	MsgSessionExpired     = "Sesi berakhir, silakan login ulang"
 )
 
 var (
@@ -35,16 +41,59 @@ var (
 	}
 )
 
-// APIError carries an HTTP status code for clean API error mapping.
+// APIError carries an HTTP status code and optional machine-readable error code for clean API error mapping.
 type APIError struct {
 	Status  int
 	Message string
+	Code    string
 }
 
 func (e *APIError) Error() string { return e.Message }
 
 func errStatus(status int, msg string) error {
 	return &APIError{Status: status, Message: msg}
+}
+
+// SessionInfo describes the server-enforced expiry policy for an authenticated session.
+type SessionInfo struct {
+	KeepSession    bool      `json:"keepSession"`
+	ExpiresAt      time.Time `json:"expiresAt"`
+	IdleTimeoutSec int       `json:"idleTimeoutSec"`
+	LastSeenAt     time.Time `json:"lastSeenAt"`
+}
+
+// ComputeSessionParams derives the absolute expiry, idle timeout, and cookie MaxAge for a login session.
+func ComputeSessionParams(now time.Time, keepSession bool) (expiresAt time.Time, idleTimeoutSec int, cookieMaxAgeSec int) {
+	expiresAt = now.UTC().Add(KeepSessionMaxTTL)
+	if keepSession {
+		return expiresAt, 0, int(KeepSessionMaxTTL.Seconds())
+	}
+	return expiresAt, IdleSessionTimeoutSec, 0
+}
+
+// EvaluateSessionPolicy checks whether a session has exceeded its hard expiry or idle timeout.
+func EvaluateSessionPolicy(now, expiresAt, lastSeenAt time.Time, keepSession bool, idleTimeoutSec int) error {
+	if !now.Before(expiresAt) {
+		return &APIError{
+			Status:  http.StatusUnauthorized,
+			Message: MsgSessionExpired,
+			Code:    ErrCodeSessionExpired,
+		}
+	}
+	if !keepSession {
+		effIdle := idleTimeoutSec
+		if effIdle <= 0 {
+			effIdle = IdleSessionTimeoutSec
+		}
+		if !now.Before(lastSeenAt.Add(time.Duration(effIdle) * time.Second)) {
+			return &APIError{
+				Status:  http.StatusUnauthorized,
+				Message: MsgSessionExpired,
+				Code:    ErrCodeSessionExpired,
+			}
+		}
+	}
+	return nil
 }
 
 // User represents a sanitized Diptera account.
@@ -166,15 +215,15 @@ func (s *Store) EnsureBootstrapAdmin(ctx context.Context, cfg config.Config) err
 }
 
 // Login validates credentials, enforces sliding-window rate limiting, and issues a session.
-func (s *Store) Login(ctx context.Context, username, password, ip, userAgent string) (*User, string, time.Time, error) {
+func (s *Store) Login(ctx context.Context, username, password string, keepSession bool, ip, userAgent string) (*User, string, SessionInfo, error) {
 	cleanUser := strings.TrimSpace(username)
 	if cleanUser == "" || password == "" {
-		return nil, "", time.Time{}, errStatus(http.StatusBadRequest, "Username dan password wajib diisi")
+		return nil, "", SessionInfo{}, errStatus(http.StatusBadRequest, "Username dan password wajib diisi")
 	}
 
 	rlKey := strings.ToLower(cleanUser) + "|" + strings.TrimSpace(ip)
 	if s.isRateLimited(rlKey) {
-		return nil, "", time.Time{}, errStatus(http.StatusTooManyRequests, "Terlalu banyak percobaan login gagal. Coba lagi dalam 5 menit.")
+		return nil, "", SessionInfo{}, errStatus(http.StatusTooManyRequests, "Terlalu banyak percobaan login gagal. Coba lagi dalam 5 menit.")
 	}
 
 	var u User
@@ -192,64 +241,95 @@ func (s *Store) Login(ctx context.Context, username, password, ip, userAgent str
 	if err != nil {
 		s.recordFailure(rlKey)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, "", time.Time{}, errStatus(http.StatusUnauthorized, "Username atau password salah")
+			return nil, "", SessionInfo{}, errStatus(http.StatusUnauthorized, "Username atau password salah")
 		}
-		return nil, "", time.Time{}, fmt.Errorf("lookup user: %w", err)
+		return nil, "", SessionInfo{}, fmt.Errorf("lookup user: %w", err)
 	}
 	u.HasAvatar = hasAvatar
 
 	if !u.IsActive {
 		s.recordFailure(rlKey)
-		return nil, "", time.Time{}, errStatus(http.StatusForbidden, "Akun ini dinonaktifkan")
+		return nil, "", SessionInfo{}, errStatus(http.StatusForbidden, "Akun ini dinonaktifkan")
 	}
 	if !VerifyPassword(password, pwHash) {
 		s.recordFailure(rlKey)
-		return nil, "", time.Time{}, errStatus(http.StatusUnauthorized, "Username atau password salah")
+		return nil, "", SessionInfo{}, errStatus(http.StatusUnauthorized, "Username atau password salah")
 	}
 
 	s.clearFailures(rlKey)
 
 	rawToken, err := GenerateSessionToken()
 	if err != nil {
-		return nil, "", time.Time{}, err
+		return nil, "", SessionInfo{}, err
 	}
 	tokenHash := HashSessionToken(rawToken)
-	expiresAt := time.Now().UTC().Add(s.sessionTTL)
+	now := time.Now().UTC()
+	expiresAt, idleTimeoutSec, _ := ComputeSessionParams(now, keepSession)
 
 	const qSess = `
-		INSERT INTO sessions (token_hash, user_id, expires_at, user_agent)
-		VALUES ($1, $2, $3, $4)`
-	if _, err := s.pool.Exec(ctx, qSess, tokenHash, u.ID, expiresAt, trimStr(userAgent, 240)); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("create session: %w", err)
+		INSERT INTO sessions (token_hash, user_id, expires_at, keep_session, idle_timeout_sec, last_seen_at, user_agent)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`
+	if _, err := s.pool.Exec(ctx, qSess, tokenHash, u.ID, expiresAt, keepSession, idleTimeoutSec, now, trimStr(userAgent, 240)); err != nil {
+		return nil, "", SessionInfo{}, fmt.Errorf("create session: %w", err)
 	}
-	return &u, rawToken, expiresAt, nil
+	sess := SessionInfo{
+		KeepSession:    keepSession,
+		ExpiresAt:      expiresAt,
+		IdleTimeoutSec: idleTimeoutSec,
+		LastSeenAt:     now,
+	}
+	return &u, rawToken, sess, nil
 }
 
-// Authenticate resolves a raw session token into an active User.
+// Authenticate resolves a raw session token into an active User and refreshes last_seen_at.
 func (s *Store) Authenticate(ctx context.Context, rawToken string) (*User, error) {
+	u, _, err := s.AuthenticateSession(ctx, rawToken, true)
+	return u, err
+}
+
+// AuthenticateSession validates a session token against hard expiry and idle timeout rules.
+// When touchLastSeen is false (passive check), last_seen_at is not updated so idle expiry remains accurate.
+func (s *Store) AuthenticateSession(ctx context.Context, rawToken string, touchLastSeen bool) (*User, *SessionInfo, error) {
 	if s.pool == nil || strings.TrimSpace(rawToken) == "" {
-		return nil, errStatus(http.StatusUnauthorized, "Sesi tidak valid")
+		return nil, nil, &APIError{Status: http.StatusUnauthorized, Message: MsgSessionExpired, Code: ErrCodeSessionExpired}
 	}
 	tokenHash := HashSessionToken(rawToken)
 	var u User
+	var sess SessionInfo
 	const q = `
 		SELECT u.id, u.username, u.display_name, u.role, u.is_active,
-		       (u.avatar_data IS NOT NULL) AS has_avatar, u.avatar_updated_at, u.created_at, u.updated_at
+		       (u.avatar_data IS NOT NULL) AS has_avatar, u.avatar_updated_at, u.created_at, u.updated_at,
+		       s.expires_at, s.last_seen_at, COALESCE(s.keep_session, FALSE), COALESCE(s.idle_timeout_sec, 1800)
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = $1 AND s.expires_at > NOW() AND u.is_active = TRUE`
+		WHERE s.token_hash = $1`
 	err := s.pool.QueryRow(ctx, q, tokenHash).Scan(
 		&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.IsActive,
 		&u.HasAvatar, &u.AvatarUpdatedAt, &u.CreatedAt, &u.UpdatedAt,
+		&sess.ExpiresAt, &sess.LastSeenAt, &sess.KeepSession, &sess.IdleTimeoutSec,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errStatus(http.StatusUnauthorized, "Sesi tidak ditemukan atau sudah kedaluwarsa")
+			return nil, nil, &APIError{Status: http.StatusUnauthorized, Message: MsgSessionExpired, Code: ErrCodeSessionExpired}
 		}
-		return nil, fmt.Errorf("authenticate session: %w", err)
+		return nil, nil, fmt.Errorf("authenticate session: %w", err)
 	}
-	_, _ = s.pool.Exec(ctx, `UPDATE sessions SET last_seen_at = NOW() WHERE token_hash = $1`, tokenHash)
-	return &u, nil
+	if !u.IsActive {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash)
+		return nil, nil, &APIError{Status: http.StatusUnauthorized, Message: MsgSessionExpired, Code: ErrCodeSessionExpired}
+	}
+
+	now := time.Now().UTC()
+	if err := EvaluateSessionPolicy(now, sess.ExpiresAt, sess.LastSeenAt, sess.KeepSession, sess.IdleTimeoutSec); err != nil {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash)
+		return nil, nil, err
+	}
+
+	if touchLastSeen {
+		_, _ = s.pool.Exec(ctx, `UPDATE sessions SET last_seen_at = NOW() WHERE token_hash = $1`, tokenHash)
+		sess.LastSeenAt = now
+	}
+	return &u, &sess, nil
 }
 
 // Logout deletes a session token.

@@ -66,6 +66,15 @@ func TestHealthzAndSecurityHeaders(t *testing.T) {
 	if body["ok"] != true || body["service"] != "mecoptera" {
 		t.Fatalf("unexpected healthz body: %v", body)
 	}
+	statsObj, ok := body["stats"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected stats object in healthz body, got %T (%v)", body["stats"], body["stats"])
+	}
+	for _, key := range []string{"workspaces", "pipelineStages", "aiStages", "activeGpuHosts"} {
+		if _, exists := statsObj[key]; !exists {
+			t.Fatalf("missing stats.%s in healthz response: %v", key, statsObj)
+		}
+	}
 
 	cfgTLS := config.Load()
 	cfgTLS.StaticDir = ""

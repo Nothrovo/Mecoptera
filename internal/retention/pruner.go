@@ -222,7 +222,11 @@ func (p *Pruner) RunOnce(ctx context.Context, overrideDays int) (PruneResult, er
 	if p.db != nil && p.db.Core() != nil {
 		corePool = p.db.Core()
 	}
-	tag3, err := corePool.Exec(ctx, `DELETE FROM sessions WHERE expires_at < NOW()`)
+	tag3, err := corePool.Exec(ctx, `
+		DELETE FROM sessions
+		WHERE expires_at < NOW()
+		   OR (COALESCE(keep_session, FALSE) = FALSE
+		       AND last_seen_at + make_interval(secs => GREATEST(COALESCE(idle_timeout_sec, 1800), 60)) < NOW())`)
 	if err != nil {
 		return res, err
 	}

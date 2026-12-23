@@ -1,10 +1,15 @@
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+export const SESSION_EXPIRED_EVENT = 'mecoptera:session-expired';
+export const DEFAULT_SESSION_EXPIRED_MSG = 'Sesi berakhir, silakan login ulang';
+
 export class APIError extends Error {
   status: number;
-  constructor(status: number, message: string, options?: ErrorOptions) {
+  code?: string;
+  constructor(status: number, message: string, options?: ErrorOptions & { code?: string }) {
     super(message, options);
     this.status = status;
+    this.code = options?.code;
   }
 }
 
@@ -77,8 +82,20 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
     }
   }
   if (!res.ok) {
-    const errObj = data as { error?: string; message?: string };
-    throw new APIError(res.status, errObj.error || errObj.message || `HTTP ${res.status}`);
+    const errObj = data as { error?: string; message?: string; code?: string };
+    const message = errObj.error || errObj.message || `HTTP ${res.status}`;
+    if (
+      res.status === 401 &&
+      errObj.code === 'session_expired' &&
+      !path.startsWith('/api/auth/login')
+    ) {
+      window.dispatchEvent(
+        new CustomEvent(SESSION_EXPIRED_EVENT, {
+          detail: { message: errObj.error || DEFAULT_SESSION_EXPIRED_MSG },
+        }),
+      );
+    }
+    throw new APIError(res.status, message, { code: errObj.code });
   }
   return data as T;
 }
@@ -131,11 +148,26 @@ export interface WorkspaceSummary {
   tenantCount: number;
 }
 
+export interface AuthSessionInfo {
+  keepSession: boolean;
+  expiresAt: string;
+  idleTimeoutSec: number;
+  lastSeenAt?: string;
+}
+
+export interface HealthzStats {
+  workspaces: number;
+  pipelineStages: number;
+  aiStages: number;
+  activeGpuHosts: number;
+}
+
 export interface HealthzResponse {
   ok: boolean;
   service: string;
   db: string;
   sandboxMode: boolean;
+  stats?: HealthzStats;
 }
 
 export interface MetaResponse {
@@ -760,7 +792,10 @@ export const fetchMeta = () => request<MetaResponse>('/api/v3/meta');
 
 // ---------- Auth ----------
 
-export const getAuthMe = () => request<{ ok: boolean; authEnabled: boolean; user?: AuthUser }>('/api/auth/me');
+export const getAuthMe = (opts?: { passive?: boolean }) =>
+  request<{ ok: boolean; authEnabled: boolean; user?: AuthUser; session?: AuthSessionInfo | null }>(
+    opts?.passive ? '/api/auth/me?passive=1' : '/api/auth/me',
+  );
 
 export interface UserUIPreferencesPayload {
   workspaceThemes?: unknown;
@@ -775,10 +810,10 @@ export const saveUIPreferences = (preferences: UserUIPreferencesPayload) =>
     method: 'PUT',
     body: JSON.stringify({ preferences }),
   });
-export const login = (username: string, password: string) =>
-  request<{ ok: boolean; user: AuthUser }>('/api/auth/login', {
+export const login = (username: string, password: string, keepSession = false) =>
+  request<{ ok: boolean; user: AuthUser; expiresAt?: string; session?: AuthSessionInfo }>('/api/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, keepSession }),
   });
 export const logout = () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
 export interface UserDirectoryItem {

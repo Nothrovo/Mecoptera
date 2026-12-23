@@ -42,7 +42,11 @@ func writeError(w http.ResponseWriter, err error) {
 	}
 	var apiErr *auth.APIError
 	if errors.As(err, &apiErr) {
-		writeJSON(w, apiErr.Status, map[string]string{"error": apiErr.Message})
+		payload := map[string]string{"error": apiErr.Message}
+		if apiErr.Code != "" {
+			payload["code"] = apiErr.Code
+		}
+		writeJSON(w, apiErr.Status, payload)
 		return
 	}
 	log.Printf("[ERROR] internal API error: %v", err)

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -12,7 +13,10 @@ const SessionCookieName = "diptera_session"
 
 type contextKey string
 
-const userContextKey contextKey = "diptera_auth_user"
+const (
+	userContextKey    contextKey = "diptera_auth_user"
+	sessionContextKey contextKey = "diptera_auth_session"
+)
 
 // UserFromContext retrieves the authenticated user attached by RequireAuth.
 func UserFromContext(ctx context.Context) *User {
@@ -21,6 +25,15 @@ func UserFromContext(ctx context.Context) *User {
 	}
 	u, _ := ctx.Value(userContextKey).(*User)
 	return u
+}
+
+// SessionFromContext retrieves the authenticated session policy metadata attached by RequireAuth.
+func SessionFromContext(ctx context.Context) *SessionInfo {
+	if ctx == nil {
+		return nil
+	}
+	s, _ := ctx.Value(sessionContextKey).(*SessionInfo)
+	return s
 }
 
 // ExtractSessionToken reads the session token from Cookie or Authorization Bearer header.
@@ -39,16 +52,21 @@ func ExtractSessionToken(r *http.Request) string {
 }
 
 // SetSessionCookie writes an HttpOnly SameSite=Lax cookie for the issued session token.
+// When maxAgeSec == 0, MaxAge and Expires are omitted so the browser treats it as a session cookie
+// that clears automatically when the browser closes.
 func SetSessionCookie(w http.ResponseWriter, token string, maxAgeSec int, secure bool) {
-	http.SetCookie(w, &http.Cookie{
+	cookie := &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   maxAgeSec,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   secure,
-	})
+	}
+	if maxAgeSec > 0 {
+		cookie.MaxAge = maxAgeSec
+	}
+	http.SetCookie(w, cookie)
 }
 
 // ClearSessionCookie expires the session cookie immediately.
@@ -65,7 +83,8 @@ func ClearSessionCookie(w http.ResponseWriter, secure bool) {
 }
 
 // RequireAuth enforces session authentication (or injects local admin if authEnabled=false).
-func RequireAuth(store *Store, authEnabled bool) func(http.Handler) http.Handler {
+func RequireAuth(store *Store, authEnabled bool, cookieSecure ...bool) func(http.Handler) http.Handler {
+	secure := len(cookieSecure) > 0 && cookieSecure[0]
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !authEnabled {
@@ -82,15 +101,24 @@ func RequireAuth(store *Store, authEnabled bool) func(http.Handler) http.Handler
 
 			tok := ExtractSessionToken(r)
 			if tok == "" {
-				writeAuthError(w, http.StatusUnauthorized, "Autentikasi diperlukan")
+				writeAuthError(w, http.StatusUnauthorized, "Autentikasi diperlukan", "")
 				return
 			}
-			u, err := store.Authenticate(r.Context(), tok)
+			touchLastSeen := !(r.Method == http.MethodGet && r.URL.Path == "/api/auth/me" && r.URL.Query().Get("passive") == "1")
+			u, sess, err := store.AuthenticateSession(r.Context(), tok, touchLastSeen)
 			if err != nil {
-				writeAuthError(w, http.StatusUnauthorized, "Sesi tidak valid atau kedaluwarsa")
+				ClearSessionCookie(w, secure)
+				var apiErr *APIError
+				if errors.As(err, &apiErr) {
+					writeAuthError(w, apiErr.Status, apiErr.Message, apiErr.Code)
+					return
+				}
+				writeAuthError(w, http.StatusUnauthorized, MsgSessionExpired, ErrCodeSessionExpired)
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey, u)))
+			ctx := context.WithValue(r.Context(), userContextKey, u)
+			ctx = context.WithValue(ctx, sessionContextKey, sess)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
@@ -100,19 +128,23 @@ func RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u := UserFromContext(r.Context())
 		if u == nil {
-			writeAuthError(w, http.StatusUnauthorized, "Autentikasi diperlukan")
+			writeAuthError(w, http.StatusUnauthorized, "Autentikasi diperlukan", "")
 			return
 		}
 		if u.Role != "admin" {
-			writeAuthError(w, http.StatusForbidden, "Hak akses Admin diperlukan")
+			writeAuthError(w, http.StatusForbidden, "Hak akses Admin diperlukan", "")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func writeAuthError(w http.ResponseWriter, status int, msg string) {
+func writeAuthError(w http.ResponseWriter, status int, msg, code string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	payload := map[string]string{"error": msg}
+	if code != "" {
+		payload["code"] = code
+	}
+	_ = json.NewEncoder(w).Encode(payload)
 }

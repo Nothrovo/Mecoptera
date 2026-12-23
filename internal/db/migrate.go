@@ -118,8 +118,12 @@ func runCoreMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 			expires_at TIMESTAMPTZ NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-			user_agent TEXT
+			user_agent TEXT,
+			keep_session BOOLEAN NOT NULL DEFAULT FALSE,
+			idle_timeout_sec INTEGER NOT NULL DEFAULT 1800
 		);
+		ALTER TABLE sessions ADD COLUMN IF NOT EXISTS keep_session BOOLEAN NOT NULL DEFAULT FALSE;
+		ALTER TABLE sessions ADD COLUMN IF NOT EXISTS idle_timeout_sec INTEGER NOT NULL DEFAULT 1800;
 		CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions (user_id);
 		CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions (expires_at);
 		CREATE TABLE IF NOT EXISTS user_streak_stats (

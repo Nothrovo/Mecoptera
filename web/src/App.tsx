@@ -23,6 +23,7 @@ import { createEmptyDraft, loadDrafts, saveDrafts } from './lib/draftsDb';
 import { useI18n } from './lib/i18n';
 import { useAppRouter } from './lib/router';
 import { useDipteraSSE, type SSEApprovalNotification } from './lib/sse';
+import { useSessionGuard } from './lib/useSessionGuard';
 import {
   DEFAULT_WORKSPACE_APPEARANCE,
   applyWorkspaceAppearanceToDOM,
@@ -142,6 +143,7 @@ export function App() {
   const [inspectIP, setInspectIP] = useState<string | null>(null);
   const [actorInitialQuery, setActorInitialQuery] = useState<string>(() => route.query ?? '');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const seenNotifRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
@@ -244,7 +246,7 @@ export function App() {
 
   const authQ = useQuery({
     queryKey: ['auth-me'],
-    queryFn: getAuthMe,
+    queryFn: () => getAuthMe(),
     retry: false,
   });
 
@@ -448,9 +450,30 @@ export function App() {
     [pushToast, setActiveNav, tx],
   );
 
+  const handleSessionExpired = useCallback(
+    (message: string) => {
+      cancelPendingPrefSave();
+      setActiveAppearanceUser(null);
+      setReducedEffects(readOSReducedMotion());
+      applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
+      clearLiveConsoleEntries();
+      setSessionNotice(message || 'Sesi berakhir, silakan login ulang');
+      qc.clear();
+      void qc.invalidateQueries({ queryKey: ['auth-me'] });
+    },
+    [cancelPendingPrefSave, qc, theme],
+  );
+
+  useSessionGuard({
+    enabled: isAuthenticated && (authQ.data?.authEnabled ?? true),
+    session: authQ.data?.session ?? null,
+    onExpired: handleSessionExpired,
+  });
+
   const handleLogout = async () => {
     cancelPendingPrefSave();
     await logout();
+    setSessionNotice(null);
     setActiveAppearanceUser(null);
     setReducedEffects(readOSReducedMotion());
     applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
@@ -472,20 +495,21 @@ export function App() {
 
   if (!user) {
     return (
-      <>
-        <GlacierSnowCanvas enabled={!reducedEffects} />
-        <LoginView
-          theme={theme}
-          onToggleTheme={handleToggleTheme}
-          healthStatus={{
-            status: healthQ.isError ? 'offline' : healthQ.isLoading ? 'checking' : 'online',
-            sandboxMode: healthQ.data?.sandboxMode ?? false,
-          }}
-          onSuccess={() => {
-            void qc.invalidateQueries({ queryKey: ['auth-me'] });
-          }}
-        />
-      </>
+      <LoginView
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        sessionNotice={sessionNotice}
+        onDismissSessionNotice={() => setSessionNotice(null)}
+        healthStatus={{
+          status: healthQ.isError ? 'offline' : healthQ.isLoading ? 'checking' : 'online',
+          sandboxMode: healthQ.data?.sandboxMode ?? false,
+          stats: healthQ.data?.stats,
+        }}
+        onSuccess={() => {
+          setSessionNotice(null);
+          void qc.invalidateQueries({ queryKey: ['auth-me'] });
+        }}
+      />
     );
   }
 

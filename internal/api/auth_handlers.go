@@ -19,15 +19,16 @@ func handleLogin(deps Dependencies) http.HandlerFunc {
 			return
 		}
 		var body struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
+			Username    string `json:"username"`
+			Password    string `json:"password"`
+			KeepSession bool   `json:"keepSession"`
 		}
 		if err := decodeJSON(w, r, &body, defaultMaxBodyBytes); err != nil {
 			writeError(w, err)
 			return
 		}
 		ip := clientIP(r, deps.Config.TrustProxy)
-		user, token, expiresAt, err := deps.Auth.Login(r.Context(), body.Username, body.Password, ip, r.UserAgent())
+		user, token, sess, err := deps.Auth.Login(r.Context(), body.Username, body.Password, body.KeepSession, ip, r.UserAgent())
 		if err != nil {
 			if deps.Audit != nil {
 				_ = deps.Audit.Record(r.Context(), audit.Entry{
@@ -43,11 +44,11 @@ func handleLogin(deps Dependencies) http.HandlerFunc {
 			return
 		}
 
-		maxAge := deps.Config.SessionTTLHours * 3600
-		if maxAge <= 0 {
-			maxAge = 7 * 24 * 3600
+		cookieMaxAge := 0
+		if body.KeepSession {
+			cookieMaxAge = int(auth.KeepSessionMaxTTL.Seconds())
 		}
-		auth.SetSessionCookie(w, token, maxAge, deps.Config.CookieSecure)
+		auth.SetSessionCookie(w, token, cookieMaxAge, deps.Config.CookieSecure)
 		if deps.Audit != nil {
 			_ = deps.Audit.Record(r.Context(), audit.Entry{
 				ActorID:      user.ID,
@@ -62,7 +63,8 @@ func handleLogin(deps Dependencies) http.HandlerFunc {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"user":      user,
-			"expiresAt": expiresAt,
+			"expiresAt": sess.ExpiresAt,
+			"session":   sess,
 		})
 	}
 }
@@ -82,10 +84,12 @@ func handleLogout(deps Dependencies) http.HandlerFunc {
 func handleAuthMe(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := auth.UserFromContext(r.Context())
+		session := auth.SessionFromContext(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"authEnabled": deps.Config.AuthEnabled,
 			"user":        user,
+			"session":     session,
 		})
 	}
 }
