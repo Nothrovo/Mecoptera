@@ -14,7 +14,6 @@ import {
 import { useState, type FormEvent } from 'react';
 import { login, type AuthUser } from '../../lib/api';
 import { LanguageToggle, useI18n } from '../../lib/i18n';
-import { MecopteraIcon } from '../ui/BrandIcons';
 
 export interface LoginPanelHealth {
   status: 'checking' | 'online' | 'offline';
@@ -85,9 +84,13 @@ export function LoginFormPanel({
       {/* Top Bar: Brand + Live Status + Controls */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[var(--ws-accent-soft)] border border-[var(--ws-accent-line)] flex items-center justify-center text-[var(--ws-accent-text)] shrink-0">
-            <MecopteraIcon className="w-5 h-5" />
-          </div>
+          <img
+            src="/mecoptera-logo.png"
+            alt="Mecoptera"
+            width={36}
+            height={36}
+            className="w-9 h-9 object-contain shrink-0"
+          />
           <span className="font-display text-sm font-bold tracking-[0.16em] uppercase text-[var(--text)] truncate">
             MECOPTERA
           </span>

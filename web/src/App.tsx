@@ -486,8 +486,15 @@ export function App() {
     return (
       <>
         <GlacierSnowCanvas enabled={!reducedEffects} />
-        <div className="min-h-dvh bg-transparent flex items-center justify-center text-xs font-mono-tabular text-[var(--muted)]">
-          {tx('Memuat sesi Mecoptera...', 'Loading Mecoptera session...')}
+        <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center gap-3 text-xs font-mono-tabular text-[var(--muted)]">
+          <img
+            src="/mecoptera-logo.png"
+            alt="Mecoptera"
+            width={44}
+            height={44}
+            className="w-11 h-11 object-contain"
+          />
+          <span>{tx('Memuat sesi Mecoptera...', 'Loading Mecoptera session...')}</span>
         </div>
       </>
     );

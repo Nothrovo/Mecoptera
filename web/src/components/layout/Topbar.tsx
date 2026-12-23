@@ -1,7 +1,6 @@
 import { LogOut, Moon, Search, Sun } from 'lucide-react';
 import { avatarUrlForUser, type AuthUser } from '../../lib/api';
 import { LanguageToggle, useI18n } from '../../lib/i18n';
-import { MecopteraIcon } from '../ui/BrandIcons';
 import { UserAvatar } from '../ui/Primitives';
 
 export type ThemeMode = 'light' | 'dark';
@@ -47,11 +46,17 @@ export function Topbar({
           className="inline-flex items-center gap-2.5 px-2 py-1.5 -ml-2 rounded-lg hover:bg-[var(--surface-hover)] transition-colors group"
         >
           <span
-            className={`w-8 h-8 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] flex items-center justify-center shrink-0 transition-all duration-200 group-active:scale-90 ${
+            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all duration-200 group-active:scale-90 ${
               sidebarOpen ? '' : 'ring-2 ring-[var(--ws-accent-line)]'
             }`}
           >
-            <MecopteraIcon className="w-5 h-5 transition-transform duration-200 group-hover:scale-105" />
+            <img
+              src="/mecoptera-logo.png"
+              alt="Mecoptera"
+              width={32}
+              height={32}
+              className="w-8 h-8 object-contain transition-transform duration-200 group-hover:scale-105"
+            />
           </span>
           <span className="text-base font-bold tracking-tight text-[var(--text)] font-display">Mecoptera</span>
         </button>

@@ -28,20 +28,6 @@ const NAV_TO_PATH: Record<NavKey, string> = {
   settings: '/pengaturan',
 };
 
-const NAV_TITLES: Record<NavKey, string> = {
-  queue: 'Antrian',
-  history: 'Riwayat',
-  approvals: 'Approval',
-  email: 'Kirim Email',
-  recommendations: 'Library Saran',
-  stats: 'Statistik',
-  wazuh: 'Wazuh Hit',
-  actors: 'Cari Actor',
-  studio: 'Pipeline Studio',
-  console: 'Konsol & Health',
-  settings: 'Pengaturan',
-};
-
 const PATH_TO_NAV: Record<string, NavKey> = {
   '/': 'queue',
   '/antrian': 'queue',
@@ -201,8 +187,9 @@ export function useAppRouter() {
   );
 
   useEffect(() => {
-    const titlePrefix = NAV_TITLES[route.nav] || 'Mecoptera';
-    document.title = `${titlePrefix} — Mecoptera`;
+    if (document.title !== 'Mecoptera') {
+      document.title = 'Mecoptera';
+    }
   }, [route.nav]);
 
   useEffect(() => {
