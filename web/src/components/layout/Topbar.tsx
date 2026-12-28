@@ -1,4 +1,4 @@
-import { LogOut, Moon, Search, Sun } from 'lucide-react';
+import { AlertCircle, LogOut, Moon, Search, Sun } from 'lucide-react';
 import { avatarUrlForUser, type AuthUser } from '../../lib/api';
 import { LanguageToggle, useI18n } from '../../lib/i18n';
 import { UserAvatar } from '../ui/Primitives';
@@ -18,6 +18,9 @@ interface TopbarProps {
   onOpenAccount: () => void;
   onOpenQuickSearch: () => void;
   onLogout: () => void;
+  openRejectionCount?: number;
+  rejectionBannerHidden?: boolean;
+  onClickOpenRejections?: () => void;
 }
 
 export function Topbar({
@@ -32,6 +35,9 @@ export function Topbar({
   onOpenAccount,
   onOpenQuickSearch,
   onLogout,
+  openRejectionCount = 0,
+  rejectionBannerHidden = false,
+  onClickOpenRejections,
 }: TopbarProps) {
   const { tx } = useI18n();
   return (
@@ -69,6 +75,18 @@ export function Topbar({
       </div>
 
       <div className="flex items-center gap-2">
+        {openRejectionCount > 0 && rejectionBannerHidden && onClickOpenRejections && (
+          <button
+            type="button"
+            onClick={onClickOpenRejections}
+            title={tx('Lihat notifikasi approval ditolak', 'View rejected approval notifications')}
+            className="h-[36px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-xs font-semibold font-mono-tabular text-[var(--rose)] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--rose)] transition-opacity"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>{openRejectionCount} {tx('Ditolak', 'Rejected')}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenQuickSearch}

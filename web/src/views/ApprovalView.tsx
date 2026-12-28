@@ -54,6 +54,7 @@ import {
 import { copyToClipboard } from '../lib/clipboard';
 import { resolveCaseAttackerIPs } from '../lib/markdown';
 import { buildIrisCaseUrl, formatIrisID } from '../lib/numbering';
+import { formatDurationCompact, formatTimestampWIB } from '../lib/timing';
 import type { SSERevisionProgress } from '../lib/sse';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { useI18n } from '../lib/i18n';
@@ -138,7 +139,7 @@ export function ApprovalView({
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const { tx, locale } = useI18n();
+  const { tx, locale, lang } = useI18n();
   const qc = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<ApprovalStatusTab>(() => normalizeApprovalStatusTab(initialStatus));
   const [searchQ, setSearchQ] = useState('');
@@ -245,6 +246,8 @@ export function ApprovalView({
 
   useEffect(() => {
     if (initialApprovalId) {
+      creatorTouchedRef.current = true;
+      setCreatorFilter('all');
       setSelectedId(initialApprovalId);
     }
   }, [initialApprovalId]);
@@ -484,7 +487,7 @@ export function ApprovalView({
     enabled: Boolean(activeId),
     staleTime: (q) => {
       const st = q.state.data?.approval?.status;
-      return st === 'pending' || st === 'revising' ? 15_000 : 5 * 60_000;
+      return st === 'pending' || st === 'revising' || st === 'rejected' || st === 'denied' ? 15_000 : 5 * 60_000;
     },
     gcTime: 15 * 60_000,
     refetchOnWindowFocus: false,
@@ -867,9 +870,13 @@ export function ApprovalView({
       return <div className="p-8 text-center text-xs font-mono-tabular text-[var(--muted)]">{tx('Memuat detail laporan...', 'Loading report details...')}</div>;
     }
     if (!detail) return null;
-    const isActionable = detail.status === 'pending' || detail.status === 'expired' || detail.status === 'expired_preserved';
+    const isRejectedStatus = detail.status === 'rejected' || detail.status === 'denied';
     const isExpiredStatus = detail.status === 'expired' || detail.status === 'expired_preserved';
+    const canApproveDirectly = detail.status === 'pending' || isExpiredStatus;
+    const canEditOrRevise = canApproveDirectly || isRejectedStatus;
     const isOwnCase = Boolean(currentUserId && detail.createdByUserId && detail.createdByUserId === currentUserId);
+    const toApprovalLabel = formatDurationCompact(detail.toApprovalMs, lang);
+    const totalDurLabel = formatDurationCompact(detail.totalDurationMs, lang);
     const curClassification = String(detail.data?.classification || detail.data?.lockedClassification || 'True Positive');
     const pdfPreviewLink = reportPdfUrl('approval', detail.id, false);
     const docxDownloadLink = reportDocxUrl('approval', detail.id);
@@ -905,6 +912,22 @@ export function ApprovalView({
                         </span>
                       )}
                       {detail.deadlineAt && <span>· Deadline: {new Date(detail.deadlineAt).toLocaleString(locale)}</span>}
+                      {toApprovalLabel && (
+                        <span
+                          title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(detail.submittedAt, locale)} → ${tx('Siap Approval', 'Approval Ready')}: ${formatTimestampWIB(detail.approvalReadyAt, locale)}`}
+                          className="text-[var(--text-2)]"
+                        >
+                          · {tx('Proses → Approval', 'Submit → Approval')}: <strong className="text-[var(--text)]">{toApprovalLabel}</strong>
+                        </span>
+                      )}
+                      {totalDurLabel && (
+                        <span
+                          title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(detail.submittedAt, locale)} → ${tx('Selesai Akhir', 'Completed')}: ${formatTimestampWIB(detail.completedAt, locale)}`}
+                          className="text-[var(--text-2)]"
+                        >
+                          · {tx('Total', 'Total')}: <strong className="text-[var(--text)]">{totalDurLabel}</strong>
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -921,7 +944,7 @@ export function ApprovalView({
                         IRIS {formatIrisID(detail.irisCaseId)}
                       </a>
                     )}
-                    {isActionable && !editing && (
+                    {canEditOrRevise && !editing && (
                       <select
                         value={curClassification.toLowerCase().includes('false') ? 'False Positive' : 'True Positive'}
                         disabled={quickClsMut.isPending}
@@ -977,7 +1000,7 @@ export function ApprovalView({
                       </button>
                     </div>
 
-                    {isActionable && (
+                    {canEditOrRevise && (
                       <>
                         <button
                           type="button"
@@ -1128,20 +1151,31 @@ export function ApprovalView({
             </div>
           )}
 
-          {isActionable && isOwnCase && (
+          {canEditOrRevise && isOwnCase && (
             <div className="px-3 py-2 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-xs text-[var(--amber)] flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Case ini dibuat oleh Anda sendiri — sebaiknya di-review dan disetujui oleh analis lain.</span>
+              <span>{tx('Case ini dibuat oleh Anda sendiri — sebaiknya di-review dan disetujui oleh analis lain.', 'This case was created by you — it should be reviewed and approved by another analyst.')}</span>
             </div>
           )}
 
-          {!isActionable && (detail.decidedBy || detail.reason) && (
-            <div className="px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-xs text-[var(--text-2)] flex flex-wrap items-center justify-between gap-2">
+          {(!canApproveDirectly || isRejectedStatus) && (detail.decidedBy || detail.reason) && (
+            <div
+              className={`px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                isRejectedStatus
+                  ? 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
+                  : 'border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]'
+              }`}
+            >
               <span>
-                Keputusan oleh <strong>{detail.decidedBy || '-'}</strong>
-                {detail.decidedAt && ` pada ${new Date(detail.decidedAt).toLocaleString('id-ID')} WIB`}
+                {isRejectedStatus ? tx('Ditolak oleh', 'Rejected by') : tx('Keputusan oleh', 'Decision by')}{' '}
+                <strong>{detail.decidedBy || '-'}</strong>
+                {detail.decidedAt && ` ${tx('pada', 'on')} ${new Date(detail.decidedAt).toLocaleString(locale)} WIB`}
               </span>
-              {detail.reason && <span className="font-mono-tabular text-[var(--muted)]">Catatan: {detail.reason}</span>}
+              {detail.reason && (
+                <span className={`font-mono-tabular ${isRejectedStatus ? 'text-[var(--text)] font-medium' : 'text-[var(--muted)]'}`}>
+                  {tx('Catatan', 'Reason')}: {detail.reason}
+                </span>
+              )}
             </div>
           )}
 
@@ -1270,7 +1304,7 @@ export function ApprovalView({
                   }
                 : null;
           const pct = activeProg ? Math.max(0, Math.min(100, Math.round(activeProg.percent))) : 0;
-          if (!isActionable && !activeProg) return null;
+          if (!canEditOrRevise && !activeProg) return null;
 
           return (
             <div className="p-4 border-t border-[var(--line)] bg-[var(--surface-2)] space-y-2.5 shrink-0">
@@ -1279,12 +1313,24 @@ export function ApprovalView({
                   Case ini melewati batas deadline (Kedaluwarsa). IRIS case tidak dihapus otomatis — Anda masih dapat menyetujui, menolak, merevisi, atau menghapusnya manual via Hapus Case (3FA).
                 </div>
               )}
-              {isActionable && (
+              {isRejectedStatus && (
+                <div className="px-3 py-2 rounded-lg border border-[var(--amber-line)] bg-[var(--amber-bg)] text-xs text-[var(--amber)]">
+                  {tx(
+                    'Case berstatus Ditolak wajib kembali ke Pending sebelum dapat disetujui & dikirim. Setelah perbaikan (Edit Inline / Library Saran), klik Ajukan ke Pending atau jalankan Revisi AI.',
+                    'Rejected cases must return to Pending before they can be approved & sent. After edits (Inline Edit / Rec Library), click Submit to Pending or run AI Revise.',
+                  )}
+                </div>
+              )}
+              {canEditOrRevise && (
                 <input
                   type="text"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder={tx('Catatan penolakan atau ringkasan alasan (opsional saat menyetujui)...', 'Rejection note or reason summary (optional when approving)...')}
+                  placeholder={
+                    isRejectedStatus
+                      ? tx('Catatan perbaikan untuk diajukan ke Pending, atau pembaruan alasan penolakan...', 'Revision note when submitting back to Pending, or updated rejection reason...')
+                      : tx('Catatan penolakan atau ringkasan alasan (opsional saat menyetujui)...', 'Rejection note or reason summary (optional when approving)...')
+                  }
                   className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs"
                 />
               )}
@@ -1325,20 +1371,20 @@ export function ApprovalView({
                 </div>
               )}
 
-              {isActionable && (
+              {canEditOrRevise && (
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <button
                     type="button"
-                    disabled={decideMut.isPending}
+                    disabled={decideMut.isPending || reopenMut.isPending}
                     onClick={() => decideMut.mutate({ decision: 'reject', reviseWithAi: false })}
-                    className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--rose-line)] bg-[var(--surface)] text-[var(--rose)] hover:bg-[var(--rose-bg)] text-xs font-semibold"
+                    className="h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[var(--rose-line)] bg-[var(--surface)] text-[var(--rose)] hover:bg-[var(--rose-bg)] text-xs font-semibold disabled:opacity-50"
                   >
                     <XCircle className="w-3.5 h-3.5" />
-                    {tx('Tolak', 'Reject')}
+                    {isRejectedStatus ? tx('Perbarui Tolak', 'Update Rejection') : tx('Tolak', 'Reject')}
                   </button>
                   <button
                     type="button"
-                    disabled={decideMut.isPending || detail.sourceEngine === 'diptera'}
+                    disabled={decideMut.isPending || reopenMut.isPending || detail.sourceEngine === 'diptera'}
                     title={
                       detail.sourceEngine === 'diptera'
                         ? tx('Revisi AI hanya untuk case Mecoptera', 'AI Revision is only available for Mecoptera cases')
@@ -1354,15 +1400,28 @@ export function ApprovalView({
                         ? tx(`Revisi AI (${revisionSections.length} seksi)`, `AI Revise (${revisionSections.length} sections)`)
                         : tx('Revisi AI', 'AI Revise')}
                   </button>
-                  <button
-                    type="button"
-                    disabled={decideMut.isPending}
-                    onClick={() => decideMut.mutate({ decision: 'approve' })}
-                    className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--green)] text-white text-xs font-semibold hover:opacity-90"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {decideMut.isPending && !decideMut.variables?.reviseWithAi ? tx('Memproses...', 'Processing...') : tx('Setujui & Kirim', 'Approve & Send')}
-                  </button>
+                  {isRejectedStatus ? (
+                    <button
+                      type="button"
+                      disabled={decideMut.isPending || reopenMut.isPending}
+                      onClick={() => reopenMut.mutate({ id: detail.id, note: reason.trim() })}
+                      title={tx('Pindahkan case ke Pending agar dapat ditinjau & disetujui ulang (tidak langsung mengirim)', 'Move case back to Pending for re-review & approval (does not send directly)')}
+                      className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                    >
+                      <RotateCcw className={`w-3.5 h-3.5 ${reopenMut.isPending ? 'animate-spin' : ''}`} />
+                      {reopenMut.isPending ? tx('Memindahkan...', 'Moving...') : tx('Ajukan ke Pending', 'Submit to Pending')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={decideMut.isPending}
+                      onClick={() => decideMut.mutate({ decision: 'approve' })}
+                      className="h-[38px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--green)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {decideMut.isPending && !decideMut.variables?.reviseWithAi ? tx('Memproses...', 'Processing...') : tx('Setujui & Kirim', 'Approve & Send')}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1833,8 +1892,22 @@ export function ApprovalView({
                             {a.deadlineAt ? `${new Date(a.deadlineAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB` : '-'}
                           </span>
                         </div>
-                        <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <SourceEngineBadge engine={a.sourceEngine} id={a.jobId || a.id} compact />
+                          {(a.toApprovalMs !== undefined || a.totalDurationMs !== undefined) && (
+                            <span className="text-[11px] font-mono-tabular text-[var(--muted)] flex items-center gap-1.5">
+                              {a.toApprovalMs !== undefined && (
+                                <span title={tx('Waktu submit sampai siap approval', 'Time from submit to approval ready')}>
+                                  {tx('Proses', 'Proc')} {formatDurationCompact(a.toApprovalMs, lang)}
+                                </span>
+                              )}
+                              {a.totalDurationMs !== undefined && (
+                                <span title={tx('Waktu total submit sampai selesai akhir', 'Total time from submit to completion')}>
+                                  · {tx('Total', 'Total')} {formatDurationCompact(a.totalDurationMs, lang)}
+                                </span>
+                              )}
+                            </span>
+                          )}
                         </div>
                       </button>
                     );

@@ -5,7 +5,7 @@ import { LoginView } from './components/auth/LoginView';
 import { ActorQuickDrawer } from './components/drawers/ActorQuickDrawer';
 import { RunInspectorDrawer } from './components/drawers/RunInspectorDrawer';
 import { CommandPalette } from './components/layout/CommandPalette';
-import { RejectionBanner } from './components/layout/RejectionBanner';
+import { RejectionBanner, rejectionDismissToken } from './components/layout/RejectionBanner';
 import { Sidebar, type NavKey } from './components/layout/Sidebar';
 import { Topbar, type ThemeMode, type WorkspaceKey } from './components/layout/Topbar';
 import { GlacierSnowCanvas } from './components/ui/GlacierSnowCanvas';
@@ -15,6 +15,7 @@ import {
   fetchMeta,
   getAuthMe,
   getUIPreferences,
+  listRejections,
   logout,
   saveUIPreferences,
 } from './lib/api';
@@ -52,6 +53,26 @@ const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ de
 const THEME_STORAGE_KEY = 'diptera.theme.v1';
 const SIDEBAR_STORAGE_KEY = 'diptera.sidebar.open.v1';
 const REDUCED_EFFECTS_STORAGE_PREFIX = 'mecoptera.ui.reducedEffects.v2:';
+const DISMISSED_REJECTIONS_STORAGE_PREFIX = 'mecoptera.ui.dismissedRejections.v1:';
+
+function readDismissedRejections(userId: string): string[] {
+  try {
+    const raw = sessionStorage.getItem(`${DISMISSED_REJECTIONS_STORAGE_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDismissedRejections(userId: string, tokens: string[]): void {
+  try {
+    sessionStorage.setItem(`${DISMISSED_REJECTIONS_STORAGE_PREFIX}${userId}`, JSON.stringify(tokens));
+  } catch {
+    // ignore storage restriction
+  }
+}
 
 function readOSReducedMotion(): boolean {
   try {
@@ -144,6 +165,7 @@ export function App() {
   const [actorInitialQuery, setActorInitialQuery] = useState<string>(() => route.query ?? '');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [dismissedRejectionKeys, setDismissedRejectionKeys] = useState<string[]>([]);
   const seenNotifRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
@@ -285,9 +307,11 @@ export function App() {
     if (!currentUserId) {
       const osReduced = readOSReducedMotion();
       setReducedEffects(osReduced);
+      setDismissedRejectionKeys([]);
       applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
     } else {
       setReducedEffects(readUserReducedEffects(currentUserId));
+      setDismissedRejectionKeys(readDismissedRejections(currentUserId));
     }
     return () => {
       cancelPendingPrefSave();
@@ -368,7 +392,10 @@ export function App() {
       const openApproval = ev.approvalId
         ? () => {
             if (wsTarget) setWorkspace(wsTarget);
-            navigate('approvals', { approvalId: ev.approvalId });
+            navigate('approvals', {
+              approvalId: ev.approvalId,
+              ...(ev.decision === 'rejected' ? { approvalStatus: 'rejected' } : {}),
+            });
           }
         : undefined;
 
@@ -420,6 +447,36 @@ export function App() {
   );
 
   const { connected: sseConnected } = useDipteraSSE(isAuthenticated, pushLiveConsoleEntry, handleApprovalEvent);
+
+  const rejectionsQ = useQuery({
+    queryKey: ['rejections', 'open'],
+    queryFn: () => listRejections('open'),
+    enabled: isAuthenticated,
+    refetchInterval: sseConnected ? 60000 : 15000,
+    refetchIntervalInBackground: false,
+  });
+  const openRejections = rejectionsQ.data?.items ?? [];
+  const dismissedRejectionSet = new Set(dismissedRejectionKeys);
+  const visibleRejectionsCount = openRejections.filter((r) => !dismissedRejectionSet.has(rejectionDismissToken(r))).length;
+  const rejectionBannerHidden = openRejections.length > 0 && visibleRejectionsCount === 0;
+
+  const handleDismissRejections = useCallback(
+    (tokens: string[]) => {
+      if (tokens.length === 0) return;
+      setDismissedRejectionKeys((prev) => {
+        const merged = Array.from(new Set([...prev, ...tokens]));
+        if (currentUserId) writeDismissedRejections(currentUserId, merged);
+        return merged;
+      });
+    },
+    [currentUserId],
+  );
+
+  const handleReopenRejections = useCallback(() => {
+    setDismissedRejectionKeys([]);
+    if (currentUserId) writeDismissedRejections(currentUserId, []);
+    navigate('approvals', { approvalStatus: 'rejected' });
+  }, [currentUserId, navigate]);
 
   const handleRepeatFromMeta = useCallback(
     async (meta: { workspace?: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => {
@@ -558,6 +615,9 @@ export function App() {
         onOpenAccount={() => setAccountModalOpen(true)}
         onOpenQuickSearch={() => setQuickSearchOpen(true)}
         onLogout={() => void handleLogout()}
+        openRejectionCount={openRejections.length}
+        rejectionBannerHidden={rejectionBannerHidden}
+        onClickOpenRejections={handleReopenRejections}
       />
 
       <div className="flex-1 flex flex-col lg:flex-row">
@@ -745,10 +805,12 @@ export function App() {
       />
       <div className="fixed bottom-4 right-4 z-50 w-[390px] max-w-[calc(100vw-2rem)] flex flex-col gap-2.5 pointer-events-none">
         <RejectionBanner
-          sseConnected={sseConnected}
+          items={openRejections}
+          dismissedTokens={dismissedRejectionSet}
+          onDismissTokens={handleDismissRejections}
           onOpenApproval={(approvalId, ws) => {
             if (ws === 'asoc' || ws === 'soc' || ws === 'poc') setWorkspace(ws);
-            navigate('approvals', { approvalId });
+            navigate('approvals', { approvalId, approvalStatus: 'rejected' });
           }}
           onToast={pushToast}
         />

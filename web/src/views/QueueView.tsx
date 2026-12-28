@@ -46,6 +46,7 @@ import {
 } from '../lib/draftsDb';
 import { extractIPsFromText } from '../lib/markdown';
 import { useI18n } from '../lib/i18n';
+import { formatDurationCompact, formatTimestampWIB } from '../lib/timing';
 import { formatIrisID, lookupTenantLastTicket, recomputeDraftAutoNumbers } from '../lib/numbering';
 import { PurgeConfirmModal } from '../components/ui/PurgeConfirmModal';
 import { EmptyState, SectionCard, SeverityBadge, SourceEngineBadge, StatusPill } from '../components/ui/Primitives';
@@ -107,7 +108,7 @@ export function QueueView({
   onInspectIP,
   onToast,
 }: QueueViewProps) {
-  const { tx } = useI18n();
+  const { tx, lang, locale } = useI18n();
   const qc = useQueryClient();
 
   const [selectedGPU, setSelectedGPU] = useState('a30');
@@ -1488,8 +1489,26 @@ export function QueueView({
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-[var(--muted)]">
-                    <span className="font-mono-tabular">
-                      {r.createdByName || tx('Analis', 'Analyst')} · IRIS {formatIrisID(r.irisCaseId)}
+                    <span className="font-mono-tabular flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>
+                        {r.createdByName || tx('Analis', 'Analyst')} · IRIS {formatIrisID(r.irisCaseId)}
+                      </span>
+                      {r.toApprovalMs !== undefined && (
+                        <span
+                          title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(r.createdAt, locale)} → ${tx('Siap Approval', 'Approval Ready')}: ${formatTimestampWIB(r.approvalReadyAt, locale)}`}
+                          className="text-[var(--text-2)]"
+                        >
+                          · {tx('Proses', 'Proc')} {formatDurationCompact(r.toApprovalMs, lang)}
+                        </span>
+                      )}
+                      {r.totalDurationMs !== undefined && (
+                        <span
+                          title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(r.createdAt, locale)} → ${tx('Selesai Akhir', 'Completed')}: ${formatTimestampWIB(r.completedAt, locale)}`}
+                          className="text-[var(--text-2)]"
+                        >
+                          · {tx('Total', 'Total')} {formatDurationCompact(r.totalDurationMs, lang)}
+                        </span>
+                      )}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button

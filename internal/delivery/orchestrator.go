@@ -304,7 +304,17 @@ func (o *Orchestrator) DeliverRunChannels(ctx context.Context, runID string) ([]
 		})
 	}
 	rp := o.runPool(ctx, runID)
-	_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	if finalStatus == "completed" {
+		_, _ = rp.Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = $1, current_step = $2,
+			    completed_at = COALESCE(completed_at, NOW()),
+			    finished_at = NOW(),
+			    updated_at = NOW()
+			WHERE id = $3`, finalStatus, finalStatus, runID)
+	} else {
+		_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	}
 	_, _ = rp.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
 	if o.sseHub != nil {
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
@@ -369,7 +379,17 @@ func (o *Orchestrator) RetryChannelWithOptions(ctx context.Context, runID, chann
 	}
 
 	rp := o.runPool(ctx, runID)
-	_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	if finalStatus == "completed" {
+		_, _ = rp.Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = $1, current_step = $2,
+			    completed_at = COALESCE(completed_at, NOW()),
+			    finished_at = NOW(),
+			    updated_at = NOW()
+			WHERE id = $3`, finalStatus, finalStatus, runID)
+	} else {
+		_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	}
 	_, _ = rp.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
 	if o.sseHub != nil {
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})
@@ -431,7 +451,17 @@ func (o *Orchestrator) RetryAllChannels(ctx context.Context, runID string, force
 		finalStatus = "delivery_partial_failed"
 	}
 	rp := o.runPool(ctx, runID)
-	_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	if finalStatus == "completed" {
+		_, _ = rp.Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = $1, current_step = $2,
+			    completed_at = COALESCE(completed_at, NOW()),
+			    finished_at = NOW(),
+			    updated_at = NOW()
+			WHERE id = $3`, finalStatus, finalStatus, runID)
+	} else {
+		_, _ = rp.Exec(ctx, `UPDATE pipeline_runs SET status = $1, current_step = $2, updated_at = NOW() WHERE id = $3`, finalStatus, finalStatus, runID)
+	}
 	_, _ = rp.Exec(ctx, `UPDATE history_entries SET status = $1, updated_at = NOW() WHERE id = $2`, finalStatus, runID)
 	if o.sseHub != nil {
 		o.sseHub.Publish("queue.updated", map[string]any{"runId": runID, "status": finalStatus})

@@ -131,3 +131,26 @@ func TestBuildApprovalQueryPartsFilterAndSafeSort(t *testing.T) {
 		t.Fatalf("unexpected severity orderSQL: %s", sevOrder)
 	}
 }
+
+func TestRejectedStatusParityAndPendingGate(t *testing.T) {
+	for _, st := range []string{"pending", "expired", "expired_preserved", "rejected", "denied"} {
+		if !isInlineEditableStatus(st) {
+			t.Fatalf("expected status %q to allow inline editing", st)
+		}
+		if !canAIReviseStatus(st) {
+			t.Fatalf("expected status %q to allow AI revision", st)
+		}
+	}
+	for _, st := range []string{"approved", "cancelled"} {
+		if isInlineEditableStatus(st) || canAIReviseStatus(st) || canApproveDirectlyStatus(st) {
+			t.Fatalf("expected terminal status %q to disallow edit/revise/approve", st)
+		}
+	}
+	if !canApproveDirectlyStatus("pending") || !canApproveDirectlyStatus("expired") || !canApproveDirectlyStatus("expired_preserved") {
+		t.Fatalf("expected pending/expired statuses to allow direct approval")
+	}
+	// Mandatory gate: rejected/denied cases MUST return to pending before approval/delivery.
+	if canApproveDirectlyStatus("rejected") || canApproveDirectlyStatus("denied") {
+		t.Fatalf("rejected/denied cases must NOT be approved directly without returning to pending first")
+	}
+}

@@ -35,6 +35,11 @@ type HistoryEntry struct {
 	HasRawLog       bool           `json:"hasRawLog"`
 	MatchSnippet    string         `json:"matchSnippet,omitempty"`
 	Data            map[string]any `json:"data"`
+	SubmittedAt     *time.Time     `json:"submittedAt,omitempty"`
+	ApprovalReadyAt *time.Time     `json:"approvalReadyAt,omitempty"`
+	CompletedAt     *time.Time     `json:"completedAt,omitempty"`
+	ToApprovalMS    *int64         `json:"toApprovalMs,omitempty"`
+	TotalDurationMS *int64         `json:"totalDurationMs,omitempty"`
 	CreatedAt       time.Time      `json:"createdAt"`
 	UpdatedAt       time.Time      `json:"updatedAt"`
 }
@@ -68,6 +73,11 @@ type RejectionItem struct {
 	CompletedByName string         `json:"completedByName,omitempty"`
 	SourceEngine    string         `json:"sourceEngine,omitempty"`
 	Data            map[string]any `json:"data"`
+	SubmittedAt     *time.Time     `json:"submittedAt,omitempty"`
+	ApprovalReadyAt *time.Time     `json:"approvalReadyAt,omitempty"`
+	CompletedAt     *time.Time     `json:"completedAt,omitempty"`
+	ToApprovalMS    *int64         `json:"toApprovalMs,omitempty"`
+	TotalDurationMS *int64         `json:"totalDurationMs,omitempty"`
 	CreatedAt       time.Time      `json:"createdAt"`
 	UpdatedAt       time.Time      `json:"updatedAt"`
 }
@@ -280,6 +290,9 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		         'hasReport', (COALESCE(paged.data->>'reportMarkdown', paged.data->>'markdown', '') <> '')
 		       ) AS data,
 		       %s AS raw_md_for_snippet,
+		       pr.created_at AS submitted_at,
+		       COALESCE(pr.approval_ready_at, (SELECT MIN(a.created_at) FROM approvals a WHERE a.job_id = pr.id)) AS approval_ready_at,
+		       pr.completed_at,
 		       paged.created_at, paged.updated_at
 		FROM paged
 		LEFT JOIN pipeline_runs pr ON pr.id = paged.id
@@ -299,10 +312,14 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 			if err := rows.Scan(
 				&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
 				&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
-				&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &snippetMD, &h.CreatedAt, &h.UpdatedAt,
+				&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &snippetMD,
+				&h.SubmittedAt, &h.ApprovalReadyAt, &h.CompletedAt, &h.CreatedAt, &h.UpdatedAt,
 			); err != nil {
 				return nil, 0, err
 			}
+			d := ComputeRunDurations(h.SubmittedAt, h.ApprovalReadyAt, nil, h.CompletedAt)
+			h.ToApprovalMS = d.ToApprovalMS
+			h.TotalDurationMS = d.TotalDurationMS
 			h.Data = map[string]any{}
 			if len(dataRaw) > 0 {
 				_ = json.Unmarshal(dataRaw, &h.Data)
@@ -326,7 +343,11 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		       COALESCE(history_entries.approval_status,''),
 		       COALESCE(NULLIF(history_entries.source_engine,''), NULLIF(history_entries.data->>'sourceEngine',''), CASE WHEN history_entries.id LIKE 'run_%%' THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
 		       (COALESCE(LENGTH(pr.raw_alert), 0) > 0 OR COALESCE(LENGTH(history_entries.data->>'rawAlert'), 0) > 0) AS has_raw_log,
-		       history_entries.data, history_entries.created_at, history_entries.updated_at
+		       history_entries.data,
+		       pr.created_at AS submitted_at,
+		       COALESCE(pr.approval_ready_at, (SELECT MIN(a.created_at) FROM approvals a WHERE a.job_id = pr.id)) AS approval_ready_at,
+		       pr.completed_at,
+		       history_entries.created_at, history_entries.updated_at
 		FROM history_entries
 		LEFT JOIN pipeline_runs pr ON pr.id = history_entries.id
 		WHERE %s
@@ -346,10 +367,14 @@ func ListHistoryPaginated(ctx context.Context, pool *pgxpool.Pool, f HistoryFilt
 		if err := rows.Scan(
 			&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
 			&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
-			&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &h.CreatedAt, &h.UpdatedAt,
+			&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw,
+			&h.SubmittedAt, &h.ApprovalReadyAt, &h.CompletedAt, &h.CreatedAt, &h.UpdatedAt,
 		); err != nil {
 			return nil, 0, err
 		}
+		d := ComputeRunDurations(h.SubmittedAt, h.ApprovalReadyAt, nil, h.CompletedAt)
+		h.ToApprovalMS = d.ToApprovalMS
+		h.TotalDurationMS = d.TotalDurationMS
 		h.Data = map[string]any{}
 		if len(dataRaw) > 0 {
 			_ = json.Unmarshal(dataRaw, &h.Data)
@@ -380,14 +405,19 @@ func GetHistory(ctx context.Context, pool *pgxpool.Pool, id string) (*HistoryEnt
 		       COALESCE(history_entries.approval_status,''),
 		       COALESCE(NULLIF(history_entries.source_engine,''), NULLIF(history_entries.data->>'sourceEngine',''), CASE WHEN history_entries.id LIKE 'run_%' THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
 		       (COALESCE(LENGTH(pr.raw_alert), 0) > 0 OR COALESCE(LENGTH(history_entries.data->>'rawAlert'), 0) > 0) AS has_raw_log,
-		       history_entries.data, history_entries.created_at, history_entries.updated_at
+		       history_entries.data,
+		       pr.created_at AS submitted_at,
+		       COALESCE(pr.approval_ready_at, (SELECT MIN(a.created_at) FROM approvals a WHERE a.job_id = pr.id)) AS approval_ready_at,
+		       pr.completed_at,
+		       history_entries.created_at, history_entries.updated_at
 		FROM history_entries
 		LEFT JOIN pipeline_runs pr ON pr.id = history_entries.id
 		WHERE history_entries.id = $1`
 	err := pool.QueryRow(ctx, q, id).Scan(
 		&h.ID, &h.Workspace, &h.Mode, &h.Tenant, &h.TicketNumber, &h.IRISCaseID,
 		&h.CaseName, &h.Severity, &h.Status, &h.CreatedByUserID, &h.CreatedByName,
-		&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw, &h.CreatedAt, &h.UpdatedAt,
+		&h.ReviewedByName, &h.ApprovalStatus, &h.SourceEngine, &h.HasRawLog, &dataRaw,
+		&h.SubmittedAt, &h.ApprovalReadyAt, &h.CompletedAt, &h.CreatedAt, &h.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -395,6 +425,9 @@ func GetHistory(ctx context.Context, pool *pgxpool.Pool, id string) (*HistoryEnt
 		}
 		return nil, err
 	}
+	d := ComputeRunDurations(h.SubmittedAt, h.ApprovalReadyAt, nil, h.CompletedAt)
+	h.ToApprovalMS = d.ToApprovalMS
+	h.TotalDurationMS = d.TotalDurationMS
 	h.Data = map[string]any{}
 	if len(dataRaw) > 0 {
 		_ = json.Unmarshal(dataRaw, &h.Data)

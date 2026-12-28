@@ -1059,16 +1059,33 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		}
 	}
 
-	_, _ = w.wsPool(run.Workspace).Exec(ctx, `
-		UPDATE pipeline_runs
-		SET status = $1, current_step = $2, iris_case_id = COALESCE(NULLIF($3,''), iris_case_id),
-		    report_markdown = $4, classification = $5, severity = $6, case_name = $7,
-		    parsed_context_json = $8::jsonb, locked_by = NULL, lease_expires_at = NULL,
-		    finished_at = NOW(), updated_at = NOW()
-		WHERE id = $9 AND status NOT IN ('cancelled', 'deleted', 'completed') AND ($10 = '' OR locked_by = $10)`,
-		finalRunStatus, finalStep, irisCaseID, cleanedMD, caseCtx.Classification,
-		caseCtx.Severity, caseCtx.CaseName, string(ctxBytes), run.ID, run.LeaseToken,
-	)
+	if wantApproval {
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = $1, current_step = $2, iris_case_id = COALESCE(NULLIF($3,''), iris_case_id),
+			    report_markdown = $4, classification = $5, severity = $6, case_name = $7,
+			    parsed_context_json = $8::jsonb, locked_by = NULL, lease_expires_at = NULL,
+			    approval_ready_at = COALESCE(approval_ready_at, NOW()), completed_at = NULL, finished_at = NULL,
+			    updated_at = NOW()
+			WHERE id = $9 AND status NOT IN ('cancelled', 'deleted', 'completed') AND ($10 = '' OR locked_by = $10)`,
+			finalRunStatus, finalStep, irisCaseID, cleanedMD, caseCtx.Classification,
+			caseCtx.Severity, caseCtx.CaseName, string(ctxBytes), run.ID, run.LeaseToken,
+		)
+	} else {
+		markDone := w.delivery == nil
+		_, _ = w.wsPool(run.Workspace).Exec(ctx, `
+			UPDATE pipeline_runs
+			SET status = $1, current_step = $2, iris_case_id = COALESCE(NULLIF($3,''), iris_case_id),
+			    report_markdown = $4, classification = $5, severity = $6, case_name = $7,
+			    parsed_context_json = $8::jsonb, locked_by = NULL, lease_expires_at = NULL,
+			    completed_at = CASE WHEN $11 THEN COALESCE(completed_at, NOW()) ELSE NULL END,
+			    finished_at = CASE WHEN $11 THEN NOW() ELSE NULL END,
+			    updated_at = NOW()
+			WHERE id = $9 AND status NOT IN ('cancelled', 'deleted', 'completed') AND ($10 = '' OR locked_by = $10)`,
+			finalRunStatus, finalStep, irisCaseID, cleanedMD, caseCtx.Classification,
+			caseCtx.Severity, caseCtx.CaseName, string(ctxBytes), run.ID, run.LeaseToken, markDone,
+		)
+	}
 
 	if w.console != nil {
 		w.console.Log("info", "pipeline", fmt.Sprintf("Pipeline %s selesai (%s)", run.ID, finalRunStatus), map[string]any{
@@ -1898,10 +1915,23 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 			}
 		}
 
-		_, _ = runPool.Exec(ctx, `
-			UPDATE pipeline_runs
-			SET status = $1, current_step = $1, error_summary = NULL, locked_by = NULL, lease_expires_at = NULL, finished_at = NOW(), updated_at = NOW()
-			WHERE id = $2`, finalStatus, runID)
+		if repeatOpts.RequireApproval {
+			_, _ = runPool.Exec(ctx, `
+				UPDATE pipeline_runs
+				SET status = $1, current_step = $1, error_summary = NULL, locked_by = NULL, lease_expires_at = NULL,
+				    approval_ready_at = COALESCE(approval_ready_at, NOW()), completed_at = NULL, finished_at = NULL,
+				    updated_at = NOW()
+				WHERE id = $2`, finalStatus, runID)
+		} else {
+			markDone := w.delivery == nil
+			_, _ = runPool.Exec(ctx, `
+				UPDATE pipeline_runs
+				SET status = $1, current_step = $1, error_summary = NULL, locked_by = NULL, lease_expires_at = NULL,
+				    completed_at = CASE WHEN $3 THEN COALESCE(completed_at, NOW()) ELSE NULL END,
+				    finished_at = CASE WHEN $3 THEN NOW() ELSE NULL END,
+				    updated_at = NOW()
+				WHERE id = $2`, finalStatus, runID, markDone)
+		}
 
 		if !repeatOpts.RequireApproval && w.delivery != nil {
 			_ = w.delivery.DeliverRun(ctx, runID)
@@ -1996,10 +2026,12 @@ func (w *Worker) RetryFromFailedStep(ctx context.Context, runID string, opts Ret
 		    error_summary = NULL,
 		    locked_by = NULL,
 		    lease_expires_at = NULL,
+		    approval_ready_at = CASE WHEN $4 THEN NULL ELSE approval_ready_at END,
+		    completed_at = NULL,
 		    finished_at = NULL,
 		    queue_dismissed_at = NULL,
 		    updated_at = NOW()
-		WHERE id = $3`, nonEmptyStr(nextGPU, "a30"), string(snapBytes), runID); err != nil {
+		WHERE id = $3`, nonEmptyStr(nextGPU, "a30"), string(snapBytes), runID, opts.RestartFromBeginning); err != nil {
 		return RetryStepResult{}, err
 	}
 	if status == "completed" || status == "delivery_partial_failed" {

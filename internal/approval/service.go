@@ -62,8 +62,40 @@ type ApprovalItem struct {
 	ResumeURL        string                  `json:"-"`
 	Data             map[string]any          `json:"data"`
 	DeliveryChannels []delivery.ChannelState `json:"deliveryChannels,omitempty"`
+	SubmittedAt      *time.Time              `json:"submittedAt,omitempty"`
+	ApprovalReadyAt  *time.Time              `json:"approvalReadyAt,omitempty"`
+	CompletedAt      *time.Time              `json:"completedAt,omitempty"`
+	ToApprovalMS     *int64                  `json:"toApprovalMs,omitempty"`
+	TotalDurationMS  *int64                  `json:"totalDurationMs,omitempty"`
 	CreatedAt        time.Time               `json:"createdAt"`
 	UpdatedAt        time.Time               `json:"updatedAt"`
+}
+
+func isInlineEditableStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending", "revising", "expired", "expired_preserved", "rejected", "denied":
+		return true
+	default:
+		return false
+	}
+}
+
+func canAIReviseStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending", "expired", "expired_preserved", "rejected", "denied":
+		return true
+	default:
+		return false
+	}
+}
+
+func canApproveDirectlyStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "pending", "expired", "expired_preserved":
+		return true
+	default:
+		return false
+	}
 }
 
 // ApprovalListResult mirrors the approval queue API response.
@@ -483,16 +515,29 @@ func (s *Service) ListFiltered(ctx context.Context, f ApprovalListFilter) (Appro
 
 		queryArgs := append(append([]any(nil), args...), perPoolLimit, perPoolOffset)
 		sqlQ := fmt.Sprintf(`
-			SELECT id, workspace, status, COALESCE(job_id,''), COALESCE(iris_case_id,''), COALESCE(case_name,''),
-			       COALESCE(tenant,''), COALESCE(severity,''), COALESCE(created_by_user_id,''), COALESCE(created_by_name,''),
-			       COALESCE(decided_by_user_id,''), COALESCE(decided_by,''), decided_at, COALESCE(decision,''),
-			       COALESCE(reason,''), deadline_at, expired_at, revision_count,
-			       %s AS source_engine, COALESCE(resume_url,''),
-			       %s, created_at, updated_at
-			FROM approvals
-			WHERE %s
-			ORDER BY %s
-			LIMIT $%d OFFSET $%d`, srcExpr, dataSelect, whereSQL, orderSQL, idx, idx+1)
+			WITH paged AS (
+				SELECT id, workspace, status, COALESCE(job_id,'') AS job_id, COALESCE(iris_case_id,'') AS iris_case_id, COALESCE(case_name,'') AS case_name,
+				       COALESCE(tenant,'') AS tenant, COALESCE(severity,'') AS severity, COALESCE(created_by_user_id,'') AS created_by_user_id, COALESCE(created_by_name,'') AS created_by_name,
+				       COALESCE(decided_by_user_id,'') AS decided_by_user_id, COALESCE(decided_by,'') AS decided_by, decided_at, COALESCE(decision,'') AS decision,
+				       COALESCE(reason,'') AS reason, deadline_at, expired_at, revision_count,
+				       %s AS source_engine, COALESCE(resume_url,'') AS resume_url,
+				       %s, created_at, updated_at
+				FROM approvals
+				WHERE %s
+				ORDER BY %s
+				LIMIT $%d OFFSET $%d
+			)
+			SELECT paged.id, paged.workspace, paged.status, paged.job_id, paged.iris_case_id, paged.case_name,
+			       paged.tenant, paged.severity, paged.created_by_user_id, paged.created_by_name,
+			       paged.decided_by_user_id, paged.decided_by, paged.decided_at, paged.decision,
+			       paged.reason, paged.deadline_at, paged.expired_at, paged.revision_count,
+			       paged.source_engine, paged.resume_url, paged.data,
+			       pr.created_at AS submitted_at,
+			       COALESCE(pr.approval_ready_at, paged.created_at) AS approval_ready_at,
+			       pr.completed_at,
+			       paged.created_at, paged.updated_at
+			FROM paged
+			LEFT JOIN pipeline_runs pr ON pr.id = paged.job_id`, srcExpr, dataSelect, whereSQL, orderSQL, idx, idx+1)
 
 		rows, err := wp.Pool.Query(ctx, sqlQ, queryArgs...)
 		if err != nil {
@@ -572,13 +617,19 @@ func (s *Service) Get(ctx context.Context, id string) (*ApprovalItem, error) {
 		return nil, nil
 	}
 	row := p.QueryRow(ctx, `
-		SELECT id, workspace, status, COALESCE(job_id,''), COALESCE(iris_case_id,''), COALESCE(case_name,''),
-		       COALESCE(tenant,''), COALESCE(severity,''), COALESCE(created_by_user_id,''), COALESCE(created_by_name,''),
-		       COALESCE(decided_by_user_id,''), COALESCE(decided_by,''), decided_at, COALESCE(decision,''),
-		       COALESCE(reason,''), deadline_at, expired_at, revision_count,
-		       COALESCE(NULLIF(source_engine,''), NULLIF(data->>'sourceEngine',''), CASE WHEN COALESCE(job_id,'') LIKE 'run_%' OR (COALESCE(resume_url,'') = '' AND id LIKE 'apr_20%') THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
-		       COALESCE(resume_url,''), data, created_at, updated_at
-		FROM approvals WHERE id = $1`, id)
+		SELECT approvals.id, approvals.workspace, approvals.status, COALESCE(approvals.job_id,''), COALESCE(approvals.iris_case_id,''), COALESCE(approvals.case_name,''),
+		       COALESCE(approvals.tenant,''), COALESCE(approvals.severity,''), COALESCE(approvals.created_by_user_id,''), COALESCE(approvals.created_by_name,''),
+		       COALESCE(approvals.decided_by_user_id,''), COALESCE(approvals.decided_by,''), approvals.decided_at, COALESCE(approvals.decision,''),
+		       COALESCE(approvals.reason,''), approvals.deadline_at, approvals.expired_at, approvals.revision_count,
+		       COALESCE(NULLIF(approvals.source_engine,''), NULLIF(approvals.data->>'sourceEngine',''), CASE WHEN COALESCE(approvals.job_id,'') LIKE 'run_%' OR (COALESCE(approvals.resume_url,'') = '' AND approvals.id LIKE 'apr_20%') THEN 'mecoptera' ELSE 'diptera' END) AS source_engine,
+		       COALESCE(approvals.resume_url,''), approvals.data,
+		       pr.created_at AS submitted_at,
+		       COALESCE(pr.approval_ready_at, approvals.created_at) AS approval_ready_at,
+		       pr.completed_at,
+		       approvals.created_at, approvals.updated_at
+		FROM approvals
+		LEFT JOIN pipeline_runs pr ON pr.id = approvals.job_id
+		WHERE approvals.id = $1`, id)
 	item, err := scanApprovalRow(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -603,8 +654,8 @@ func (s *Service) UpdateInline(ctx context.Context, id string, in InlineUpdateIn
 	if cur == nil {
 		return nil, &auth.APIError{Status: 404, Message: "Approval tidak ditemukan"}
 	}
-	if cur.Status != "pending" && cur.Status != "revising" && cur.Status != "expired" && cur.Status != "expired_preserved" {
-		return nil, &auth.APIError{Status: 409, Message: "Hanya approval berstatus pending atau kedaluwarsa yang dapat diedit"}
+	if !isInlineEditableStatus(cur.Status) {
+		return nil, &auth.APIError{Status: 409, Message: "Hanya approval berstatus pending, ditolak, atau kedaluwarsa yang dapat diedit"}
 	}
 
 	before := map[string]any{
@@ -761,14 +812,30 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 		return nil, &auth.APIError{Status: 404, Message: "Approval tidak ditemukan"}
 	}
 
+	if dec == "approved" && !canApproveDirectlyStatus(cur.Status) {
+		if strings.EqualFold(cur.Status, "rejected") || strings.EqualFold(cur.Status, "denied") {
+			return nil, &auth.APIError{
+				Status:  409,
+				Message: "Case berstatus Ditolak harus dipindahkan ke Pending terlebih dahulu (melalui Ajukan ke Pending / Buka Ulang atau Revisi AI) sebelum dapat disetujui dan dikirim.",
+			}
+		}
+		return nil, &auth.APIError{Status: 409, Message: "Approval sudah diproses"}
+	}
+
 	wp := s.wsPool(cur.Workspace)
 
-	// Atomic compare-and-swap on pending/expired status prevents concurrent double-approval races.
+	// Atomic compare-and-swap:
+	// - Approve strictly requires pending/expired (never skip directly from rejected to approved/delivery).
+	// - Reject also allows updating rejection note/reviewer on an already-rejected case.
+	casWhere := `status IN ('pending', 'expired', 'expired_preserved')`
+	if dec == "rejected" {
+		casWhere = `status IN ('pending', 'expired', 'expired_preserved', 'rejected', 'denied')`
+	}
 	tag, err := wp.Exec(ctx, `
 		UPDATE approvals
 		SET status = $1, decision = $1, reason = NULLIF($2,''),
 		    decided_by_user_id = $3, decided_by = $4, decided_at = NOW(), updated_at = NOW()
-		WHERE id = $5 AND status IN ('pending', 'expired', 'expired_preserved')`,
+		WHERE id = $5 AND `+casWhere,
 		dec, strings.TrimSpace(in.Reason), nullIfEmptyStr(actorID), nonEmptyStr(actorName, "Reviewer"), id)
 	if err != nil {
 		return nil, err
@@ -865,19 +932,30 @@ func (s *Service) Decide(ctx context.Context, id string, in DecideInput, actorID
 			    reviewed_by_user_id = $1, reviewed_by_name = $2, reviewed_at = NOW(), updated_at = NOW()
 			WHERE id = $3`, nullIfEmptyStr(actorID), nonEmptyStr(actorName, "Reviewer"), cur.JobID)
 	}
-	rej, _ := db.CreateRejection(ctx, wp, db.RejectionItem{
-		Workspace:  cur.Workspace,
-		ApprovalID: id,
-		JobID:      cur.JobID,
-		IRISCaseID: cur.IRISCaseID,
-		CaseName:   cur.CaseName,
-		Tenant:     cur.Tenant,
-		DecidedBy:  nonEmptyStr(actorName, "Reviewer"),
-		Data: map[string]any{
-			"reason":   strings.TrimSpace(in.Reason),
-			"severity": cur.Severity,
-		},
-	})
+	var rej *db.RejectionItem
+	rejReason := strings.TrimSpace(in.Reason)
+	rejReviewer := nonEmptyStr(actorName, "Reviewer")
+	updTag, updErr := wp.Exec(ctx, `
+		UPDATE rejections
+		SET decided_by = $1,
+		    data = jsonb_set(COALESCE(data, '{}'::jsonb), '{reason}', to_jsonb($2::text)),
+		    updated_at = NOW()
+		WHERE approval_id = $3 AND status = 'open'`, rejReviewer, rejReason, id)
+	if updErr != nil || updTag.RowsAffected() == 0 {
+		rej, _ = db.CreateRejection(ctx, wp, db.RejectionItem{
+			Workspace:  cur.Workspace,
+			ApprovalID: id,
+			JobID:      cur.JobID,
+			IRISCaseID: cur.IRISCaseID,
+			CaseName:   cur.CaseName,
+			Tenant:     cur.Tenant,
+			DecidedBy:  rejReviewer,
+			Data: map[string]any{
+				"reason":   rejReason,
+				"severity": cur.Severity,
+			},
+		})
+	}
 	if s.audit != nil {
 		_ = s.audit.Record(ctx, audit.Entry{
 			ActorID:      actorID,
@@ -1093,12 +1171,15 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}
 
 	prevStatus := cur.Status
-	tag, err := wp.Exec(ctx, `UPDATE approvals SET status = 'revising', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'expired', 'expired_preserved')`, id)
+	if !canAIReviseStatus(prevStatus) {
+		return nil, &auth.APIError{Status: 409, Message: "Approval tidak dalam status pending, ditolak, atau kedaluwarsa"}
+	}
+	tag, err := wp.Exec(ctx, `UPDATE approvals SET status = 'revising', updated_at = NOW() WHERE id = $1 AND status IN ('pending', 'expired', 'expired_preserved', 'rejected', 'denied')`, id)
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, &auth.APIError{Status: 409, Message: "Approval tidak dalam status pending atau kedaluwarsa"}
+		return nil, &auth.APIError{Status: 409, Message: "Approval tidak dalam status pending, ditolak, atau kedaluwarsa"}
 	}
 
 	// Ensure failure during revision restores previous actionable state rather than stranding record in revising.
@@ -1242,10 +1323,26 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}
 	dataBytes, _ := json.Marshal(cur.Data)
 
-	_, err = wp.Exec(ctx, `
-		UPDATE approvals
-		SET status = 'pending', revision_count = revision_count + 1, data = $1::jsonb, updated_at = NOW()
-		WHERE id = $2`, string(dataBytes), id)
+	wasRejected := strings.EqualFold(prevStatus, "rejected") || strings.EqualFold(prevStatus, "denied")
+	if wasRejected {
+		_, err = wp.Exec(ctx, `
+			UPDATE approvals
+			SET status = 'pending',
+			    decision = NULL,
+			    reason = NULL,
+			    decided_by_user_id = NULL,
+			    decided_by = NULL,
+			    decided_at = NULL,
+			    revision_count = revision_count + 1,
+			    data = $1::jsonb,
+			    updated_at = NOW()
+			WHERE id = $2`, string(dataBytes), id)
+	} else {
+		_, err = wp.Exec(ctx, `
+			UPDATE approvals
+			SET status = 'pending', revision_count = revision_count + 1, data = $1::jsonb, updated_at = NOW()
+			WHERE id = $2`, string(dataBytes), id)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1255,11 +1352,38 @@ func (s *Service) runAIRevision(ctx context.Context, id, reason string, requeste
 	}
 
 	if cur.JobID != "" {
-		_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)
+		if wasRejected {
+			_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET status = 'waiting_approval', current_step = 'waiting_approval', report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)
+			_, _ = wp.Exec(ctx, `
+				UPDATE history_entries
+				SET status = 'waiting_approval',
+				    approval_status = 'pending',
+				    data = jsonb_set(jsonb_set(data, '{reportMarkdown}', to_jsonb($1::text)), '{markdown}', to_jsonb($1::text)),
+				    updated_at = NOW()
+				WHERE id = $2`, cleanedMD, cur.JobID)
+		} else {
+			_, _ = wp.Exec(ctx, `UPDATE pipeline_runs SET report_markdown = $1, updated_at = NOW() WHERE id = $2`, cleanedMD, cur.JobID)
+			_, _ = wp.Exec(ctx, `
+				UPDATE history_entries
+				SET data = jsonb_set(jsonb_set(data, '{reportMarkdown}', to_jsonb($1::text)), '{markdown}', to_jsonb($1::text)), updated_at = NOW()
+				WHERE id = $2`, cleanedMD, cur.JobID)
+		}
+	}
+	if wasRejected {
 		_, _ = wp.Exec(ctx, `
-			UPDATE history_entries
-			SET data = jsonb_set(jsonb_set(data, '{reportMarkdown}', to_jsonb($1::text)), '{markdown}', to_jsonb($1::text)), updated_at = NOW()
-			WHERE id = $2`, cleanedMD, cur.JobID)
+			UPDATE rejections
+			SET status = 'completed',
+			    completed_by_user_id = $1,
+			    completed_by = $2,
+			    updated_at = NOW()
+			WHERE (approval_id = $3 OR ($4 <> '' AND job_id = $4))
+			  AND status = 'open'`, nullIfEmptyStr(actorID), nonEmptyStr(actorName, "Reviewer"), id, cur.JobID)
+		if s.sseHub != nil {
+			s.sseHub.Publish("rejection.updated", map[string]any{"approvalId": id, "status": "completed"})
+			if cur.JobID != "" {
+				s.sseHub.Publish("queue.updated", map[string]any{"runId": cur.JobID, "status": "waiting_approval"})
+			}
+		}
 	}
 
 	if s.audit != nil {
@@ -1410,7 +1534,7 @@ func (s *Service) CancelCase(ctx context.Context, id, confirmPhrase, actorID, ac
 
 	_, _ = wp.Exec(ctx, `
 		UPDATE history_entries
-		SET status = 'cancelled', completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
+		SET status = 'cancelled', updated_at = NOW()
 		WHERE id = $1 OR approval_id = $2`, cur.JobID, id)
 	if _, rejErr := wp.Exec(ctx, `
 		UPDATE rejections
@@ -1581,6 +1705,7 @@ func (s *Service) ReopenCase(ctx context.Context, id, reason, actorID, actorName
 			UPDATE pipeline_runs
 			SET status = 'waiting_approval',
 			    current_step = 'waiting_approval',
+			    completed_at = NULL,
 			    finished_at = NULL,
 			    updated_at = NOW()
 			WHERE id = $1`, cur.JobID)
@@ -1895,10 +2020,14 @@ func scanApprovalRow(r approvalScanner) (ApprovalItem, error) {
 		&a.DecidedByUserID, &a.DecidedBy, &a.DecidedAt, &a.Decision,
 		&a.Reason, &a.DeadlineAt, &a.ExpiredAt, &a.RevisionCount,
 		&a.SourceEngine, &a.ResumeURL, &dataRaw,
+		&a.SubmittedAt, &a.ApprovalReadyAt, &a.CompletedAt,
 		&a.CreatedAt, &a.UpdatedAt,
 	); err != nil {
 		return a, err
 	}
+	d := db.ComputeRunDurations(a.SubmittedAt, a.ApprovalReadyAt, nil, a.CompletedAt)
+	a.ToApprovalMS = d.ToApprovalMS
+	a.TotalDurationMS = d.TotalDurationMS
 	a.Data = map[string]any{}
 	if len(dataRaw) > 0 {
 		_ = json.Unmarshal(dataRaw, &a.Data)

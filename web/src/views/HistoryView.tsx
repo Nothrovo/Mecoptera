@@ -34,6 +34,7 @@ import {
 import { copyToClipboard } from '../lib/clipboard';
 import { resolveCaseAttackerIPs } from '../lib/markdown';
 import { buildIrisCaseUrl, formatIrisID } from '../lib/numbering';
+import { formatDurationCompact, formatTimestampWIB } from '../lib/timing';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { ReportPreviewModal } from '../components/ui/ReportPreviewModal';
@@ -78,7 +79,7 @@ export function HistoryView({
   onRepeatCase?: (meta: { workspace: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
-  const { tx } = useI18n();
+  const { tx, lang, locale } = useI18n();
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [searchInBody, setSearchInBody] = useState(false);
@@ -475,12 +476,36 @@ export function HistoryView({
                       className="hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                     >
                       <td className="py-3 px-4 font-mono-tabular text-[var(--muted)] whitespace-nowrap">
-                        {new Date(h.createdAt).toLocaleString('id-ID', {
-                          day: '2-digit',
-                          month: 'short',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        <div>
+                          {new Date(h.createdAt).toLocaleString('id-ID', {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </div>
+                        {(h.toApprovalMs !== undefined || h.totalDurationMs !== undefined) && (
+                          <div className="mt-0.5 text-[11px] text-[var(--text-2)] flex items-center gap-1">
+                            {h.toApprovalMs !== undefined && (
+                              <span
+                                title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(h.submittedAt, locale)} → ${tx('Siap Approval', 'Approval Ready')}: ${formatTimestampWIB(h.approvalReadyAt, locale)}`}
+                              >
+                                {tx('Proses', 'Proc')} {formatDurationCompact(h.toApprovalMs, lang)}
+                              </span>
+                            )}
+                            {h.toApprovalMs !== undefined && h.totalDurationMs !== undefined && (
+                              <span className="text-[var(--muted)]">·</span>
+                            )}
+                            {h.totalDurationMs !== undefined && (
+                              <span
+                                title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(h.submittedAt, locale)} → ${tx('Selesai Akhir', 'Completed')}: ${formatTimestampWIB(h.completedAt, locale)}`}
+                                className="text-[var(--muted)]"
+                              >
+                                {tx('Total', 'Total')} {formatDurationCompact(h.totalDurationMs, lang)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 font-medium text-[var(--text)] whitespace-nowrap">{h.tenant || '-'}</td>
                       <td className="py-3 px-3 font-mono-tabular font-bold text-[var(--ws-accent-text)] whitespace-nowrap">
@@ -640,6 +665,26 @@ export function HistoryView({
                     Pembuat: <strong className="text-[var(--text)]">{drawerEntry.createdByName || '-'}</strong>
                     {' · '}
                     Reviewer: <strong className="text-[var(--text)]">{drawerEntry.reviewedByName || 'Belum direview'}</strong>
+                    {(drawerEntry.toApprovalMs !== undefined || drawerEntry.totalDurationMs !== undefined) && (
+                      <>
+                        {drawerEntry.toApprovalMs !== undefined && (
+                          <span
+                            title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(drawerEntry.submittedAt, locale)} → ${tx('Siap Approval', 'Approval Ready')}: ${formatTimestampWIB(drawerEntry.approvalReadyAt, locale)}`}
+                          >
+                            {' · '}
+                            {tx('Proses → Approval', 'Submit → Approval')}: <strong className="text-[var(--text)]">{formatDurationCompact(drawerEntry.toApprovalMs, lang)}</strong>
+                          </span>
+                        )}
+                        {drawerEntry.totalDurationMs !== undefined && (
+                          <span
+                            title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(drawerEntry.submittedAt, locale)} → ${tx('Selesai Akhir', 'Completed')}: ${formatTimestampWIB(drawerEntry.completedAt, locale)}`}
+                          >
+                            {' · '}
+                            {tx('Total', 'Total')}: <strong className="text-[var(--text)]">{formatDurationCompact(drawerEntry.totalDurationMs, lang)}</strong>
+                          </span>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
 

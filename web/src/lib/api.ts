@@ -236,6 +236,11 @@ export interface PipelineRunSummary {
   createdByUserId?: string;
   createdByName?: string;
   createdAt: string;
+  startedAt?: string;
+  approvalReadyAt?: string;
+  completedAt?: string;
+  toApprovalMs?: number;
+  totalDurationMs?: number;
   updatedAt: string;
 }
 
@@ -364,6 +369,11 @@ export interface HistoryEntry {
     warnings?: string[];
     [key: string]: unknown;
   };
+  submittedAt?: string;
+  approvalReadyAt?: string;
+  completedAt?: string;
+  toApprovalMs?: number;
+  totalDurationMs?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -423,6 +433,11 @@ export interface ApprovalItem {
     [key: string]: unknown;
   };
   deliveryChannels?: DeliveryChannelState[];
+  submittedAt?: string;
+  approvalReadyAt?: string;
+  completedAt?: string;
+  toApprovalMs?: number;
+  totalDurationMs?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -447,6 +462,8 @@ export interface RunDetailResponse {
     reportMarkdown?: string;
     hasRawAlert?: boolean;
     hasReport?: boolean;
+    reviewWaitMs?: number;
+    deliveryMs?: number;
     parsedContext?: Record<string, unknown>;
   };
   steps: StepLogItem[];

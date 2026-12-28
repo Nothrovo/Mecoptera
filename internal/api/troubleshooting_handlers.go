@@ -10,6 +10,7 @@ import (
 
 	"github.com/HETSHI-PLAY/diptera/internal/audit"
 	"github.com/HETSHI-PLAY/diptera/internal/auth"
+	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/delivery"
 	"github.com/HETSHI-PLAY/diptera/internal/pipeline"
 	"github.com/go-chi/chi/v5"
@@ -51,6 +52,13 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			StageModelsSnapshot map[string]any `json:"stageModelsSnapshot,omitempty"`
 			CreatedByName       string         `json:"createdByName,omitempty"`
 			CreatedAt           time.Time      `json:"createdAt"`
+			StartedAt           *time.Time     `json:"startedAt,omitempty"`
+			ApprovalReadyAt     *time.Time     `json:"approvalReadyAt,omitempty"`
+			CompletedAt         *time.Time     `json:"completedAt,omitempty"`
+			ToApprovalMS        *int64         `json:"toApprovalMs,omitempty"`
+			TotalDurationMS     *int64         `json:"totalDurationMs,omitempty"`
+			ReviewWaitMS        *int64         `json:"reviewWaitMs,omitempty"`
+			DeliveryMS          *int64         `json:"deliveryMs,omitempty"`
 			UpdatedAt           time.Time      `json:"updatedAt"`
 			ParsedContext       map[string]any `json:"parsedContext,omitempty"`
 		}
@@ -71,7 +79,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			       `+rawAlertCol+`, `+reportCol+`,
 			       (COALESCE(LENGTH(raw_alert),0) > 0), (COALESCE(LENGTH(report_markdown),0) > 0),
 			       stage_models_snapshot,
-			       COALESCE(created_by_name,''), `+ctxCol+`, created_at, updated_at
+			       COALESCE(created_by_name,''), `+ctxCol+`, created_at, started_at, approval_ready_at, completed_at, updated_at
 			FROM pipeline_runs WHERE id = $1`, runID).Scan(
 			&detail.ID, &detail.Workspace, &detail.Mode, &detail.Tenant, &detail.TicketNumber, &detail.IRISCaseID,
 			&detail.CaseName, &detail.Classification, &detail.Severity, &detail.GPUHostID,
@@ -79,7 +87,7 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 			&detail.RawAlert, &detail.ReportMarkdown,
 			&detail.HasRawAlert, &detail.HasReport,
 			&snapRaw,
-			&detail.CreatedByName, &ctxRaw, &detail.CreatedAt, &detail.UpdatedAt,
+			&detail.CreatedByName, &ctxRaw, &detail.CreatedAt, &detail.StartedAt, &detail.ApprovalReadyAt, &detail.CompletedAt, &detail.UpdatedAt,
 		)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -176,15 +184,29 @@ func handleRunDetail(deps Dependencies) http.HandlerFunc {
 		}
 
 		var approvalObj any
+		var aprDecidedAt *time.Time
+		effectiveReadyAt := detail.ApprovalReadyAt
 		if deps.Approvals != nil {
 			var aprID string
 			if runPool.QueryRow(r.Context(), `SELECT id FROM approvals WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(&aprID) == nil {
 				if apr, aprErr := deps.Approvals.Get(r.Context(), aprID); aprErr == nil && apr != nil {
+					if effectiveReadyAt == nil && !apr.CreatedAt.IsZero() {
+						t := apr.CreatedAt
+						effectiveReadyAt = &t
+						detail.ApprovalReadyAt = &t
+					}
+					aprDecidedAt = apr.DecidedAt
 					apr.Data = nil
 					approvalObj = apr
 				}
 			}
 		}
+
+		d := db.ComputeRunDurations(&detail.CreatedAt, effectiveReadyAt, aprDecidedAt, detail.CompletedAt)
+		detail.ToApprovalMS = d.ToApprovalMS
+		detail.TotalDurationMS = d.TotalDurationMS
+		detail.ReviewWaitMS = d.ReviewWaitMS
+		detail.DeliveryMS = d.DeliveryMS
 
 		var failsafeState any
 		if deps.Worker != nil {

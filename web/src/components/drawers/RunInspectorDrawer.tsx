@@ -35,6 +35,8 @@ import {
   type RetryStepPayload,
 } from '../../lib/api';
 import { formatIrisID } from '../../lib/numbering';
+import { formatDurationCompact, formatTimestampWIB } from '../../lib/timing';
+import { useI18n } from '../../lib/i18n';
 import { ReportPreviewModal } from '../ui/ReportPreviewModal';
 import { SeverityBadge, SlideDrawer, StatusPill } from '../ui/Primitives';
 import { PipelineFlowchart, type FlowchartNodeData } from './PipelineFlowchart';
@@ -75,6 +77,7 @@ export function RunInspectorDrawer({
   onClose: () => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const { tx, lang, locale } = useI18n();
   const qc = useQueryClient();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedNodeTitle, setSelectedNodeTitle] = useState('');
@@ -586,6 +589,49 @@ export function RunInspectorDrawer({
               <span>IRIS: {formatIrisID(data.run.irisCaseId)}</span>
               <span>Stage Aktif: {data.run.currentStep || data.run.status}</span>
             </div>
+            {(data.run.toApprovalMs !== undefined ||
+              data.run.reviewWaitMs !== undefined ||
+              data.run.deliveryMs !== undefined ||
+              data.run.totalDurationMs !== undefined) && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] font-mono-tabular">
+                {data.run.toApprovalMs !== undefined && (
+                  <span
+                    title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(data.run.createdAt, locale)} → ${tx('Siap Approval', 'Approval Ready')}: ${formatTimestampWIB(data.run.approvalReadyAt, locale)}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]"
+                  >
+                    <span className="text-[var(--muted)]">{tx('Submit → Approval', 'Submit → Approval')}:</span>
+                    <strong className="text-[var(--text)]">{formatDurationCompact(data.run.toApprovalMs, lang)}</strong>
+                  </span>
+                )}
+                {data.run.reviewWaitMs !== undefined && (
+                  <span
+                    title={tx('Durasi menunggu keputusan reviewer', 'Time waiting for reviewer decision')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]"
+                  >
+                    <span className="text-[var(--muted)]">{tx('Tunggu Review', 'Review Wait')}:</span>
+                    <strong className="text-[var(--text)]">{formatDurationCompact(data.run.reviewWaitMs, lang)}</strong>
+                  </span>
+                )}
+                {data.run.deliveryMs !== undefined && (
+                  <span
+                    title={tx('Durasi pengiriman setelah approval', 'Post-approval delivery duration')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--line)] bg-[var(--surface)] text-[var(--text-2)]"
+                  >
+                    <span className="text-[var(--muted)]">Delivery:</span>
+                    <strong className="text-[var(--text)]">{formatDurationCompact(data.run.deliveryMs, lang)}</strong>
+                  </span>
+                )}
+                {data.run.totalDurationMs !== undefined && (
+                  <span
+                    title={`${tx('Submit', 'Submitted')}: ${formatTimestampWIB(data.run.createdAt, locale)} → ${tx('Selesai Akhir', 'Completed')}: ${formatTimestampWIB(data.run.completedAt, locale)}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]"
+                  >
+                    <span>{tx('Total', 'Total')}:</span>
+                    <strong>{formatDurationCompact(data.run.totalDurationMs, lang)}</strong>
+                  </span>
+                )}
+              </div>
+            )}
             {(data.run.hasReport || data.run.reportMarkdown) && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button

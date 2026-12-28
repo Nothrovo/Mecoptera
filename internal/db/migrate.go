@@ -360,6 +360,8 @@ func runWorkspaceMigrations(ctx context.Context, pool *pgxpool.Pool, ws string) 
 			created_by_name TEXT,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			started_at TIMESTAMPTZ,
+			approval_ready_at TIMESTAMPTZ,
+			completed_at TIMESTAMPTZ,
 			finished_at TIMESTAMPTZ,
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
@@ -392,6 +394,8 @@ func runWorkspaceMigrations(ctx context.Context, pool *pgxpool.Pool, ws string) 
 			queue_dismissed_at TIMESTAMPTZ,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			started_at TIMESTAMPTZ,
+			approval_ready_at TIMESTAMPTZ,
+			completed_at TIMESTAMPTZ,
 			finished_at TIMESTAMPTZ,
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
@@ -494,7 +498,7 @@ func runWorkspaceMigrations(ctx context.Context, pool *pgxpool.Pool, ws string) 
 	if _, err := pool.Exec(ctx, `INSERT INTO workspace_counters (workspace, tickets_by_tenant, tenants) VALUES ($1, '{}'::jsonb, '[]'::jsonb) ON CONFLICT (workspace) DO NOTHING`, NormalizeWorkspace(ws)); err != nil {
 		return err
 	}
-	for _, migName := range []string{"010_trgm_search_indexes.sql", "011_source_engine_and_sync_notify.sql"} {
+	for _, migName := range []string{"010_trgm_search_indexes.sql", "011_source_engine_and_sync_notify.sql", "015_case_execution_timing.sql"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename = $1)`, migName).Scan(&exists); err != nil {
 			return err

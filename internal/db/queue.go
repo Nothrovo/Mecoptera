@@ -94,6 +94,11 @@ type PipelineRunSummary struct {
 	CreatedByUserID     string         `json:"createdByUserId,omitempty"`
 	CreatedByName       string         `json:"createdByName,omitempty"`
 	CreatedAt           time.Time      `json:"createdAt"`
+	StartedAt           *time.Time     `json:"startedAt,omitempty"`
+	ApprovalReadyAt     *time.Time     `json:"approvalReadyAt,omitempty"`
+	CompletedAt         *time.Time     `json:"completedAt,omitempty"`
+	ToApprovalMS        *int64         `json:"toApprovalMs,omitempty"`
+	TotalDurationMS     *int64         `json:"totalDurationMs,omitempty"`
 	UpdatedAt           time.Time      `json:"updatedAt"`
 }
 
@@ -339,7 +344,7 @@ func ListQueueRuns(ctx context.Context, pool *pgxpool.Pool, workspace, gpuHostID
 		       COALESCE(case_name,''), COALESCE(classification,''), COALESCE(severity,''),
 		       COALESCE(gpu_host_id,'a30'), status, COALESCE(current_step,''), is_dry_run,
 		       COALESCE(error_summary,''), stage_models_snapshot, COALESCE(created_by_user_id,''),
-		       COALESCE(created_by_name,''), created_at, updated_at
+		       COALESCE(created_by_name,''), created_at, started_at, approval_ready_at, completed_at, updated_at
 		FROM pipeline_runs
 		WHERE %s
 		ORDER BY created_at DESC
@@ -359,10 +364,14 @@ func ListQueueRuns(ctx context.Context, pool *pgxpool.Pool, workspace, gpuHostID
 			&r.ID, &r.Workspace, &r.Mode, &r.Tenant, &r.TicketNumber, &r.IRISCaseID,
 			&r.CaseName, &r.Classification, &r.Severity,
 			&r.GPUHostID, &r.Status, &r.CurrentStep, &r.IsDryRun,
-			&r.ErrorSummary, &snapRaw, &r.CreatedByUserID, &r.CreatedByName, &r.CreatedAt, &r.UpdatedAt,
+			&r.ErrorSummary, &snapRaw, &r.CreatedByUserID, &r.CreatedByName,
+			&r.CreatedAt, &r.StartedAt, &r.ApprovalReadyAt, &r.CompletedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		d := ComputeRunDurations(&r.CreatedAt, r.ApprovalReadyAt, nil, r.CompletedAt)
+		r.ToApprovalMS = d.ToApprovalMS
+		r.TotalDurationMS = d.TotalDurationMS
 		r.SourceEngine = "mecoptera"
 		if len(snapRaw) > 0 {
 			_ = json.Unmarshal(snapRaw, &r.StageModelsSnapshot)
@@ -533,7 +542,8 @@ func RetryQueueRun(ctx context.Context, pool *pgxpool.Pool, runID string) (bool,
 	tag, err := pool.Exec(ctx, `
 		UPDATE pipeline_runs
 		SET status = 'queued', error_summary = NULL, locked_by = NULL, lease_expires_at = NULL,
-		    finished_at = NULL, queue_dismissed_at = NULL, updated_at = NOW()
+		    approval_ready_at = CASE WHEN approval_ready_at IS NULL THEN NULL ELSE approval_ready_at END,
+		    completed_at = NULL, finished_at = NULL, queue_dismissed_at = NULL, updated_at = NOW()
 		WHERE id = $1 AND status IN ('failed', 'cancelled', 'queued')`, runID)
 	return tag.RowsAffected() > 0, err
 }
