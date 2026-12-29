@@ -5,6 +5,7 @@ import { NativeDialog } from '../ui/Primitives';
 import type { NavKey } from './Sidebar';
 
 const MENU_OPTIONS: Array<{ key: NavKey; labelId: string; labelEn: string; hintId: string; hintEn: string; adminOnly?: boolean }> = [
+  { key: 'dedup', labelId: 'Deduplication (Bento Feed)', labelEn: 'Deduplication (Bento Feed)', hintId: '6 blok kategori alert dedup, Raw JSON & promosikan ke antrean', hintEn: '6 Bento dedup alert blocks, Raw JSON & promote to queue' },
   { key: 'queue', labelId: 'Antrian', labelEn: 'Queue', hintId: 'Submit batch alert, pilih GPU & pantau eksekusi antrean', hintEn: 'Submit alert batches, select GPU & monitor queue execution' },
   { key: 'history', labelId: 'Riwayat Case', labelEn: 'Case History', hintId: 'Pencarian isi laporan Markdown & filter waktu WIB', hintEn: 'Search Markdown report content & filter WIB time range' },
   { key: 'approvals', labelId: 'Approval', labelEn: 'Approval', hintId: 'Review laporan, Enlarge reader, Revisi AI & Delivery Channels', hintEn: 'Review reports, Enlarge reader, AI Revision & Delivery Channels' },

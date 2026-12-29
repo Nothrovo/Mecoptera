@@ -224,6 +224,7 @@ export function useDipteraSSE(
     es.addEventListener('rejection.updated', refreshRejections);
     es.addEventListener('delivery.updated', refreshDelivery);
     es.addEventListener('manual_email.updated', () => scheduleInvalidate(['manual-emails']));
+    es.addEventListener('soc_feed.updated', () => scheduleInvalidate(['soc-feed']));
 
     es.addEventListener('console.log', (ev: MessageEvent<string>) => {
       const entry = parseEventPayload<SSEConsoleLogEvent>(ev as unknown as MessageEvent<string>);

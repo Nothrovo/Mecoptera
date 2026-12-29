@@ -15,6 +15,7 @@ export interface RouteState {
 }
 
 const NAV_TO_PATH: Record<NavKey, string> = {
+  dedup: '/deduplication',
   queue: '/antrian',
   history: '/riwayat',
   approvals: '/approval',
@@ -30,6 +31,8 @@ const NAV_TO_PATH: Record<NavKey, string> = {
 
 const PATH_TO_NAV: Record<string, NavKey> = {
   '/': 'queue',
+  '/deduplication': 'dedup',
+  '/dedup': 'dedup',
   '/antrian': 'queue',
   '/queue': 'queue',
   '/riwayat': 'history',

@@ -36,6 +36,9 @@ import {
   type WorkspaceAppearanceMap,
 } from './lib/workspaceTheme';
 
+const DeduplicationView = lazy(() =>
+  import('./views/DeduplicationView').then((m) => ({ default: m.DeduplicationView })),
+);
 const QueueView = lazy(() => import('./views/QueueView').then((m) => ({ default: m.QueueView })));
 const HistoryView = lazy(() => import('./views/HistoryView').then((m) => ({ default: m.HistoryView })));
 const ApprovalView = lazy(() => import('./views/ApprovalView').then((m) => ({ default: m.ApprovalView })));
@@ -644,6 +647,18 @@ export function App() {
                   </div>
                 }
               >
+                {activeNav === 'dedup' && (
+                  <DeduplicationView
+                    workspace={workspace}
+                    isAdmin={isAdmin}
+                    sandboxMode={sandboxMode}
+                    onNavigateSettings={isAdmin ? () => navigate('settings', { tab: 'socfeed' }) : undefined}
+                    onNavigateQueue={() => navigate('queue')}
+                    onInspectRun={setInspectRunId}
+                    onInspectIP={setInspectIP}
+                    onToast={pushToast}
+                  />
+                )}
                 {activeNav === 'queue' && (
                   <QueueView
                     workspace={workspace}

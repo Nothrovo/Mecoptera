@@ -46,11 +46,17 @@ type Config struct {
 	AdminPassword     string
 	AdminPasswordHash string
 	AdminDisplayName  string
-	WazuhIndexerURL   string
-	WazuhUsername     string
-	WazuhPassword     string
-	WazuhIndexPattern string
-	WazuhVerifyTLS    bool
+	WazuhIndexerURL            string
+	WazuhUsername              string
+	WazuhPassword              string
+	WazuhIndexPattern          string
+	WazuhVerifyTLS             bool
+	SocFeedEnabled             bool
+	SocFeedBaseURL             string
+	SocFeedAPIKey              string
+	SocFeedVerifyTLS           bool
+	SocFeedTimeoutSeconds      int
+	SocFeedSyncIntervalSeconds int
 }
 
 // Load reads environment variables and returns validated runtime configuration.
@@ -93,11 +99,17 @@ func Load() Config {
 		AdminPassword:     os.Getenv("ADMIN_PASSWORD"),
 		AdminPasswordHash: strings.TrimSpace(os.Getenv("ADMIN_PASSWORD_HASH")),
 		AdminDisplayName:  envStr("ADMIN_DISPLAY_NAME", "Administrator"),
-		WazuhIndexerURL:   strings.TrimRight(strings.TrimSpace(os.Getenv("WAZUH_INDEXER_URL")), "/"),
-		WazuhUsername:     strings.TrimSpace(os.Getenv("WAZUH_USERNAME")),
-		WazuhPassword:     os.Getenv("WAZUH_PASSWORD"),
-		WazuhIndexPattern: envStr("WAZUH_INDEX_PATTERN", "wazuh-alerts-*"),
-		WazuhVerifyTLS:    envBool("WAZUH_VERIFY_TLS", true),
+		WazuhIndexerURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("WAZUH_INDEXER_URL")), "/"),
+		WazuhUsername:              strings.TrimSpace(os.Getenv("WAZUH_USERNAME")),
+		WazuhPassword:              os.Getenv("WAZUH_PASSWORD"),
+		WazuhIndexPattern:          envStr("WAZUH_INDEX_PATTERN", "wazuh-alerts-*"),
+		WazuhVerifyTLS:             envBool("WAZUH_VERIFY_TLS", true),
+		SocFeedEnabled:             envBool("SOC_FEED_ENABLED", false),
+		SocFeedBaseURL:             strings.TrimRight(strings.TrimSpace(os.Getenv("SOC_FEED_BASE_URL")), "/"),
+		SocFeedAPIKey:              strings.TrimSpace(os.Getenv("SOC_FEED_API_KEY")),
+		SocFeedVerifyTLS:           envBool("SOC_FEED_VERIFY_TLS", true),
+		SocFeedTimeoutSeconds:      envInt("SOC_FEED_TIMEOUT_SECONDS", 30),
+		SocFeedSyncIntervalSeconds: envInt("SOC_FEED_SYNC_INTERVAL_SECONDS", 15),
 	}
 	if cfg.PGPassword == "" {
 		cfg.PGPassword = os.Getenv("POSTGRES_PASSWORD")

@@ -23,6 +23,7 @@ import (
 	"github.com/HETSHI-PLAY/diptera/internal/pipeline"
 	"github.com/HETSHI-PLAY/diptera/internal/retention"
 	"github.com/HETSHI-PLAY/diptera/internal/secrets"
+	"github.com/HETSHI-PLAY/diptera/internal/socfeed"
 	"github.com/HETSHI-PLAY/diptera/internal/sse"
 	"github.com/HETSHI-PLAY/diptera/internal/studio"
 	"github.com/go-chi/chi/v5"
@@ -49,6 +50,7 @@ type Dependencies struct {
 	Delivery      *delivery.Orchestrator
 	GoogleOAuth   *delivery.GoogleOAuthManager
 	Secrets       *secrets.Store
+	SocFeedSyncer *socfeed.Syncer
 	Studio        *studio.Service
 	Console       *console.RingBuffer
 	HealthChecker *health.Checker
@@ -178,10 +180,19 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Post("/api/wazuh/hits", handleWazuhHits(deps))
 		pr.Post("/api/wazuh/test", handleWazuhTest(deps))
 
+		pr.Get("/api/soc-feed/config", handleSocFeedGetConfig(deps))
+		pr.Post("/api/soc-feed/sync", handleSocFeedSync(deps))
+		pr.Get("/api/soc-feed/overview", handleSocFeedOverview(deps))
+		pr.Get("/api/soc-feed/clusters", handleSocFeedClusters(deps))
+		pr.Get("/api/soc-feed/clusters/{id}/raw", handleSocFeedClusterRaw(deps))
+		pr.Post("/api/soc-feed/promote", handleSocFeedPromote(deps))
+
 		// Admin-only routes
 		pr.Group(func(ar chi.Router) {
 			ar.Use(auth.RequireAdmin)
 			ar.Put("/api/wazuh/config", handleWazuhSaveConfig(deps))
+			ar.Put("/api/soc-feed/config", handleSocFeedSaveConfig(deps))
+			ar.Post("/api/soc-feed/test", handleSocFeedTest(deps))
 			ar.Get("/api/users", handleListUsers(deps))
 			ar.Post("/api/users", handleCreateUser(deps))
 			ar.Put("/api/users/{id}", handleUpdateUser(deps))

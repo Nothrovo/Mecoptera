@@ -418,7 +418,7 @@ func ReportJSONSchema() map[string]any {
 			"recommendations": map[string]any{
 				"type":     "array",
 				"items":    map[string]any{"type": "string"},
-				"minItems": 2,
+				"minItems": 1,
 				"maxItems": 5,
 			},
 		},

@@ -19,7 +19,7 @@ func TestIsPublicHostname(t *testing.T) {
 	}{
 		{"", false},
 		{"127.0.0.1", false},
-		{"202.10.43.170", false},
+		{"203.0.113.10", false},
 		{"::1", false},
 		{"localhost", false},
 		{"LOCALHOST.", false},
@@ -32,10 +32,10 @@ func TestIsPublicHostname(t *testing.T) {
 		{"1.100.20.10.in-addr.arpa", false},
 		{"svc.docker", false},
 		{"app.localhost", false},
-		{"mail.infoguard.id", true},
+		{"mail.example.com", true},
 		{"api.telegram.org", true},
 		{"sheets.googleapis.com", true},
-		{"mail.infoguard.id.", true},
+		{"mail.example.com.", true},
 	}
 	for _, tc := range cases {
 		if got := IsPublicHostname(tc.host); got != tc.want {
@@ -55,8 +55,8 @@ func TestResolveIPv4_DoHFallbackCNAMEAndCache(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Status": 0,
 			"Answer": []map[string]any{
-				{"name": "mail.infoguard.id.", "type": 5, "TTL": 14400, "data": "infoguard.id."},
-				{"name": "infoguard.id.", "type": 1, "TTL": 14400, "data": "202.10.43.170"},
+				{"name": "mail.example.com.", "type": 5, "TTL": 14400, "data": "example.com."},
+				{"name": "example.com.", "type": 1, "TTL": 14400, "data": "203.0.113.10"},
 			},
 		})
 	}))
@@ -66,19 +66,19 @@ func TestResolveIPv4_DoHFallbackCNAMEAndCache(t *testing.T) {
 	res := &ResilientResolver{
 		cache: make(map[string]cacheEntry),
 		sysLookupIP: func(ctx context.Context, network, host string) ([]net.IP, error) {
-			return nil, errors.New("dial tcp: lookup mail.infoguard.id: i/o timeout")
+			return nil, errors.New("dial tcp: lookup mail.example.com: i/o timeout")
 		},
 		dohClient:    srv.Client(),
 		dohEndpoints: []string{srv.URL + "/resolve?name=%s&type=A"},
 		nowFn:        func() time.Time { return now },
 	}
 
-	ip1, err := res.ResolveIPv4(context.Background(), "mail.infoguard.id")
+	ip1, err := res.ResolveIPv4(context.Background(), "mail.example.com")
 	if err != nil {
 		t.Fatalf("first ResolveIPv4 failed: %v", err)
 	}
-	if ip1 != "202.10.43.170" {
-		t.Fatalf("ip1 = %q, want 202.10.43.170", ip1)
+	if ip1 != "203.0.113.10" {
+		t.Fatalf("ip1 = %q, want 203.0.113.10", ip1)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("hits after first resolve = %d, want 1", hits.Load())
@@ -86,12 +86,12 @@ func TestResolveIPv4_DoHFallbackCNAMEAndCache(t *testing.T) {
 
 	// Second call within clamped max TTL (15m) should use cache without calling DoH again.
 	now = now.Add(5 * time.Minute)
-	ip2, err := res.ResolveIPv4(context.Background(), "mail.infoguard.id")
+	ip2, err := res.ResolveIPv4(context.Background(), "mail.example.com")
 	if err != nil {
 		t.Fatalf("cached ResolveIPv4 failed: %v", err)
 	}
-	if ip2 != "202.10.43.170" {
-		t.Fatalf("ip2 = %q, want 202.10.43.170", ip2)
+	if ip2 != "203.0.113.10" {
+		t.Fatalf("ip2 = %q, want 203.0.113.10", ip2)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("hits after cached resolve = %d, want 1", hits.Load())
@@ -99,7 +99,7 @@ func TestResolveIPv4_DoHFallbackCNAMEAndCache(t *testing.T) {
 
 	// After 16 minutes (> maxDoHCacheTTL 15m), cache expires and queries DoH again.
 	now = now.Add(11 * time.Minute)
-	if _, err := res.ResolveIPv4(context.Background(), "mail.infoguard.id"); err != nil {
+	if _, err := res.ResolveIPv4(context.Background(), "mail.example.com"); err != nil {
 		t.Fatalf("expired ResolveIPv4 failed: %v", err)
 	}
 	if hits.Load() != 2 {

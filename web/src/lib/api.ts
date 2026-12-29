@@ -1560,3 +1560,275 @@ export const markRecommendationsUsed = (ids: string[]) =>
     method: 'POST',
     body: JSON.stringify({ ids }),
   });
+
+// ---------- SOC Feed (Pull-Based Deduplication / Export API v1) ----------
+
+export interface SocFeedTenantMapping {
+  sourceTenantId: string;
+  mecopteraTenant: string;
+  workspace: 'asoc' | 'soc' | 'poc' | string;
+}
+
+export interface SocFeedConfig {
+  enabled: boolean;
+  baseUrl: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  verifyTls: boolean;
+  timeoutSeconds: number;
+  syncIntervalSeconds: number;
+  defaultSampleLimit: number;
+  defaultGpuProfile: string;
+  enableRuleLevelFallback: boolean;
+  tenantMappings: SocFeedTenantMapping[];
+}
+
+export interface SocFeedConfigOverride {
+  enabled?: boolean;
+  baseUrl?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  verifyTls?: boolean;
+  timeoutSeconds?: number;
+  syncIntervalSeconds?: number;
+  defaultSampleLimit?: number;
+  defaultGpuProfile?: string;
+  enableRuleLevelFallback?: boolean;
+  tenantMappings?: SocFeedTenantMapping[];
+}
+
+export interface SocFeedExportSummary {
+  schema_version: string;
+  generated_at: string;
+  dedup_closed: number;
+  verified_threat: number;
+  groundtruth: number;
+  total_triage_exportable: number;
+}
+
+export interface SocFeedSyncStatus {
+  enabled: boolean;
+  configured: boolean;
+  syncing: boolean;
+  lastSyncAt?: string;
+  lastSuccessAt?: string;
+  lastError?: string;
+  lastDedupSynced: number;
+  lastTriageSynced: number;
+  summary?: SocFeedExportSummary;
+}
+
+export interface SocFeedTopPreview {
+  aggregationId: string;
+  title: string;
+  actor: string;
+  target: string;
+  tenantId: string;
+}
+
+export interface SocFeedBentoBlock {
+  blockKey: string;
+  title: string;
+  basePriority: string;
+  clusterCount: number;
+  rawCount: number;
+  noisePct: number;
+  maxPriority: string;
+  categoryCounts: Record<string, number>;
+  topPreview?: SocFeedTopPreview;
+}
+
+export interface SocFeedOverviewResponse {
+  ok: boolean;
+  workspace: string;
+  totalRawAlerts: number;
+  totalClusters: number;
+  noiseReductionPct: number;
+  priorityCounts: Record<string, number>;
+  tenants: string[];
+  blocks: SocFeedBentoBlock[];
+  sync: SocFeedSyncStatus;
+}
+
+export interface SocFeedPromotionInfo {
+  runId: string;
+  ticketNumber?: string;
+  irisCaseId?: string;
+  promotedBy?: string;
+  promotedAt: string;
+}
+
+export interface SocFeedClusterItem {
+  aggregationId: string;
+  tenantId: string;
+  mecopteraTenant?: string;
+  status: string;
+  blockKey: string;
+  domain: string;
+  primaryCategory: string;
+  category: string;
+  subcategory: string;
+  actionTtp: string;
+  priority: string;
+  ruleId: string;
+  ruleDescription: string;
+  actor: string;
+  target: string;
+  eventCount: number;
+  ocsfSeverityId: number;
+  confidenceScore: number;
+  isSuppressed: boolean;
+  windowStart?: string;
+  windowEnd?: string;
+  alreadyPromoted: boolean;
+  promotion?: SocFeedPromotionInfo;
+}
+
+export interface SocFeedClusterListResponse {
+  ok: boolean;
+  workspace: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: SocFeedClusterItem[];
+}
+
+export interface SocFeedRawItem {
+  event_id: string;
+  timestamp: string;
+  ingested_at: string;
+  tenant_id: string;
+  raw_payload: unknown;
+}
+
+export interface SocFeedRawResponse {
+  ok: boolean;
+  aggregationId: string;
+  total: number;
+  count: number;
+  hasMore: boolean;
+  rawItems: SocFeedRawItem[];
+  opensearchPayload: Record<string, unknown>;
+}
+
+export interface SocFeedPromoteRequest {
+  workspace: string;
+  gpuProfile?: string;
+  isDryRun?: boolean;
+  forcePromote?: boolean;
+  sampleLimit?: number;
+  clusterIds: string[];
+}
+
+export interface SocFeedPromoteItemOutcome {
+  clusterId: string;
+  status: 'queued' | 'already_promoted' | 'duplicate_warning' | 'skipped' | 'error' | string;
+  runId?: string;
+  ticketNumber?: string;
+  irisCaseId?: string;
+  isDryRun: boolean;
+  reason?: string;
+  error?: string;
+}
+
+export interface SocFeedPromoteResponse {
+  ok: boolean;
+  enqueuedCount: number;
+  alreadyPromotedCount: number;
+  duplicateCount: number;
+  failedCount: number;
+  items: SocFeedPromoteItemOutcome[];
+}
+
+export const getSocFeedConfig = () =>
+  request<{ ok: boolean; config: SocFeedConfig; sync: SocFeedSyncStatus }>('/api/soc-feed/config');
+
+export const saveSocFeedConfig = (payload: SocFeedConfig & { clearApiKey?: boolean }) =>
+  request<{ ok: boolean; config: SocFeedConfig; sync: SocFeedSyncStatus }>('/api/soc-feed/config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+
+export const testSocFeed = (config?: SocFeedConfigOverride) =>
+  request<{ ok: boolean; summary?: SocFeedExportSummary; error?: string }>('/api/soc-feed/test', {
+    method: 'POST',
+    body: JSON.stringify(config ? { config } : {}),
+    timeoutMs: 45_000,
+  });
+
+export const syncSocFeed = () =>
+  request<{ ok: boolean; sync: SocFeedSyncStatus; error?: string }>('/api/soc-feed/sync', {
+    method: 'POST',
+    body: JSON.stringify({}),
+    timeoutMs: 60_000,
+  });
+
+export const getSocFeedOverview = (
+  params: {
+    workspace?: string;
+    tenant?: string;
+    priority?: string;
+    status?: string;
+    range?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+  } = {},
+) => {
+  const sp = new URLSearchParams();
+  if (params.workspace) sp.set('workspace', params.workspace);
+  if (params.tenant && params.tenant !== 'all') sp.set('tenant', params.tenant);
+  if (params.priority && params.priority !== 'all') sp.set('priority', params.priority);
+  if (params.status) sp.set('status', params.status);
+  if (params.range) sp.set('range', params.range);
+  if (params.from) sp.set('from', params.from);
+  if (params.to) sp.set('to', params.to);
+  if (params.search) sp.set('search', params.search);
+  const qs = sp.toString();
+  return request<SocFeedOverviewResponse>(`/api/soc-feed/overview${qs ? `?${qs}` : ''}`);
+};
+
+export const getSocFeedClusters = (
+  params: {
+    workspace?: string;
+    block?: string;
+    category?: string;
+    tenant?: string;
+    priority?: string;
+    status?: string;
+    range?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+) => {
+  const sp = new URLSearchParams();
+  if (params.workspace) sp.set('workspace', params.workspace);
+  if (params.block && params.block !== 'all') sp.set('block', params.block);
+  if (params.category && params.category !== 'all') sp.set('category', params.category);
+  if (params.tenant && params.tenant !== 'all') sp.set('tenant', params.tenant);
+  if (params.priority && params.priority !== 'all') sp.set('priority', params.priority);
+  if (params.status) sp.set('status', params.status);
+  if (params.range) sp.set('range', params.range);
+  if (params.from) sp.set('from', params.from);
+  if (params.to) sp.set('to', params.to);
+  if (params.search) sp.set('search', params.search);
+  sp.set('limit', String(params.limit ?? 50));
+  sp.set('offset', String(params.offset ?? 0));
+  return request<SocFeedClusterListResponse>(`/api/soc-feed/clusters?${sp.toString()}`);
+};
+
+export const getSocFeedClusterRaw = (id: string, limit = 50, offset = 0) =>
+  request<SocFeedRawResponse>(
+    `/api/soc-feed/clusters/${encodeURIComponent(id)}/raw?limit=${limit}&offset=${offset}`,
+    { timeoutMs: 45_000 },
+  );
+
+export const promoteSocFeedClusters = (payload: SocFeedPromoteRequest) =>
+  request<SocFeedPromoteResponse>('/api/soc-feed/promote', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    timeoutMs: 120_000,
+  });

@@ -1,0 +1,1058 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Code2,
+  Copy,
+  Layers,
+  RefreshCw,
+  Search,
+  Send,
+  Settings2,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  getSocFeedClusterRaw,
+  getSocFeedClusters,
+  getSocFeedOverview,
+  listGPUs,
+  promoteSocFeedClusters,
+  syncSocFeed,
+  type SocFeedBentoBlock,
+  type SocFeedClusterItem,
+  type SocFeedPromoteResponse,
+} from '../lib/api';
+import { copyToClipboard } from '../lib/clipboard';
+import { useI18n } from '../lib/i18n';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
+import type { WorkspaceKey } from '../components/layout/Topbar';
+import { NativeDialog, StatusPill } from '../components/ui/Primitives';
+
+interface DeduplicationViewProps {
+  workspace: WorkspaceKey;
+  isAdmin: boolean;
+  sandboxMode: boolean;
+  onNavigateSettings?: () => void;
+  onNavigateQueue: () => void;
+  onInspectRun: (runId: string) => void;
+  onInspectIP: (ip: string) => void;
+  onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
+}
+
+interface BlockStyle {
+  border: string;
+  dot: string;
+  count: string;
+  chip: string;
+  btn: string;
+}
+
+const BLOCK_STYLES: Record<string, BlockStyle> = {
+  malware_c2: {
+    border: 'border-rose-400/50 hover:border-rose-400',
+    dot: 'bg-rose-500',
+    count: 'text-rose-500',
+    chip: 'bg-rose-500/12 text-rose-600 dark:text-rose-300 border-rose-500/30',
+    btn: 'bg-rose-500/12 text-rose-600 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/20',
+  },
+  web_attack: {
+    border: 'border-orange-400/50 hover:border-orange-400',
+    dot: 'bg-orange-500',
+    count: 'text-orange-500',
+    chip: 'bg-orange-500/12 text-orange-600 dark:text-orange-300 border-orange-500/30',
+    btn: 'bg-orange-500/12 text-orange-600 dark:text-orange-300 border-orange-500/30 hover:bg-orange-500/20',
+  },
+  auth_credential: {
+    border: 'border-amber-400/50 hover:border-amber-400',
+    dot: 'bg-amber-500',
+    count: 'text-amber-500',
+    chip: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
+    btn: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/20',
+  },
+  recon_discovery: {
+    border: 'border-sky-400/50 hover:border-sky-400',
+    dot: 'bg-sky-500',
+    count: 'text-sky-500',
+    chip: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
+    btn: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30 hover:bg-sky-500/20',
+  },
+  cve_vuln: {
+    border: 'border-violet-400/50 hover:border-violet-400',
+    dot: 'bg-violet-500',
+    count: 'text-violet-500',
+    chip: 'bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/30',
+    btn: 'bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/30 hover:bg-violet-500/20',
+  },
+  system_ops: {
+    border: 'border-[var(--line-strong)] hover:border-[var(--text-2)]',
+    dot: 'bg-slate-500',
+    count: 'text-[var(--text)]',
+    chip: 'bg-[var(--control)] text-[var(--text-2)] border-[var(--line)]',
+    btn: 'bg-[var(--control)] text-[var(--text-2)] border-[var(--line-strong)] hover:bg-[var(--surface-hover)]',
+  },
+};
+
+function priorityBadgeCls(p: string): string {
+  switch ((p || '').toUpperCase()) {
+    case 'P0':
+      return 'bg-[var(--rose-bg)] text-[var(--rose)] border-[var(--rose-line)]';
+    case 'P1':
+      return 'bg-[var(--orange-bg)] text-[var(--orange)] border-[var(--orange-line)]';
+    case 'P2':
+      return 'bg-[var(--amber-bg)] text-[var(--amber)] border-[var(--amber-line)]';
+    default:
+      return 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]';
+  }
+}
+
+function relativeTime(iso?: string): string {
+  if (!iso) return '-';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '-';
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  return `${Math.floor(diffHr / 24)}d`;
+}
+
+function formatWIB(iso?: string): string {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function looksLikeIP(val?: string): boolean {
+  if (!val) return false;
+  const s = val.trim();
+  return /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || s.includes(':');
+}
+
+export function DeduplicationView({
+  workspace,
+  isAdmin,
+  sandboxMode,
+  onNavigateSettings,
+  onNavigateQueue,
+  onInspectRun,
+  onInspectIP,
+  onToast,
+}: DeduplicationViewProps) {
+  const { tx } = useI18n();
+  const qc = useQueryClient();
+
+  const [tenant, setTenant] = useState('all');
+  const [range, setRange] = useState<'24h' | '7d' | '30d' | 'all'>('24h');
+  const [priority, setPriority] = useState('all');
+  const [status, setStatus] = useState<'active_no_fp' | 'all'>('active_no_fp');
+  const [searchInput, setSearchInput] = useState('');
+  const search = useDebouncedValue(searchInput, 250);
+
+  const [openBlock, setOpenBlock] = useState<string | null>(null);
+  const [openCategory, setOpenCategory] = useState('all');
+  const [page, setPage] = useState(0);
+  const pageSize = 25;
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [gpuProfile, setGpuProfile] = useState('');
+  const [isDryRun, setIsDryRun] = useState<boolean>(sandboxMode);
+  const [promoteBanner, setPromoteBanner] = useState<SocFeedPromoteResponse | null>(null);
+
+  const [rawTarget, setRawTarget] = useState<SocFeedClusterItem | null>(null);
+  const [rawTab, setRawTab] = useState<'opensearch' | 'upstream'>('opensearch');
+
+  useEffect(() => {
+    setIsDryRun(sandboxMode);
+  }, [sandboxMode]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [workspace, tenant, range, priority, status, search, openBlock, openCategory]);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [workspace]);
+
+  const gpusQ = useQuery({ queryKey: ['gpus'], queryFn: listGPUs });
+  useEffect(() => {
+    const items = gpusQ.data?.items ?? [];
+    if (items.length > 0 && !gpuProfile) {
+      const def = items.find((g) => g.isDefault) ?? items[0];
+      setGpuProfile(def.id);
+    }
+  }, [gpusQ.data, gpuProfile]);
+
+  const overviewQ = useQuery({
+    queryKey: ['soc-feed', 'overview', workspace, tenant, range, priority, status, search],
+    queryFn: () =>
+      getSocFeedOverview({
+        workspace,
+        tenant,
+        range,
+        priority,
+        status,
+        search,
+      }),
+    refetchInterval: 30_000,
+  });
+
+  const clustersQ = useQuery({
+    queryKey: ['soc-feed', 'clusters', workspace, openBlock, openCategory, tenant, range, priority, status, search, page],
+    queryFn: () =>
+      getSocFeedClusters({
+        workspace,
+        block: openBlock ?? undefined,
+        category: openCategory,
+        tenant,
+        range,
+        priority,
+        status,
+        search,
+        limit: pageSize,
+        offset: page * pageSize,
+      }),
+    enabled: openBlock !== null,
+  });
+
+  const rawQ = useQuery({
+    queryKey: ['soc-feed', 'raw', rawTarget?.aggregationId],
+    queryFn: () => getSocFeedClusterRaw(rawTarget!.aggregationId, 50, 0),
+    enabled: rawTarget !== null,
+    retry: false,
+  });
+
+  const syncMut = useMutation({
+    mutationFn: syncSocFeed,
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['soc-feed'] });
+      onToast(
+        'success',
+        tx(
+          `Sync selesai (${res.sync.lastDedupSynced} cluster, ${res.sync.lastTriageSynced} triage)`,
+          `Sync completed (${res.sync.lastDedupSynced} clusters, ${res.sync.lastTriageSynced} triage)`,
+        ),
+      );
+    },
+    onError: (err) => {
+      onToast('error', err instanceof Error ? err.message : tx('Gagal sync SOC Feed', 'SOC Feed sync failed'));
+    },
+  });
+
+  const promoteMut = useMutation({
+    mutationFn: (ids: string[]) =>
+      promoteSocFeedClusters({
+        workspace,
+        gpuProfile: gpuProfile || undefined,
+        isDryRun,
+        sampleLimit: 50,
+        clusterIds: ids,
+      }),
+    onSuccess: (res) => {
+      setPromoteBanner(res);
+      setSelectedIds([]);
+      void qc.invalidateQueries({ queryKey: ['soc-feed'] });
+      void qc.invalidateQueries({ queryKey: ['queue'] });
+      onToast(
+        res.enqueuedCount > 0 ? 'success' : 'info',
+        tx(
+          `${res.enqueuedCount} dikirim ke antrean, ${res.alreadyPromotedCount} sudah pernah, ${res.failedCount} gagal`,
+          `${res.enqueuedCount} queued, ${res.alreadyPromotedCount} already promoted, ${res.failedCount} failed`,
+        ),
+      );
+    },
+    onError: (err) => {
+      onToast('error', err instanceof Error ? err.message : tx('Gagal mempromosikan cluster', 'Failed to promote clusters'));
+    },
+  });
+
+  const overview = overviewQ.data;
+  const blocks: SocFeedBentoBlock[] = overview?.blocks ?? [];
+  const sync = overview?.sync;
+  const activeBlockMeta = useMemo(
+    () => blocks.find((b) => b.blockKey === openBlock) ?? null,
+    [blocks, openBlock],
+  );
+  const clusterItems = clustersQ.data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((clustersQ.data?.total ?? 0) / pageSize));
+
+  const allPageSelected =
+    clusterItems.length > 0 && clusterItems.every((c) => selectedIds.includes(c.aggregationId));
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllPage = () => {
+    if (allPageSelected) {
+      const pageSet = new Set(clusterItems.map((c) => c.aggregationId));
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      const merged = new Set([...selectedIds, ...clusterItems.map((c) => c.aggregationId)]);
+      setSelectedIds(Array.from(merged));
+    }
+  };
+
+  const syncLabel = !sync
+    ? tx('Memuat...', 'Loading...')
+    : !sync.configured
+      ? tx('Belum Dikonfigurasi', 'Unconfigured')
+      : sync.syncing
+        ? tx('Menyinkronkan...', 'Syncing...')
+        : sync.lastError
+          ? tx('Sync Error', 'Sync Error')
+          : sync.lastSuccessAt
+            ? `API Sync · ${relativeTime(sync.lastSuccessAt)} ${tx('lalu', 'ago')}`
+            : tx('Menunggu Sync', 'Waiting Sync');
+
+  const syncStatusKey = !sync?.configured
+    ? 'unconfigured'
+    : sync.syncing
+      ? 'running'
+      : sync.lastError
+        ? 'degraded'
+        : 'healthy';
+
+  const rawJsonText = useMemo(() => {
+    if (!rawQ.data) return '';
+    const payload = rawTab === 'opensearch' ? rawQ.data.opensearchPayload : rawQ.data.rawItems;
+    return JSON.stringify(payload, null, 2);
+  }, [rawQ.data, rawTab]);
+
+  return (
+    <div className="space-y-4 pb-20">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">
+            Deduplication
+          </h1>
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold uppercase bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
+            {workspace.toUpperCase()} Scope
+          </span>
+          <StatusPill status={syncStatusKey} label={syncLabel} tooltip={sync?.lastError || undefined} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onNavigateSettings && (
+            <button
+              type="button"
+              onClick={onNavigateSettings}
+              className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)]"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              {tx('Pengaturan', 'Settings')}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={syncMut.isPending || !sync?.configured}
+            onClick={() => syncMut.mutate()}
+            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} />
+            {tx('Sync Sekarang', 'Sync Now')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void overviewQ.refetch();
+              if (openBlock) void clustersQ.refetch();
+            }}
+            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${overviewQ.isFetching ? 'animate-spin' : ''}`} />
+            {tx('Segarkan', 'Refresh')}
+          </button>
+        </div>
+      </div>
+
+      {/* Onboarding banner when unconfigured */}
+      {sync && !sync.configured && (
+        <div className="rounded-xl border border-[var(--amber-line)] bg-[var(--amber-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-[var(--amber)]">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                {tx('SOC Feed Export API belum dikonfigurasi', 'SOC Feed Export API is not configured yet')}
+              </div>
+              <div className="opacity-90 mt-0.5">
+                {isAdmin
+                  ? tx(
+                      'Masukkan Base URL dan EXPORT_API_KEY dashboard upstream di Pengaturan → SOC Feed (Dedup). Tidak ada URL atau key yang di-hardcode.',
+                      'Configure the upstream dashboard Base URL and EXPORT_API_KEY in Settings → SOC Feed (Dedup). Zero URLs or keys are hardcoded.',
+                    )
+                  : tx(
+                      'Hubungi Admin untuk mengisi Base URL dan API Key dashboard upstream di Pengaturan.',
+                      'Ask an Admin to configure the upstream dashboard Base URL and API Key in Settings.',
+                    )}
+              </div>
+            </div>
+          </div>
+          {onNavigateSettings && (
+            <button
+              type="button"
+              onClick={onNavigateSettings}
+              className="h-[34px] px-3 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold"
+            >
+              {tx('Buka Pengaturan SOC Feed', 'Open SOC Feed Settings')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Promote confirmation banner */}
+      {promoteBanner && (
+        <div className="rounded-xl border border-[var(--green-line)] bg-[var(--green-bg)] px-4 py-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-[var(--green)]">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                {tx(
+                  `Batch selesai: ${promoteBanner.enqueuedCount} masuk antrean, ${promoteBanner.alreadyPromotedCount} sudah pernah dipromosikan, ${promoteBanner.failedCount} gagal`,
+                  `Batch complete: ${promoteBanner.enqueuedCount} queued, ${promoteBanner.alreadyPromotedCount} already promoted, ${promoteBanner.failedCount} failed`,
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onNavigateQueue}
+                className="h-[30px] px-2.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold inline-flex items-center gap-1"
+              >
+                {tx('Lihat Antrian', 'Open Queue')}
+                <ArrowRight className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPromoteBanner(null)}
+                aria-label={tx('Tutup notifikasi', 'Dismiss notification')}
+                className="p-1 rounded hover:bg-black/10 text-[var(--green)]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {promoteBanner.items.map((it) => (
+              <button
+                key={`${it.clusterId}-${it.runId || it.status}`}
+                type="button"
+                onClick={() => it.runId && onInspectRun(it.runId)}
+                disabled={!it.runId}
+                className="px-2 py-0.5 rounded-md text-[11px] font-mono-tabular border border-[var(--line-strong)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-60"
+              >
+                {it.clusterId}: {it.ticketNumber || it.status}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 flex flex-wrap items-center gap-2.5 shadow-[var(--shadow)]">
+        <select
+          aria-label={tx('Filter Tenant', 'Filter Tenant')}
+          value={tenant}
+          onChange={(e) => setTenant(e.target.value)}
+          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+        >
+          <option value="all">{tx(`Semua Tenant (${workspace.toUpperCase()})`, `All Tenants (${workspace.toUpperCase()})`)}</option>
+          {(overview?.tenants ?? []).map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label={tx('Rentang Waktu', 'Time Range')}
+          value={range}
+          onChange={(e) => setRange(e.target.value as '24h' | '7d' | '30d' | 'all')}
+          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+        >
+          <option value="24h">{tx('24 Jam Terakhir', 'Last 24 Hours')}</option>
+          <option value="7d">{tx('7 Hari Terakhir', 'Last 7 Days')}</option>
+          <option value="30d">{tx('30 Hari Terakhir', 'Last 30 Days')}</option>
+          <option value="all">{tx('Semua Waktu', 'All Time')}</option>
+        </select>
+
+        <select
+          aria-label={tx('Prioritas', 'Priority')}
+          value={priority}
+          onChange={(e) => setPriority(e.target.value)}
+          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+        >
+          <option value="all">{tx('Prioritas: Semua', 'Priority: All')}</option>
+          <option value="P0">P0</option>
+          <option value="P1">P1</option>
+          <option value="P2">P2</option>
+          <option value="P3">P3</option>
+        </select>
+
+        <select
+          aria-label={tx('Status', 'Status')}
+          value={status}
+          onChange={(e) => setStatus(e.target.value as 'active_no_fp' | 'all')}
+          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+        >
+          <option value="active_no_fp">{tx('Status: Aktif (Tanpa FP)', 'Status: Active (No FP)')}</option>
+          <option value="all">{tx('Status: Semua Cluster', 'Status: All Clusters')}</option>
+        </select>
+
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder={tx('Cari rule, IP, host, ID...', 'Search rule, IP, host, ID...')}
+            className="w-full h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          />
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
+          <span className="text-[var(--text-2)]">
+            {(overview?.totalRawAlerts ?? 0).toLocaleString('id-ID')} raw alerts
+          </span>
+          <ArrowRight className="w-3.5 h-3.5 text-[var(--muted)]" />
+          <strong className="text-[var(--text)]">
+            {(overview?.totalClusters ?? 0).toLocaleString('id-ID')} dedup clusters
+          </strong>
+          <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)]">
+            -{overview?.noiseReductionPct ?? 0}% noise
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(['P0', 'P1', 'P2', 'P3'] as const).map((p) => {
+            const active = priority === p;
+            return (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPriority(active ? 'all' : p)}
+                className={`px-2.5 py-0.5 rounded-full text-xs font-mono-tabular font-semibold border transition-opacity ${priorityBadgeCls(p)} ${
+                  active ? 'ring-2 ring-[var(--ws-accent)]' : 'opacity-85 hover:opacity-100'
+                }`}
+              >
+                {p}: {overview?.priorityCounts?.[p] ?? 0}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Content: Overview (6 Bento Blocks) OR Block Open (Forensics List) */}
+      {openBlock === null ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {blocks.map((b) => {
+            const style = BLOCK_STYLES[b.blockKey] ?? BLOCK_STYLES.system_ops;
+            const catEntries = Object.entries(b.categoryCounts ?? {}).sort((a, c) => c[1] - a[1]);
+            return (
+              <article
+                key={b.blockKey}
+                className={`rounded-2xl border bg-[var(--surface)] p-4 flex flex-col justify-between gap-4 shadow-[var(--shadow)] transition-colors ${style.border}`}
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${style.dot}`} />
+                      <h2 className="text-sm font-bold text-[var(--text)] truncate">{b.title}</h2>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-tabular border shrink-0 ${priorityBadgeCls(b.maxPriority)}`}>
+                      {b.maxPriority}
+                    </span>
+                  </div>
+
+                  <div className="flex items-baseline gap-2.5">
+                    <span className={`text-3xl font-bold font-mono-tabular leading-none ${style.count}`}>
+                      {b.clusterCount.toLocaleString('id-ID')}
+                    </span>
+                    <div className="text-[11px] leading-tight">
+                      <div className="font-semibold text-[var(--text-2)]">cluster dedup</div>
+                      <div className="text-[var(--muted)] font-mono-tabular">
+                        {b.rawCount.toLocaleString('id-ID')} raw (-{b.noisePct}%)
+                      </div>
+                    </div>
+                  </div>
+
+                  {catEntries.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {catEntries.slice(0, 5).map(([label, cnt]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => {
+                            setOpenBlock(b.blockKey);
+                            setOpenCategory(label);
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${style.chip} hover:opacity-85`}
+                        >
+                          {label} {cnt}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-[var(--muted)] italic">
+                      {tx('Belum ada cluster pada filter ini', 'No clusters match the current filter')}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  {b.topPreview && (
+                    <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2 text-[11px] space-y-0.5">
+                      <div className="font-semibold text-[var(--text)] truncate" title={b.topPreview.title}>
+                        {b.topPreview.title}
+                      </div>
+                      <div className="text-[var(--muted)] font-mono-tabular truncate">
+                        {b.topPreview.actor || '-'} → {b.topPreview.target || '-'} · {b.topPreview.tenantId}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--muted)]">
+                      {tx('Klik untuk triage alert', 'Open to triage alerts')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenBlock(b.blockKey);
+                        setOpenCategory('all');
+                      }}
+                      className={`h-[32px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition-colors ${style.btn}`}
+                    >
+                      {tx('Buka Blok', 'Open Block')}
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {/* Block header + quick switcher */}
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenBlock(null);
+                  setOpenCategory('all');
+                }}
+                className="h-[32px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs font-semibold inline-flex items-center gap-1 hover:bg-[var(--surface-hover)]"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {tx('Kembali ke Bento', 'Back to Bento')}
+              </button>
+              <span className="text-sm font-bold text-[var(--text)] flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-[var(--ws-accent)]" />
+                {activeBlockMeta?.title ?? openBlock}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {blocks.map((b) => (
+                <button
+                  key={b.blockKey}
+                  type="button"
+                  onClick={() => {
+                    setOpenBlock(b.blockKey);
+                    setOpenCategory('all');
+                  }}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                    openBlock === b.blockKey
+                      ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
+                      : 'bg-[var(--surface-2)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  {b.title.split('&')[0].trim()} ({b.clusterCount})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Category filter chips */}
+          {activeBlockMeta && Object.keys(activeBlockMeta.categoryCounts ?? {}).length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setOpenCategory('all')}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                  openCategory === 'all'
+                    ? 'bg-[var(--primary-bg)] text-[var(--primary-ink)] border-transparent'
+                    : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--line)]'
+                }`}
+              >
+                {tx('Semua Kategori', 'All Categories')}
+              </button>
+              {Object.entries(activeBlockMeta.categoryCounts).map(([label, cnt]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setOpenCategory(openCategory === label ? 'all' : label)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    openCategory === label
+                      ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
+                      : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  {label} ({cnt})
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Forensics table */}
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden shadow-[var(--shadow)]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[var(--surface-2)] border-b border-[var(--line)] text-[var(--muted)] uppercase tracking-wider text-[10px]">
+                    <th className="py-2.5 px-3 w-9">
+                      <input
+                        type="checkbox"
+                        checked={allPageSelected}
+                        onChange={toggleSelectAllPage}
+                        aria-label={tx('Pilih semua di halaman ini', 'Select all on this page')}
+                        className="accent-[var(--ws-accent)]"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3">{tx('Prioritas', 'Priority')}</th>
+                    <th className="py-2.5 px-3">{tx('Cluster / Rule', 'Cluster / Rule')}</th>
+                    <th className="py-2.5 px-3">Actor → Target</th>
+                    <th className="py-2.5 px-3">Tenant</th>
+                    <th className="py-2.5 px-3 text-right">Events</th>
+                    <th className="py-2.5 px-3">{tx('Waktu', 'Window')}</th>
+                    <th className="py-2.5 px-3 text-right">{tx('Aksi', 'Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--line)]">
+                  {clustersQ.isLoading ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-[var(--muted)] font-mono-tabular">
+                        {tx('Memuat cluster...', 'Loading clusters...')}
+                      </td>
+                    </tr>
+                  ) : clusterItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-[var(--muted)]">
+                        {tx('Tidak ada cluster dedup pada filter ini.', 'No dedup clusters match this filter.')}
+                      </td>
+                    </tr>
+                  ) : (
+                    clusterItems.map((c) => {
+                      const selected = selectedIds.includes(c.aggregationId);
+                      return (
+                        <tr
+                          key={c.aggregationId}
+                          className={`hover:bg-[var(--surface-hover)] transition-colors ${
+                            selected ? 'bg-[var(--ws-accent-soft)]/50' : ''
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 align-top">
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={() => toggleSelect(c.aggregationId)}
+                              aria-label={`Select ${c.aggregationId}`}
+                              className="accent-[var(--ws-accent)] mt-0.5"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3 align-top">
+                            <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-tabular border ${priorityBadgeCls(c.priority)}`}>
+                              {c.priority}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 align-top max-w-[360px]">
+                            <div className="font-semibold text-[var(--text)] leading-snug">
+                              {c.ruleDescription || c.actionTtp || c.category || c.aggregationId}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono-tabular text-[var(--muted)]">
+                              <span>{c.aggregationId}</span>
+                              {c.ruleId && <span>· Rule {c.ruleId}</span>}
+                              {c.category && (
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--control)] text-[var(--text-2)]">
+                                  {c.category}
+                                </span>
+                              )}
+                              {c.alreadyPromoted && (
+                                <button
+                                  type="button"
+                                  onClick={() => c.promotion?.runId && onInspectRun(c.promotion.runId)}
+                                  className="px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)] font-semibold hover:opacity-85"
+                                >
+                                  {c.promotion?.ticketNumber || tx('Sudah Jadi Case', 'Promoted')}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top font-mono-tabular">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {looksLikeIP(c.actor) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectIP(c.actor)}
+                                  className="text-[var(--ws-accent-text)] hover:underline"
+                                >
+                                  {c.actor}
+                                </button>
+                              ) : (
+                                <span className="text-[var(--text-2)]">{c.actor || '-'}</span>
+                              )}
+                              <span className="text-[var(--muted)]">→</span>
+                              <span className="text-[var(--text)]">{c.target || '-'}</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 align-top font-mono-tabular text-[var(--text-2)]">
+                            {c.mecopteraTenant || c.tenantId}
+                          </td>
+                          <td className="py-2.5 px-3 align-top text-right font-mono-tabular font-bold text-[var(--text)]">
+                            {c.eventCount.toLocaleString('id-ID')}
+                          </td>
+                          <td className="py-2.5 px-3 align-top font-mono-tabular text-[var(--muted)] whitespace-nowrap">
+                            {formatWIB(c.windowEnd || c.windowStart)}
+                          </td>
+                          <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRawTab('opensearch');
+                                  setRawTarget(c);
+                                }}
+                                className="h-[28px] px-2 rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-[var(--surface-hover)]"
+                              >
+                                <Code2 className="w-3 h-3" />
+                                Raw
+                              </button>
+                              <button
+                                type="button"
+                                disabled={promoteMut.isPending}
+                                onClick={() => promoteMut.mutate([c.aggregationId])}
+                                className="h-[28px] px-2.5 rounded-md bg-[var(--primary-bg)] text-[var(--primary-ink)] text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-95 disabled:opacity-60"
+                              >
+                                <Send className="w-3 h-3" />
+                                {tx('Jadikan Case', 'Create Case')}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination */}
+            {(clustersQ.data?.total ?? 0) > pageSize && (
+              <div className="border-t border-[var(--line)] bg-[var(--surface-2)] px-4 py-2.5 flex items-center justify-between text-xs">
+                <span className="text-[var(--muted)] font-mono-tabular">
+                  {tx('Halaman', 'Page')} {page + 1} / {totalPages} ({clustersQ.data?.total ?? 0} cluster)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={page === 0}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    className="h-[30px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] disabled:opacity-40"
+                  >
+                    {tx('Sebelumnya', 'Prev')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page + 1 >= totalPages}
+                    onClick={() => setPage((p) => p + 1)}
+                    className="h-[30px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] disabled:opacity-40"
+                  >
+                    {tx('Berikutnya', 'Next')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sticky Multi-Select Batch Action Bar */}
+      {selectedIds.length > 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,760px)] rounded-2xl border border-[var(--ws-accent-line)] bg-[var(--surface-solid)]/95 backdrop-blur-md shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <span className="w-6 h-6 rounded-full bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)] flex items-center justify-center font-bold font-mono-tabular">
+              {selectedIds.length}
+            </span>
+            <span className="font-semibold text-[var(--text)]">
+              {tx(`${selectedIds.length} alert dipilih`, `${selectedIds.length} alerts selected`)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-[var(--muted)] hover:text-[var(--text)] underline"
+            >
+              {tx('Batal', 'Clear')}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            {(gpusQ.data?.items ?? []).length > 0 && (
+              <select
+                aria-label="GPU Profile"
+                value={gpuProfile}
+                onChange={(e) => setGpuProfile(e.target.value)}
+                className="h-[32px] px-2 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+              >
+                {(gpusQ.data?.items ?? []).map((g) => (
+                  <option key={g.id} value={g.id}>
+                    GPU: {g.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-2)]">
+              <input
+                type="checkbox"
+                checked={isDryRun}
+                disabled={sandboxMode}
+                onChange={(e) => setIsDryRun(e.target.checked)}
+                className="accent-[var(--ws-accent)]"
+              />
+              <span>Dry-Run</span>
+            </label>
+            <button
+              type="button"
+              disabled={promoteMut.isPending}
+              onClick={() => promoteMut.mutate(selectedIds)}
+              className="h-[34px] px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-60"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {promoteMut.isPending
+                ? tx('Mengirim...', 'Sending...')
+                : tx(`Kirim ke Antrian (${selectedIds.length})`, `Send to Queue (${selectedIds.length})`)}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Raw Wazuh JSON Inspector Modal */}
+      <NativeDialog
+        open={rawTarget !== null}
+        onClose={() => setRawTarget(null)}
+        ariaLabel={tx('Raw Wazuh JSON Inspector', 'Raw Wazuh JSON Inspector')}
+        panelClassName="w-full max-w-4xl max-h-[88vh] rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl flex flex-col overflow-hidden"
+      >
+        <div className="px-4 py-3 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-sm font-bold text-[var(--text)]">
+              <ShieldAlert className="w-4 h-4 text-[var(--ws-accent)] shrink-0" />
+              <span className="truncate">
+                {rawTarget?.ruleDescription || rawTarget?.category || 'Raw Wazuh JSON Inspector'}
+              </span>
+            </div>
+            <div className="text-[11px] font-mono-tabular text-[var(--muted)] mt-0.5">
+              {rawTarget?.aggregationId} · {rawTarget?.eventCount.toLocaleString('id-ID')} events
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRawTarget(null)}
+            aria-label={tx('Tutup', 'Close')}
+            className="p-1.5 rounded-lg hover:bg-[var(--surface-hover)] text-[var(--muted)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="px-4 py-2 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setRawTab('opensearch')}
+              className={`px-2.5 py-1 rounded-md font-semibold border ${
+                rawTab === 'opensearch'
+                  ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
+                  : 'border-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              OpenSearch Payload (hits.hits)
+            </button>
+            <button
+              type="button"
+              onClick={() => setRawTab('upstream')}
+              className={`px-2.5 py-1 rounded-md font-semibold border ${
+                rawTab === 'upstream'
+                  ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
+                  : 'border-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              Raw Upstream Items
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!rawJsonText}
+              onClick={async () => {
+                const ok = await copyToClipboard(rawJsonText);
+                onToast(ok ? 'success' : 'error', ok ? tx('JSON disalin', 'JSON copied') : tx('Gagal menyalin', 'Copy failed'));
+              }}
+              className="h-[30px] px-2.5 rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <Copy className="w-3 h-3" />
+              {tx('Salin JSON', 'Copy JSON')}
+            </button>
+            {rawTarget && (
+              <button
+                type="button"
+                disabled={promoteMut.isPending}
+                onClick={() => {
+                  promoteMut.mutate([rawTarget.aggregationId]);
+                  setRawTarget(null);
+                }}
+                className="h-[30px] px-3 rounded-md bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
+              >
+                <Send className="w-3 h-3" />
+                {tx('Jadikan Case', 'Create Case')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-auto p-4 bg-[var(--bg)]">
+          {rawQ.isLoading ? (
+            <div className="py-12 text-center text-xs font-mono-tabular text-[var(--muted)]">
+              {tx('Mengambil raw payload dari Export API...', 'Fetching raw payload from Export API...')}
+            </div>
+          ) : rawQ.isError ? (
+            <div className="rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] p-3 text-xs text-[var(--rose)] font-mono-tabular">
+              {rawQ.error instanceof Error ? rawQ.error.message : tx('Gagal mengambil raw payload', 'Failed to fetch raw payload')}
+            </div>
+          ) : (
+            <pre className="text-[11px] font-mono-tabular leading-relaxed text-[var(--text)] whitespace-pre-wrap break-words">
+              {rawJsonText}
+            </pre>
+          )}
+        </div>
+      </NativeDialog>
+    </div>
+  );
+}

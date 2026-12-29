@@ -1,6 +1,6 @@
 # AGENTS.md — Mecoptera Project Context & Living Handover
 
-> **Last updated:** 2026-12-28 | **Branch:** `dev/hetshi-time` | **Baseline commit:** `6767447` (+ uncommitted timing, dismissible rejection banner & rejected parity changes)
+> **Last updated:** 2026-12-29 | **Branch:** `feat/soc-feed-integration` | **Baseline commit:** `dc3ed78` (+ pull-based SOC Feed backend integration & JSON control-char parser fix)
 
 This file is the **single source of truth** for any AI coding agent starting, continuing, or handing over a session in **Mecoptera**. Read it before inspecting large chunks of code, modifying schemas, editing routes, or running tests.
 
@@ -69,6 +69,7 @@ This file is the **single source of truth** for any AI coding agent starting, co
 - `users` (includes `ui_preferences_json`, avatar columns), `sessions` (includes `keep_session`, `idle_timeout_sec`), `user_streak_stats`
 - `gpu_hosts`, `ai_presets`, `workspace_profiles`, `pipeline_configs`, `prompt_templates`, `prompt_template_versions`
 - `encrypted_secrets`, `audit_logs`, `recommendation_library`
+- `soc_feed_sync_cursors`, `soc_feed_clusters`, `soc_feed_triage`, `soc_feed_promotions` (`016_soc_feed_sync.sql`)
 
 **Workspace DB tables** (isolated per `asoc` / `soc` / `poc`):
 - `workspace_counters`, `history_entries`, `history_raw_logs`, `approvals`, `rejections`
@@ -77,7 +78,7 @@ This file is the **single source of truth** for any AI coding agent starting, co
 
 **Real-time Sync (`internal/db/sync_listener.go` + `internal/sse/hub.go`):**
 - Runs `LISTEN soc_sync` on every distinct workspace pool with 250ms debounce and automatic reconnect backoff.
-- Maps table changes to SSE events on `/api/v3/events`: `history.updated`, `approval.updated`, `rejection.updated`, `counters.updated`, `queue.updated`, `stats.updated`.
+- Maps table changes to SSE events on `/api/v3/events`: `history.updated`, `approval.updated`, `rejection.updated`, `counters.updated`, `queue.updated`, `stats.updated` (plus `soc_feed.updated` from `internal/socfeed/syncer.go`).
 
 ---
 
@@ -105,15 +106,16 @@ internal/
   pipeline/                     # Alert parser, classifier, 18 brute-force profiles, dossier/composer/markdown, worker, golden parity tests
   retention/                    # Background pruner for expired raw logs & step payloads
   secrets/                      # PostgreSQL AES-256-GCM secret vault
+  socfeed/                      # Pull-based upstream Export API v1 client, keyset syncer, taxonomy mapper, local cache store
   sse/                          # Server-Sent Events hub
   studio/                       # Pipeline Studio service (GPUs, presets, prompts, configs)
   wazuh/                        # Wazuh Indexer client for Wazuh Hit view
-migrations/                     # 001..015 SQL migrations + embed.go
+migrations/                     # 001..016 SQL migrations + embed.go
 web/
   public/                       # Favicons, mecoptera-logo.png, theme-init.js, mascot/
   src/
     App.tsx                     # Root shell, SSE wiring, theme/reduced-effects sync, lazy views
-    views/                      # 11 route views (Queue, History, Approval, EmailSender, RecommendationLibrary, Stats, WazuhHit, ActorSearch, Studio, Troubleshooting, Settings)
+    views/                      # 12 route views (Deduplication, Queue, History, Approval, EmailSender, RecommendationLibrary, Stats, WazuhHit, ActorSearch, Studio, Troubleshooting, Settings)
     components/                 # auth/ (incl. 3D scene/), drawers/, layout/, mascot/, settings/, studio/, ui/
     lib/                        # api, clipboard, consoleStore, draftsDb, i18n, markdown, numbering, recommendations, router, sse, timing, useDebouncedValue, useSessionGuard, workspaceTheme
     styles/tokens.css           # Design token CSS variables
@@ -172,7 +174,7 @@ SECURITY.md / THREAT-MODEL.md   # Hardening checklist & threat model
   - Server-enforced expiry: `KeepSessionMaxTTL = 8h`, `IdleSessionTimeout = 30m` when `keepSession=false`, error code `session_expired`.
   - Per-user UI preferences persisted in `users.ui_preferences_json` and user-scoped `localStorage`.
 - **Frontend SPA (`web/src/`):**
-  - **11 canonical routes** (English aliases accepted): `/antrian` (`/queue`), `/riwayat` (`/history`), `/approval` (`/approvals`), `/kirim-email` (`/email`), `/library-saran` (`/recommendations`), `/statistik` (`/stats`), `/wazuh-hit` (`/wazuh`), `/cari-actor` (`/actors`), `/pipeline-studio` (`/studio`), `/konsol-health` (`/console`, `/troubleshooting`), `/pengaturan` (`/settings`).
+  - **12 canonical routes** (English aliases accepted): `/deduplication` (`/dedup`), `/antrian` (`/queue`), `/riwayat` (`/history`), `/approval` (`/approvals`), `/kirim-email` (`/email`), `/library-saran` (`/recommendations`), `/statistik` (`/stats`), `/wazuh-hit` (`/wazuh`), `/cari-actor` (`/actors`), `/pipeline-studio` (`/studio`), `/konsol-health` (`/console`, `/troubleshooting`), `/pengaturan` (`/settings`).
   - **3 workspaces:** `asoc`, `soc`, `poc` — each with per-user customizable accent color and background canvas effect (`snow`, `fireworks`, `fireflies`, `comet`, `none`), plus Lite UI (`reducedEffects`) mode.
   - **Bilingual i18n** (`id` / `en`) via `web/src/lib/i18n.tsx`.
   - **Login & Branding:** 3D Three.js login scene (`Mecoptera3DStage` + `MecopteraFallbackSvg`), Femme default mascot, fixed `<title>Mecoptera</title>`, Mecoptera logo & favicons.
@@ -198,6 +200,7 @@ SECURITY.md / THREAT-MODEL.md   # Hardening checklist & threat model
 | `013_user_ui_preferences.sql` | Per-user `users.ui_preferences_json` |
 | `014_session_expiry_policy.sql` | `sessions.keep_session` and `sessions.idle_timeout_sec` |
 | `015_case_execution_timing.sql` | `pipeline_runs.approval_ready_at` and `completed_at` + historical backfill (also executed in Multi-DB workspace migrations) |
+| `016_soc_feed_sync.sql` | Core tables for pull-based SOC Feed (`soc_feed_sync_cursors`, `soc_feed_clusters`, `soc_feed_triage`, `soc_feed_promotions`) |
 
 ---
 
@@ -211,10 +214,10 @@ SECURITY.md / THREAT-MODEL.md   # Hardening checklist & threat model
   - AI/Runs/Delivery: `/api/gpus`, `/api/gpus/{id}/models`, `/api/presets`, `/api/runs/{id}`, `/steps`, `/steps/{stepId}`, `/retry-step`, `/delivery`, `/delivery/retry-all`, `/delivery/{channel}/retry`
   - Approvals & Reports: `/api/approvals` (`GET`, `/purge`, `/{id}` `GET/PATCH/DELETE`, `/classification`, `/decide`, `/cancel`, `/reopen`, `/check-deadlines`), `/api/reports/{source}/{id}/pdf|docx`
   - Email & Recommendations: `/api/email/recipients|preview|send|history`, `/api/email/history/{id}/retry`, `/api/recommendations` (`GET/POST/PUT/DELETE`, `/suggest`, `/use`)
-  - Actors/Studio/Health/Wazuh: `/api/actors/search|search-batch`, `/api/studio/overview`, `/api/troubleshooting/health-matrix`, `/api/integrations/google/status`, `/api/wazuh/config` (`GET`), `/api/wazuh/hits`, `/api/wazuh/test`
+  - Actors/Studio/Health/Wazuh/SOC Feed: `/api/actors/search|search-batch`, `/api/studio/overview`, `/api/troubleshooting/health-matrix`, `/api/integrations/google/status`, `/api/wazuh/config` (`GET`), `/api/wazuh/hits`, `/api/wazuh/test`, `/api/soc-feed/config` (`GET`), `/api/soc-feed/sync`, `/api/soc-feed/overview`, `/api/soc-feed/clusters`, `/api/soc-feed/clusters/{id}/raw`, `/api/soc-feed/promote`
 - **Admin-only (`RequireAdmin`):**
   - Users CRUD (`/api/users`, `/api/users/{id}`)
-  - Wazuh config write (`PUT /api/wazuh/config`), IRIS test (`/api/integrations/iris/test`), Google OAuth config/auth-url/disconnect
+  - Wazuh & SOC Feed config write/test (`PUT /api/wazuh/config`, `PUT /api/soc-feed/config`, `POST /api/soc-feed/test`), IRIS test (`/api/integrations/iris/test`), Google OAuth config/auth-url/disconnect
   - Studio CRUD: `/api/studio/gpus`, `/presets`, `/workspaces` (+ `/sheet-sync-headers`), `/pipeline-configs`, `/prompts` (+ `/versions`, `/rollback`, `/reset`, `/preview-pdf`), `/secrets`, `/export`, `/import`
   - Ops: `/api/actors/backfill`, `POST /api/troubleshooting/health-matrix/test`, `/api/troubleshooting/console/recent`, `/api/troubleshooting/prune`
 
@@ -259,7 +262,10 @@ docker compose -f docker-compose.v3.yml up -d --build   # Cutover template (:878
 
 ## Recent Changes (Handover Log)
 
-- `uncommitted` (2026-12-28) — `feat(timing,approval,ui)`: Added case execution timing (`015_case_execution_timing.sql`, `internal/db/timing.go`, `web/src/lib/timing.ts`) tracking submit-to-approval and total end-to-end duration across Queue/Approval/History/Inspector; made `RejectionBanner` dismissible with `X` (`sessionStorage` per-user token) + `Topbar` `N Ditolak` pill; unlocked full `Pending` edit/revision parity on `Rejected` tab with strict `rejected → pending` gate (no direct approve/deliver); fixed invalid `completed_at` column update in `CancelCase`.
+- `uncommitted` (2026-12-29) — `fix(security,pipeline)`: Remediated pre-push security audit findings (`POST /api/soc-feed/test` moved to `RequireAdmin` with cross-origin Vault API key forwarding block and redirect blocking via `CheckRedirect`; `ValidateSafeUpstreamID` + cache/workspace checks on `GET /api/soc-feed/clusters/{id}/raw`; sanitized internal server IP/SMTP hostname in `docs/DOKUMENTASI.md` and `internal/netutil/dialer_test.go`), and relaxed AI recommendations to 1–5 relevant points without forced HTTP 200/300 log audits on pure HTTP 400/4xx errors (`internal/pipeline/dossier.go`, `internal/pipeline/worker.go`, `internal/db/seed.go`).
+- `uncommitted` (2026-12-29) — `fix(pipeline,repo)`: Added `docs/` to `.gitignore` and added `escapeControlCharsInJSONStrings` + UTF-8 BOM stripping fallback in `internal/pipeline/parser.go` (`extractRawObjects`) so OpenSearch/Wazuh JSON payloads with raw unescaped control chars (`< 0x20`, e.g., literal `\n` in HTTP logs) parse cleanly with syntax-error details preserved on failure (`internal/pipeline/parser_test.go`).
+- `uncommitted` (2026-12-28) — `feat(socfeed,ui)`: Added pull-based upstream Export API v1 backend (`internal/socfeed/`, `internal/api/socfeed_handlers.go`, `migrations/016_soc_feed_sync.sql` + `coreDDL`, `/api/soc-feed/*`, SSE `soc_feed.updated`, env vars `SOC_FEED_*` with zero hardcoded URLs/keys, Vault key `soc_feed_api_key`, compose passthroughs) and frontend UI (`DeduplicationView.tsx` on `/deduplication` with 6 Bento Blocks, forensics table, Raw Wazuh JSON Inspector, multi-select batch promote & confirmation banner; `SocFeedSettingsSection.tsx` under Settings tab `socfeed`; Sidebar badge, CommandPalette & SSE live refresh).
+- `dc3ed78` (2026-12-28) — `feat(timing,approval,ui)`: Added case execution timing (`015_case_execution_timing.sql`, `internal/db/timing.go`, `web/src/lib/timing.ts`) tracking submit-to-approval and total end-to-end duration across Queue/Approval/History/Inspector; made `RejectionBanner` dismissible with `X` (`sessionStorage` per-user token) + `Topbar` `N Ditolak` pill; unlocked full `Pending` edit/revision parity on `Rejected` tab with strict `rejected → pending` gate (no direct approve/deliver); fixed invalid `completed_at` column update in `CancelCase`.
 - `6767447` — `feat(ui)`: Added Mecoptera logo, favicons, and fixed browser tab title (`Mecoptera`).
 - `1b3182a` — `feat(auth,ui)`: Redesigned 3D Mecoptera login screen (`Mecoptera3DStage`) and enforced server-side session expiry (`014_session_expiry_policy.sql`, 8h max TTL / 30m idle timeout).
 - `a067c75` — `feat(ui,i18n)`: Added English and Indonesian language switcher across Mecoptera (`web/src/lib/i18n.tsx`).

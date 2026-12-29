@@ -422,15 +422,84 @@ func (r *rawExtractResult) merge(other rawExtractResult) {
 	}
 }
 
+func escapeControlCharsInJSONStrings(raw string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(raw))
+	inString := false
+	escaped := false
+	changed := false
+
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if escaped {
+			escaped = false
+			b.WriteByte(c)
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '"' {
+			inString = false
+			b.WriteByte(c)
+			continue
+		}
+		if c < 0x20 {
+			changed = true
+			switch c {
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			case '\b':
+				b.WriteString(`\b`)
+			case '\f':
+				b.WriteString(`\f`)
+			default:
+				fmt.Fprintf(&b, `\u%04x`, c)
+			}
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if !changed {
+		return raw, false
+	}
+	return b.String(), true
+}
+
 func extractRawObjects(trimmed string) (rawExtractResult, error) {
+	trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "\ufeff"))
+
 	// 1. Try single JSON value (object, array, or OpenSearch wrapper)
 	var single any
-	if err := json.Unmarshal([]byte(trimmed), &single); err == nil {
+	firstErr := json.Unmarshal([]byte(trimmed), &single)
+	if firstErr == nil {
 		return unwrapJSONValue(single), nil
 	}
 
+	// 1b. Retry after escaping raw unescaped control chars (< 0x20) inside JSON string literals
+	candidate := trimmed
+	if sanitized, changed := escapeControlCharsInJSONStrings(trimmed); changed {
+		candidate = sanitized
+		if err := json.Unmarshal([]byte(sanitized), &single); err == nil {
+			return unwrapJSONValue(single), nil
+		}
+	}
+
 	// 2. Sequential / NDJSON stream decoder + line-by-line salvage if corrupt lines exist in middle
-	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec := json.NewDecoder(strings.NewReader(candidate))
 	var out rawExtractResult
 	streamOK := true
 	for dec.More() {
@@ -443,7 +512,7 @@ func extractRawObjects(trimmed string) (rawExtractResult, error) {
 	}
 	if !streamOK || len(out.Objects) == 0 {
 		var salvaged rawExtractResult
-		for _, line := range strings.Split(trimmed, "\n") {
+		for _, line := range strings.Split(candidate, "\n") {
 			lt := strings.TrimSpace(line)
 			if lt == "" || (!strings.HasPrefix(lt, "{") && !strings.HasPrefix(lt, "[")) {
 				continue
@@ -459,6 +528,9 @@ func extractRawObjects(trimmed string) (rawExtractResult, error) {
 	}
 	if len(out.Objects) > 0 {
 		return out, nil
+	}
+	if firstErr != nil {
+		return rawExtractResult{}, fmt.Errorf("invalid alert JSON payload: %w", firstErr)
 	}
 	return rawExtractResult{}, fmt.Errorf("invalid alert JSON payload")
 }

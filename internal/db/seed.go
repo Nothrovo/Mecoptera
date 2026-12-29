@@ -348,7 +348,8 @@ KEWENANGAN & AUDIT WAJIB:
    - Pastikan cia_assessment.confidentiality, integrity, dan availability masing-masing memiliki "level" ("LOW"|"MEDIUM"|"HIGH"|"CRITICAL") DAN "reason" 1-2 kalimat Bahasa Indonesia yang bermakna (DILARANG kosong atau "-").
    - Pastikan "business_impact_scenario" dan "remediation_priority" dalam format lengkap "<Kode & Arti Prioritas> — <alasan kontekstual>", misalnya "P1 - Critical (Penanganan dan mitigasi segera) — ...", "P2 - High (Penanganan prioritas tinggi) — ...", "P3 - Medium (Investigasi dan perbaikan terjadwal) — ...", atau "P4 - Low (Pemantauan dan tuning berkala) — ...".
 6. Audit Khusus Section 7 (Rekomendasi Operasional Terikat Artefak — KHUSUS Sisi Tenant):
-   - Setiap butir rekomendasi WAJIB menyebut artefak konkret dari insiden (endpoint/layanan/IP/ASN/status HTTP terkait) dan menyertakan langkah verifikasi pasca-insiden di sisi server tenant (mis. audit web access log untuk respons 200/500, cek file baru/webshell, atau cek auth.log).
+   - Jumlah rekomendasi cukup 1-5 butir yang benar-benar relevan (TIDAK wajib 5 butir; hapus poin filler/pengulangan jika tidak ada tindakan tambahan).
+   - Setiap butir rekomendasi WAJIB menyebut artefak konkret dari insiden (endpoint/layanan/IP/ASN/status HTTP terkait). Langkah verifikasi pasca-insiden (mis. audit web access log untuk respons 200/302/500, cek file baru/webshell, atau cek auth.log) HANYA disertakan bila relevan dengan indikasi eksploitasi/kompromi; untuk alert HTTP 400/4xx error murni tanpa bukti bypass/eksploitasi, HAPUS saran audit log untuk mengecek respons 200/300.
    - TOLAK saran klise generik tanpa konteks, dan HAPUS saran mengurus/tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
 7. Editorial Bahasa Indonesia Formal-Teknis CSIRT tanpa kalimat meta ("sebagai AI", "draft sebelumnya").
 
@@ -422,9 +423,9 @@ SEKSI YANG HARUS DIREVISI:
 5. SECTION 6 — CIA TRIAD & DAMPAK BISNIS ("cia_assessment"):
    - WAJIB mengisi lengkap seluruh sub-field: "confidentiality", "integrity", dan "availability" masing-masing berupa {"level": "LOW"|"MEDIUM"|"HIGH"|"CRITICAL", "reason": "1-2 kalimat alasan Bahasa Indonesia"}, ditambah "business_impact_scenario" (1-2 kalimat utuh) dan "remediation_priority" dengan arti tingkat prioritas yang jelas: "P1 - Critical (Penanganan dan mitigasi segera) — <alasan>", "P2 - High (Penanganan prioritas tinggi) — <alasan>", "P3 - Medium (Investigasi dan perbaikan terjadwal) — <alasan>", atau "P4 - Low (Pemantauan dan tuning berkala) — <alasan>". DILARANG hanya menulis kode P1/P2/P3/P4 tanpa arti tingkat prioritas atau "-".
 
-6. SECTION 7 — REKOMENDASI UNTUK TENANT ("recommendations", array 3-5 butir):
+6. SECTION 7 — REKOMENDASI UNTUK TENANT ("recommendations", array 1-5 butir secukupnya — TIDAK wajib 5; tulis hanya rekomendasi yang benar-benar relevan tanpa padding/filler):
    - Ditujukan khusus untuk TIM IT / SYSADMIN / DEVOPS TENANT pada server/aplikasi/firewall mereka sendiri (termasuk integrasi rekomendasi taktis spesifik dari Tahap 1 bila tersedia).
-   - Setiap butir WAJIB terikat pada artefak nyata insiden (endpoint/layanan/port/IP/ASN/status HTTP yang teramati) dan minimal 1 butir berisi langkah verifikasi pasca-insiden (*post-incident hunting*, mis. audit access log untuk respons 200/500, pengecekan file baru/webshell, atau audit akun pada auth.log).
+   - Setiap butir WAJIB terikat pada artefak nyata insiden (endpoint/layanan/port/IP/ASN/status HTTP yang teramati). Langkah verifikasi pasca-insiden (*post-incident hunting*, mis. audit access log untuk respons 200/302/500, pengecekan file baru/webshell, atau audit akun pada auth.log) HANYA disertakan bila relevan dengan indikasi eksploitasi/kompromi; untuk alert HTTP 400/4xx error murni tanpa bukti bypass/eksploitasi, DILARANG menyuruh audit log untuk mengecek respons 200/300.
    - DILARANG memberi saran generik klise tanpa artefak dan DILARANG memberi saran tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
    - Awali langsung kata kerja imperatif aktif ("Perbarui...", "Audit...", "Periksa...", "Konfigurasikan...", "Batasi...", "Blokir...").
 

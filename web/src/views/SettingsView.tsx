@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FolderOpen,
   KeyRound,
+  Layers,
   Palette,
   Pencil,
   Plus,
@@ -61,14 +62,15 @@ import {
   type WazuhConfig,
 } from '../lib/api';
 import { WorkspaceAppearancePanel } from '../components/settings/WorkspaceAppearancePanel';
+import { SocFeedSettingsSection } from '../components/settings/SocFeedSettingsSection';
 import { AIPresetManager } from '../components/studio/AIPresetManager';
 import { SectionCard, StatusPill, UserAvatar } from '../components/ui/Primitives';
 import type { WorkspaceThemeKey } from '../lib/workspaceTheme';
 
-type SettingsTab = 'appearance' | 'runtime' | 'tenants' | 'wazuh' | 'vault' | 'gpu' | 'users';
+type SettingsTab = 'appearance' | 'runtime' | 'tenants' | 'wazuh' | 'socfeed' | 'vault' | 'gpu' | 'users';
 type RuntimeSubTab = 'services' | 'retention' | 'drive' | 'sheets';
 
-const VALID_SETTINGS_TABS: SettingsTab[] = ['appearance', 'runtime', 'tenants', 'wazuh', 'vault', 'gpu', 'users'];
+const VALID_SETTINGS_TABS: SettingsTab[] = ['appearance', 'runtime', 'tenants', 'wazuh', 'socfeed', 'vault', 'gpu', 'users'];
 
 const RUNTIME_SUB_TABS: Array<{ key: RuntimeSubTab; label: string }> = [
   { key: 'services', label: 'Runtime & Layanan' },
@@ -831,6 +833,7 @@ export function SettingsView({
     { key: 'appearance', label: tx('Tampilan & Tema', 'Appearance & Theme'), sub: tx('Warna & animasi ASOC/SOC/POC', 'Colors & animations ASOC/SOC/POC'), icon: Palette },
     { key: 'tenants', label: tx('Tenant & Counter', 'Tenants & Counters'), sub: tx('Tambah/hapus tenant & tiket', 'Add/remove tenants & tickets'), icon: Building2 },
     { key: 'wazuh', label: tx('Wazuh & Indexer', 'Wazuh & Indexer'), sub: tx('OpenSearch auth & pola indeks', 'OpenSearch auth & index patterns'), icon: Activity },
+    { key: 'socfeed', label: tx('SOC Feed (Dedup)', 'SOC Feed (Dedup)'), sub: tx('Export API v1, sync & tenant mapping', 'Export API v1, sync & tenant mapping'), icon: Layers },
     { key: 'vault', label: tx('Integrasi & Vault', 'Integrations & Vault'), sub: 'Google OAuth2 & AES-256-GCM', icon: Shield },
     { key: 'gpu', label: tx('GPU & Model AI', 'GPU & AI Models'), sub: tx('Node Ollama & default per GPU', 'Ollama nodes & defaults per GPU'), icon: Cpu },
     { key: 'users', label: tx('Manajemen User', 'User Management'), sub: tx('Akun analis, PP & hak akses', 'Analyst accounts, avatars & roles'), icon: Users },
@@ -1996,6 +1999,9 @@ export function SettingsView({
               </SectionCard>
             </>
           )}
+
+          {/* TAB: SOC FEED (DEDUP) */}
+          {tab === 'socfeed' && <SocFeedSettingsSection onToast={onToast} />}
 
           {/* TAB 3: WAZUH & INDEXER */}
           {tab === 'wazuh' && (

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Inbox,
+  Layers,
   Mail,
   Search,
   Settings2,
@@ -13,12 +14,13 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { ComponentType, MouseEvent } from 'react';
-import { listApprovals, listQueue } from '../../lib/api';
+import { getSocFeedOverview, listApprovals, listQueue } from '../../lib/api';
 import { navPath } from '../../lib/router';
 import type { WorkspaceKey } from './Topbar';
 import { useI18n } from '../../lib/i18n';
 
 export type NavKey =
+  | 'dedup'
   | 'queue'
   | 'history'
   | 'approvals'
@@ -40,6 +42,7 @@ interface NavItem {
 }
 
 const OPS_ITEMS: NavItem[] = [
+  { key: 'dedup', labelId: 'Deduplication', labelEn: 'Deduplication', icon: Layers },
   { key: 'queue', labelId: 'Antrian', labelEn: 'Queue', icon: Inbox },
   { key: 'history', labelId: 'Riwayat', labelEn: 'History', icon: Clock },
   { key: 'approvals', labelId: 'Approval', labelEn: 'Approval', icon: CheckCircle2 },
@@ -91,12 +94,23 @@ export function Sidebar({
     refetchIntervalInBackground: false,
   });
 
+  const dedupBadgeQ = useQuery({
+    queryKey: ['soc-feed', 'badge', workspace],
+    queryFn: () => getSocFeedOverview({ workspace, range: '24h', status: 'active_no_fp' }),
+    staleTime: 20_000,
+    retry: false,
+    refetchInterval: sseConnected ? 60000 : 30000,
+    refetchIntervalInBackground: false,
+  });
+
   const queueCount = (queueQ.data?.items ?? []).filter((r) =>
     ['queued', 'running', 'delivering'].includes(r.status),
   ).length;
   const pendingApprovalCount = approvalsQ.data?.counts.pending ?? 0;
+  const dedupClusterCount = dedupBadgeQ.data?.totalClusters ?? 0;
 
   const getBadge = (key: NavKey): string | undefined => {
+    if (key === 'dedup') return dedupClusterCount > 0 ? String(dedupClusterCount) : undefined;
     if (key === 'queue') return String(queueCount);
     if (key === 'approvals') return String(pendingApprovalCount);
     return undefined;

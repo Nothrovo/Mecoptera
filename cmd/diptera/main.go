@@ -32,6 +32,7 @@ import (
 	"github.com/HETSHI-PLAY/diptera/internal/pipeline"
 	"github.com/HETSHI-PLAY/diptera/internal/retention"
 	"github.com/HETSHI-PLAY/diptera/internal/secrets"
+	"github.com/HETSHI-PLAY/diptera/internal/socfeed"
 	"github.com/HETSHI-PLAY/diptera/internal/sse"
 	"github.com/HETSHI-PLAY/diptera/internal/studio"
 )
@@ -89,6 +90,7 @@ func main() {
 	sseHub := sse.NewHub()
 	consoleRing := console.NewRingBuffer(100, sseHub)
 	secretStore := secrets.NewStore(pool, cipher)
+	socFeedSyncer := socfeed.NewSyncer(pool, secretStore, cfg, sseHub, consoleRing)
 	studioSvc := studio.NewService(pool)
 	runtimeState := config.NewRuntimeState(cfg.SandboxMode)
 
@@ -289,6 +291,7 @@ func main() {
 		worker.Start(ctx)
 		deadlineSched.Start(ctx)
 		pruner.Start(ctx)
+		socFeedSyncer.Start(ctx)
 		consoleRing.Log("info", "bootstrap", "Mecoptera Standalone Engine started", map[string]any{"sandbox": runtimeState.IsSandbox(), "multiDb": dbRouter.MultiDB})
 		log.Printf("[INFO] PostgreSQL connected (multiDb=%v), migrations, sync listener, bootstrap admin, worker & schedulers started", dbRouter.MultiDB)
 	}
@@ -311,6 +314,7 @@ func main() {
 		Delivery:      delivOrch,
 		GoogleOAuth:   googleOAuth,
 		Secrets:       secretStore,
+		SocFeedSyncer: socFeedSyncer,
 		Studio:        studioSvc,
 		Console:       consoleRing,
 		HealthChecker: healthChecker,
@@ -348,5 +352,6 @@ func main() {
 		approvalSvc.Wait()
 		deadlineSched.Wait()
 		pruner.Wait()
+		socFeedSyncer.Wait()
 	}
 }
