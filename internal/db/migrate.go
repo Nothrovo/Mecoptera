@@ -264,6 +264,9 @@ func runCoreMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_block_window ON soc_feed_clusters (block_key, window_end DESC);
 		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_tenant_window ON soc_feed_clusters (tenant_id, window_end DESC);
 		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_window ON soc_feed_clusters (window_end DESC);
+		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_active_level ON soc_feed_clusters (rule_level DESC, window_end DESC) WHERE is_suppressed = FALSE;
+		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_active_events ON soc_feed_clusters (event_count DESC, window_end DESC) WHERE is_suppressed = FALSE;
+		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_block_active ON soc_feed_clusters (block_key, window_end DESC) WHERE is_suppressed = FALSE;
 		CREATE TABLE IF NOT EXISTS soc_feed_triage (
 			triage_id TEXT PRIMARY KEY,
 			incident_id TEXT,

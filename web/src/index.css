@@ -110,11 +110,11 @@
   display: none;
 }
 
-:root[data-reduced-effects="1"] header,
 :root[data-reduced-effects="1"] aside {
   background: var(--surface-solid);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  transition: none;
 }
 
 :root[data-reduced-effects="1"] dialog.mecoptera-dialog,
@@ -407,6 +407,10 @@
 
   html {
     scroll-behavior: auto;
+  }
+
+  aside {
+    transition: none;
   }
 }
 

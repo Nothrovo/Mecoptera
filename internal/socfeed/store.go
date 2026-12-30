@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"time"
 
@@ -483,7 +482,20 @@ func resolveTimeRange(rng string, from, to *time.Time) (*time.Time, *time.Time) 
 	}
 }
 
-// QueryOverview aggregates the 6 Bento Blocks from the local soc_feed_clusters cache.
+func appendPriorityWhere(where string, args []any, priority string, alias string) (string, []any) {
+	p := strings.ToUpper(strings.TrimSpace(priority))
+	if p != "P0" && p != "P1" && p != "P2" && p != "P3" {
+		return where, args
+	}
+	nextArgs := append(append([]any(nil), args...), p)
+	cond := fmt.Sprintf("(%s) = $%d", PriorityCaseSQL(alias), len(nextArgs))
+	if strings.TrimSpace(where) == "" {
+		return "WHERE " + cond, nextArgs
+	}
+	return where + " AND " + cond, nextArgs
+}
+
+// QueryOverview aggregates the 6 Bento Blocks directly in PostgreSQL.
 func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f OverviewFilter, sync SyncStatus) (OverviewResponse, error) {
 	ws := normalizeWS(f.Workspace)
 	blocks := OrderedBlocks()
@@ -531,46 +543,81 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 		Activity:  f.Activity,
 		MinEvents: f.MinEvents,
 	}
-	where, args, _ := buildClusterWhere(cfg, cf)
-	query := `
-		SELECT aggregation_id, tenant_id, block_key, COALESCE(domain,''), COALESCE(category,''), COALESCE(subcategory,''),
-		       COALESCE(primary_category,''), COALESCE(rule_description,''), COALESCE(action_ttp,''),
-		       COALESCE(actor,''), COALESCE(target,''), event_count, COALESCE(rule_level,0), COALESCE(ocsf_severity_id,0)
-		FROM soc_feed_clusters ` + where + `
-		ORDER BY COALESCE(window_end, synced_at) DESC, event_count DESC`
+	baseWhere, baseArgs, _ := buildClusterWhere(cfg, cf)
+	where, args := appendPriorityWhere(baseWhere, baseArgs, f.Priority, "")
 
-	rows, err := pool.Query(ctx, query, args...)
+	// 1. SQL GROUP BY aggregation (transfers only distinct block/priority/category buckets).
+	aggQuery := `
+		SELECT block_key,
+		       ` + PriorityCaseSQL("") + ` AS prio,
+		       CASE
+		         WHEN NULLIF(BTRIM(COALESCE(subcategory,'')), '') IS NOT NULL AND LOWER(BTRIM(subcategory)) <> 'general'
+		           THEN BTRIM(subcategory)
+		         ELSE COALESCE(NULLIF(BTRIM(category),''), NULLIF(BTRIM(primary_category),''), NULLIF(BTRIM(domain),''), 'Other')
+		       END AS cat_label,
+		       COUNT(*)::bigint AS cluster_cnt,
+		       COALESCE(SUM(event_count), 0)::bigint AS raw_cnt
+		FROM soc_feed_clusters ` + where + `
+		GROUP BY 1, 2, 3`
+
+	aggRows, err := pool.Query(ctx, aggQuery, args...)
 	if err != nil {
 		return resp, err
 	}
-	defer rows.Close()
-
-	filterPrio := strings.ToUpper(strings.TrimSpace(f.Priority))
-	tenantSet := map[string]struct{}{}
 	var totalClusters, totalRaw int64
-
-	for rows.Next() {
-		var aggID, tenantID, blockKey, domain, cat, subcat, primCat, ruleDesc, actionTTP, actor, target string
-		var eventCount int64
-		var ruleLevel, ocsfSev int
-		if err := rows.Scan(&aggID, &tenantID, &blockKey, &domain, &cat, &subcat, &primCat, &ruleDesc, &actionTTP, &actor, &target, &eventCount, &ruleLevel, &ocsfSev); err != nil {
+	for aggRows.Next() {
+		var blockKey, prio, catLabel string
+		var clusterCnt, rawCnt int64
+		if err := aggRows.Scan(&blockKey, &prio, &catLabel, &clusterCnt, &rawCnt); err != nil {
+			aggRows.Close()
 			return resp, err
-		}
-		prio := PriorityForCluster(blockKey, ruleLevel, ocsfSev)
-		if filterPrio != "" && filterPrio != "ALL" && prio != filterPrio {
-			continue
 		}
 		b, ok := blockMap[blockKey]
 		if !ok {
 			b = blockMap[BlockSystemOps]
 		}
-		totalClusters++
-		totalRaw += eventCount
-		prioCounts[prio]++
-		b.ClusterCount++
-		b.RawCount += eventCount
-		if b.ClusterCount == 1 || priorityRank(prio) > priorityRank(b.MaxPriority) {
+		totalClusters += clusterCnt
+		totalRaw += rawCnt
+		prioCounts[prio] += clusterCnt
+		if b.ClusterCount == 0 || priorityRank(prio) > priorityRank(b.MaxPriority) {
 			b.MaxPriority = prio
+		}
+		b.ClusterCount += clusterCnt
+		b.RawCount += rawCnt
+		b.CategoryCounts[catLabel] += clusterCnt
+	}
+	if err := aggRows.Err(); err != nil {
+		aggRows.Close()
+		return resp, err
+	}
+	aggRows.Close()
+
+	// 2. Top preview per block (at most 6 rows).
+	previewQuery := `
+		SELECT DISTINCT ON (block_key)
+		       block_key, aggregation_id, tenant_id,
+		       COALESCE(rule_description,''), COALESCE(action_ttp,''),
+		       COALESCE(subcategory,''), COALESCE(category,''), COALESCE(primary_category,''), COALESCE(domain,''),
+		       COALESCE(actor,''), COALESCE(target,'')
+		FROM soc_feed_clusters ` + where + `
+		ORDER BY block_key, COALESCE(window_end, synced_at) DESC, event_count DESC`
+
+	pRows, err := pool.Query(ctx, previewQuery, args...)
+	if err != nil {
+		return resp, err
+	}
+	for pRows.Next() {
+		var blockKey, aggID, tenantID, ruleDesc, actionTTP, subcat, cat, primCat, domain, actor, target string
+		if err := pRows.Scan(&blockKey, &aggID, &tenantID, &ruleDesc, &actionTTP, &subcat, &cat, &primCat, &domain, &actor, &target); err != nil {
+			pRows.Close()
+			return resp, err
+		}
+		b, ok := blockMap[blockKey]
+		if !ok {
+			b = blockMap[BlockSystemOps]
+		}
+		if b.TopPreview != nil {
+			continue
 		}
 		catLabel := "Other"
 		if sub := strings.TrimSpace(subcat); sub != "" && !strings.EqualFold(sub, "general") {
@@ -578,28 +625,48 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 		} else {
 			catLabel = firstNonEmpty(cat, primCat, domain, "Other")
 		}
-		b.CategoryCounts[catLabel]++
-		if b.TopPreview == nil {
-			b.TopPreview = &TopPreview{
-				AggregationID: aggID,
-				Title:         firstNonEmpty(ruleDesc, actionTTP, catLabel),
-				Actor:         actor,
-				Target:        target,
-				TenantID:      tenantID,
-			}
-		}
-		if tenantID != "" {
-			tenantSet[tenantID] = struct{}{}
+		b.TopPreview = &TopPreview{
+			AggregationID: aggID,
+			Title:         firstNonEmpty(ruleDesc, actionTTP, catLabel),
+			Actor:         actor,
+			Target:        target,
+			TenantID:      tenantID,
 		}
 	}
+	if err := pRows.Err(); err != nil {
+		pRows.Close()
+		return resp, err
+	}
+	pRows.Close()
+
+	// 3. Distinct tenant list sorted in SQL.
+	tenantCond := "WHERE tenant_id <> ''"
+	if strings.TrimSpace(where) != "" {
+		tenantCond = where + " AND tenant_id <> ''"
+	}
+	tRows, err := pool.Query(ctx, `SELECT DISTINCT tenant_id FROM soc_feed_clusters `+tenantCond+` ORDER BY tenant_id ASC`, args...)
+	if err != nil {
+		return resp, err
+	}
+	for tRows.Next() {
+		var tenant string
+		if err := tRows.Scan(&tenant); err != nil {
+			tRows.Close()
+			return resp, err
+		}
+		if tenant != "" {
+			resp.Tenants = append(resp.Tenants, tenant)
+		}
+	}
+	if err := tRows.Err(); err != nil {
+		tRows.Close()
+		return resp, err
+	}
+	tRows.Close()
 
 	resp.TotalClusters = totalClusters
 	resp.TotalRawAlerts = totalRaw
 	resp.NoiseReductionPct = computeNoiseReductionPct(totalRaw, totalClusters)
-	for tenant := range tenantSet {
-		resp.Tenants = append(resp.Tenants, tenant)
-	}
-	sort.Strings(resp.Tenants)
 
 	for _, bm := range blocks {
 		b := blockMap[bm.Key]
@@ -612,7 +679,7 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	return resp, nil
 }
 
-// QueryClusters returns filtered dedup clusters enriched with promotion status from soc_feed_promotions.
+// QueryClusters returns a single SQL-paginated page of filtered dedup clusters enriched with promotion status.
 func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f ClusterFilter) (ClusterListResponse, error) {
 	ws := normalizeWS(f.Workspace)
 	limit := f.Limit
@@ -636,31 +703,37 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 		return resp, nil
 	}
 
-	where, args, toMeco := buildClusterWhere(cfg, f)
-	filterPrio := strings.ToUpper(strings.TrimSpace(f.Priority))
+	baseWhere, baseArgs, toMeco := buildClusterWhere(cfg, f)
+	qWhere := qualifyClusterWhere(baseWhere)
+	qWhere, whereArgs := appendPriorityWhere(qWhere, baseArgs, f.Priority, "c")
 
-	// When priority filter is specified, filter in Go to stay strictly consistent with PriorityForCluster.
+	wsArgIdx := len(whereArgs) + 1
+	limitArgIdx := len(whereArgs) + 2
+	offsetArgIdx := len(whereArgs) + 3
+
 	query := `
 		SELECT c.aggregation_id, c.tenant_id, c.status, c.block_key, COALESCE(c.domain,''),
 		       COALESCE(c.primary_category,''), COALESCE(c.category,''), COALESCE(c.subcategory,''),
 		       COALESCE(c.action_ttp,''), COALESCE(c.rule_id,''), COALESCE(c.rule_level,0), COALESCE(c.rule_description,''),
 		       COALESCE(c.actor,''), COALESCE(c.target,''), c.event_count, COALESCE(c.ocsf_severity_id,0),
 		       COALESCE(c.confidence_score,0), c.is_suppressed, c.window_start, c.window_end,
-		       p.run_id, COALESCE(p.ticket_number,''), COALESCE(p.iris_case_id,''), COALESCE(p.promoted_by,''), p.created_at
+		       p.run_id, COALESCE(p.ticket_number,''), COALESCE(p.iris_case_id,''), COALESCE(p.promoted_by,''), p.created_at,
+		       COUNT(*) OVER()::bigint AS total_matched
 		FROM soc_feed_clusters c
 		LEFT JOIN soc_feed_promotions p
-		       ON p.source_item_id = c.aggregation_id AND p.workspace = $` + fmt.Sprintf("%d", len(args)+1) + ` ` +
-		qualifyClusterWhere(where) + `
-		ORDER BY ` + clusterOrderBySQL(f.SortBy, f.SortDir)
+		       ON p.source_item_id = c.aggregation_id AND p.workspace = $` + fmt.Sprintf("%d", wsArgIdx) + ` ` +
+		qWhere + `
+		ORDER BY ` + clusterOrderBySQL(f.SortBy, f.SortDir) + `
+		LIMIT $` + fmt.Sprintf("%d", limitArgIdx) + ` OFFSET $` + fmt.Sprintf("%d", offsetArgIdx)
 
-	qArgs := append(append([]any(nil), args...), ws)
+	qArgs := append(append([]any(nil), whereArgs...), ws, limit, offset)
 	rows, err := pool.Query(ctx, query, qArgs...)
 	if err != nil {
 		return resp, err
 	}
 	defer rows.Close()
 
-	var matched []ClusterItem
+	var totalMatched int64
 	for rows.Next() {
 		var it ClusterItem
 		var promoRunID *string
@@ -673,13 +746,11 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 			&it.Actor, &it.Target, &it.EventCount, &it.OCSFSeverityID,
 			&it.ConfidenceScore, &it.IsSuppressed, &it.WindowStart, &it.WindowEnd,
 			&promoRunID, &promoTicket, &promoIRIS, &promoBy, &promoAt,
+			&totalMatched,
 		); err != nil {
 			return resp, err
 		}
 		it.Priority = PriorityForCluster(it.BlockKey, it.RuleLevel, it.OCSFSeverityID)
-		if filterPrio != "" && filterPrio != "ALL" && it.Priority != filterPrio {
-			continue
-		}
 		if mapped, ok := toMeco[strings.ToLower(it.TenantID)]; ok {
 			it.MecopteraTenant = mapped
 		}
@@ -696,17 +767,18 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 			}
 			it.Promotion = pInfo
 		}
-		matched = append(matched, it)
+		resp.Items = append(resp.Items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return resp, err
 	}
 
-	resp.Total = int64(len(matched))
-	if offset < len(matched) {
-		end := offset + limit
-		if end > len(matched) {
-			end = len(matched)
+	if len(resp.Items) == 0 && offset > 0 {
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*)::bigint FROM soc_feed_clusters c `+qWhere, whereArgs...).Scan(&totalMatched); err != nil {
+			return resp, err
 		}
-		resp.Items = matched[offset:end]
 	}
+	resp.Total = totalMatched
 	return resp, nil
 }
 

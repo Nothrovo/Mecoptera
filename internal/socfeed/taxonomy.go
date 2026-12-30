@@ -190,3 +190,25 @@ func priorityRank(p string) int {
 		return 0
 	}
 }
+
+// PriorityCaseSQL returns the PostgreSQL CASE expression matching PriorityForCluster exactly.
+// Pass "" for an unqualified table reference or a table alias such as "c".
+func PriorityCaseSQL(alias string) string {
+	p := ""
+	if trimmed := strings.TrimSpace(alias); trimmed != "" {
+		p = trimmed + "."
+	}
+	return "CASE " +
+		"WHEN COALESCE(" + p + "rule_level, 0) >= 15 THEN 'P0' " +
+		"WHEN COALESCE(" + p + "rule_level, 0) >= 12 THEN CASE WHEN " + p + "block_key IN ('malware_c2','web_attack') THEN 'P0' ELSE 'P1' END " +
+		"WHEN COALESCE(" + p + "rule_level, 0) >= 7 THEN CASE WHEN " + p + "block_key = 'malware_c2' THEN 'P1' ELSE 'P2' END " +
+		"WHEN COALESCE(" + p + "rule_level, 0) > 0 THEN 'P3' " +
+		"WHEN COALESCE(" + p + "ocsf_severity_id, 0) >= 5 THEN 'P0' " +
+		"WHEN COALESCE(" + p + "ocsf_severity_id, 0) = 4 THEN CASE WHEN " + p + "block_key IN ('malware_c2','web_attack') THEN 'P0' ELSE 'P1' END " +
+		"WHEN COALESCE(" + p + "ocsf_severity_id, 0) = 3 THEN CASE WHEN " + p + "block_key = 'malware_c2' THEN 'P1' ELSE 'P2' END " +
+		"WHEN COALESCE(" + p + "ocsf_severity_id, 0) > 0 THEN 'P3' " +
+		"WHEN " + p + "block_key IN ('malware_c2','web_attack') THEN 'P0' " +
+		"WHEN " + p + "block_key = 'auth_credential' THEN 'P1' " +
+		"WHEN " + p + "block_key IN ('recon_discovery','cve_vuln') THEN 'P2' " +
+		"ELSE 'P3' END"
+}

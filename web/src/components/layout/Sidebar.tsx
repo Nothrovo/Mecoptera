@@ -100,7 +100,8 @@ export function Sidebar({
   const dedupBadgeQ = useQuery({
     queryKey: ['soc-feed', 'badge', workspace],
     queryFn: () => getSocFeedOverview({ workspace, range: '24h', status: 'active_no_fp' }),
-    staleTime: 20_000,
+    enabled: activeNav !== 'dedup',
+    staleTime: 30_000,
     retry: false,
     refetchInterval: sseConnected ? 60000 : 30000,
     refetchIntervalInBackground: false,
@@ -191,7 +192,7 @@ export function Sidebar({
       <aside
         data-tour="sidebar-nav"
         inert={!open}
-        className={`fixed top-14 bottom-0 left-0 z-30 lg:static lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-md overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:transition-none ${
+        className={`fixed top-14 bottom-0 left-0 z-30 lg:static lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-md overflow-hidden transition-[width,opacity,transform,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           open
             ? 'w-[228px] opacity-100 translate-x-0'
             : 'w-[228px] -translate-x-full opacity-0 pointer-events-none lg:w-0 lg:translate-x-0 lg:border-r-transparent'

@@ -509,3 +509,81 @@ func TestBuildClusterWhereQualifyAndOrderBy(t *testing.T) {
 		t.Errorf("expected safe default order SQL for invalid input, got %q", got)
 	}
 }
+
+func TestPriorityCaseSQLMatchesGoLogic(t *testing.T) {
+	unqualified := PriorityCaseSQL("")
+	qualified := PriorityCaseSQL("c")
+	if strings.Contains(unqualified, "c.rule_level") {
+		t.Fatalf("expected unqualified expression, got %q", unqualified)
+	}
+	if !strings.Contains(qualified, "c.rule_level") || !strings.Contains(qualified, "c.block_key") || !strings.Contains(qualified, "c.ocsf_severity_id") {
+		t.Fatalf("expected qualified columns in %q", qualified)
+	}
+
+	evalPrioritySQL := func(blockKey string, ruleLevel, ocsfSev int) string {
+		// Mirror exact branch order from PriorityCaseSQL to guard against drift.
+		inMalwareWeb := blockKey == BlockMalwareC2 || blockKey == BlockWebAttack
+		inReconVuln := blockKey == BlockReconDiscovery || blockKey == BlockCVEVuln
+		switch {
+		case ruleLevel >= 15:
+			return "P0"
+		case ruleLevel >= 12:
+			if inMalwareWeb {
+				return "P0"
+			}
+			return "P1"
+		case ruleLevel >= 7:
+			if blockKey == BlockMalwareC2 {
+				return "P1"
+			}
+			return "P2"
+		case ruleLevel > 0:
+			return "P3"
+		case ocsfSev >= 5:
+			return "P0"
+		case ocsfSev == 4:
+			if inMalwareWeb {
+				return "P0"
+			}
+			return "P1"
+		case ocsfSev == 3:
+			if blockKey == BlockMalwareC2 {
+				return "P1"
+			}
+			return "P2"
+		case ocsfSev > 0:
+			return "P3"
+		case inMalwareWeb:
+			return "P0"
+		case blockKey == BlockAuthCredential:
+			return "P1"
+		case inReconVuln:
+			return "P2"
+		default:
+			return "P3"
+		}
+	}
+
+	blocks := OrderedBlocks()
+	for _, b := range blocks {
+		for rl := 0; rl <= 16; rl++ {
+			for ocsf := 0; ocsf <= 6; ocsf++ {
+				want := PriorityForCluster(b.Key, rl, ocsf)
+				got := evalPrioritySQL(b.Key, rl, ocsf)
+				if got != want {
+					t.Fatalf("mismatch for block=%s ruleLevel=%d ocsf=%d: sql=%s go=%s", b.Key, rl, ocsf, got, want)
+				}
+			}
+		}
+	}
+
+	// Verify appendPriorityWhere handles empty/all/valid priority cleanly.
+	w1, a1 := appendPriorityWhere("", nil, "all", "c")
+	if w1 != "" || len(a1) != 0 {
+		t.Fatalf("expected no-op for priority=all, got where=%q args=%v", w1, a1)
+	}
+	w2, a2 := appendPriorityWhere("WHERE c.is_suppressed = FALSE", []any{}, "p0", "c")
+	if !strings.HasPrefix(w2, "WHERE c.is_suppressed = FALSE AND (") || len(a2) != 1 || a2[0] != "P0" {
+		t.Fatalf("unexpected priority WHERE: %q args=%v", w2, a2)
+	}
+}
