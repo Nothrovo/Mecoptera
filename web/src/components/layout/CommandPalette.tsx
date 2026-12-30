@@ -5,18 +5,19 @@ import { NativeDialog } from '../ui/Primitives';
 import type { NavKey } from './Sidebar';
 
 const MENU_OPTIONS: Array<{ key: NavKey; labelId: string; labelEn: string; hintId: string; hintEn: string; adminOnly?: boolean }> = [
-  { key: 'dedup', labelId: 'Deduplication (Bento Feed)', labelEn: 'Deduplication (Bento Feed)', hintId: '6 blok kategori alert dedup, Raw JSON & promosikan ke antrean', hintEn: '6 Bento dedup alert blocks, Raw JSON & promote to queue' },
   { key: 'queue', labelId: 'Antrian', labelEn: 'Queue', hintId: 'Submit batch alert, pilih GPU & pantau eksekusi antrean', hintEn: 'Submit alert batches, select GPU & monitor queue execution' },
   { key: 'history', labelId: 'Riwayat Case', labelEn: 'Case History', hintId: 'Pencarian isi laporan Markdown & filter waktu WIB', hintEn: 'Search Markdown report content & filter WIB time range' },
   { key: 'approvals', labelId: 'Approval', labelEn: 'Approval', hintId: 'Review laporan, Enlarge reader, Revisi AI & Delivery Channels', hintEn: 'Review reports, Enlarge reader, AI Revision & Delivery Channels' },
-  { key: 'email', labelId: 'Kirim Email', labelEn: 'Send Email', hintId: 'Kirim ulang atau teruskan laporan PDF ke email default / khusus tenant', hintEn: 'Resend or forward PDF reports to default / tenant emails' },
-  { key: 'recommendations', labelId: 'Library Saran', labelEn: 'Recommendation Library', hintId: 'Kelola & rakit blok rekomendasi plug-and-play untuk Seksi 7', hintEn: 'Manage & assemble plug-and-play recommendation blocks for Section 7' },
   { key: 'stats', labelId: 'Statistik & Streak', labelEn: 'Statistics & Streak', hintId: 'KPI personal, Burning Shield streak WIB & Leaderboard PP', hintEn: 'Personal KPIs, Burning Shield WIB streak & Avatar Leaderboard' },
   { key: 'wazuh', labelId: 'Wazuh Hit Counter', labelEn: 'Wazuh Hit Counter', hintId: 'Agregasi alert per tenant/grup, severity & Top Agent/Rule', hintEn: 'Alert aggregation by tenant/group, severity & Top Agent/Rule' },
+  { key: 'dedup', labelId: 'Deduplication (Bento Feed)', labelEn: 'Deduplication (Bento Feed)', hintId: '6 blok kategori alert dedup, Raw JSON & promosikan ke antrean', hintEn: '6 Bento dedup alert blocks, Raw JSON & promote to queue' },
+  { key: 'recommendations', labelId: 'Library Saran', labelEn: 'Recommendation Library', hintId: 'Kelola & rakit blok rekomendasi plug-and-play untuk Seksi 7', hintEn: 'Manage & assemble plug-and-play recommendation blocks for Section 7' },
+  { key: 'email', labelId: 'Kirim Email', labelEn: 'Send Email', hintId: 'Kirim ulang atau teruskan laporan PDF ke email default / khusus tenant', hintEn: 'Resend or forward PDF reports to default / tenant emails' },
   { key: 'actors', labelId: 'Cari Actor / IP', labelEn: 'Search Actor / IP', hintId: 'Analitik serangan IPv4/IPv6/CIDR, riwayat kasus & Neuroptera', hintEn: 'IPv4/IPv6/CIDR attack analytics, case history & Neuroptera' },
   { key: 'studio', labelId: 'Pipeline Studio', labelEn: 'Pipeline Studio', hintId: 'Alur stage/channel, 9 prompt modular, versi & preset GPU', hintEn: 'Stage/channel flow, 9 modular prompts, versions & GPU presets', adminOnly: true },
   { key: 'console', labelId: 'Konsol & Health', labelEn: 'Console & Health', hintId: 'Health Matrix, Inspeksi Step, Konsol SSE & Audit Trail', hintEn: 'Health Matrix, Step Inspector, SSE Console & Audit Trail' },
   { key: 'settings', labelId: 'Pengaturan', labelEn: 'Settings', hintId: 'Tenant, Wazuh, Google OAuth2 Vault, GPU Node & User', hintEn: 'Tenants, Wazuh, Google OAuth2 Vault, GPU Nodes & Users', adminOnly: true },
+  { key: 'about', labelId: 'Tentang Mecoptera', labelEn: 'About Mecoptera', hintId: 'Panduan singkat, alur kerja interaktif, peta fitur & tutorial Femme', hintEn: 'Quick guide, interactive workflow, feature map & Femme tutorial' },
 ];
 
 const IP_OR_CIDR_HINT = /^[0-9a-fA-F.:/]+$/;

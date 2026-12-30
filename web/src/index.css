@@ -409,3 +409,48 @@
     scroll-behavior: auto;
   }
 }
+
+/* About page & interactive Femme tutorial animations (opt-in motion, Lite Mode safe) */
+@keyframes about-flow-dash {
+  from {
+    stroke-dashoffset: 40;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes about-stage-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes about-spotlight-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(14, 165, 233, 0.08);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduced-effects="1"]) .about-flow-line {
+    animation: about-flow-dash 1.35s linear infinite;
+  }
+
+  :root:not([data-reduced-effects="1"]) .about-stage-enter {
+    animation: about-stage-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  :root:not([data-reduced-effects="1"]) .about-spotlight-ring {
+    animation: about-spotlight-pulse 1.8s ease-in-out infinite;
+  }
+}

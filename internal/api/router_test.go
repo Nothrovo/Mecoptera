@@ -176,7 +176,7 @@ func TestGzipAndSPAFallback(t *testing.T) {
 		}
 	}
 
-	for _, spaRoute := range []string{"/antrian", "/approval/appr_123"} {
+	for _, spaRoute := range []string{"/antrian", "/approval/appr_123", "/tentang", "/about"} {
 		sReq := httptest.NewRequest(http.MethodGet, spaRoute, nil)
 		sRec := httptest.NewRecorder()
 		router.ServeHTTP(sRec, sReq)

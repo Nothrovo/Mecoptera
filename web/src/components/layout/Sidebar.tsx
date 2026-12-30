@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Inbox,
+  Info,
   Layers,
   Mail,
   Search,
@@ -31,7 +32,8 @@ export type NavKey =
   | 'actors'
   | 'studio'
   | 'console'
-  | 'settings';
+  | 'settings'
+  | 'about';
 
 interface NavItem {
   key: NavKey;
@@ -42,14 +44,14 @@ interface NavItem {
 }
 
 const OPS_ITEMS: NavItem[] = [
-  { key: 'dedup', labelId: 'Deduplication', labelEn: 'Deduplication', icon: Layers },
   { key: 'queue', labelId: 'Antrian', labelEn: 'Queue', icon: Inbox },
   { key: 'history', labelId: 'Riwayat', labelEn: 'History', icon: Clock },
   { key: 'approvals', labelId: 'Approval', labelEn: 'Approval', icon: CheckCircle2 },
-  { key: 'email', labelId: 'Kirim Email', labelEn: 'Send Email', icon: Mail },
-  { key: 'recommendations', labelId: 'Library Saran', labelEn: 'Recommendation Library', icon: BookMarked },
   { key: 'stats', labelId: 'Statistik', labelEn: 'Statistics', icon: BarChart3 },
   { key: 'wazuh', labelId: 'Wazuh Hit', labelEn: 'Wazuh Hit', icon: Activity },
+  { key: 'dedup', labelId: 'Deduplication', labelEn: 'Deduplication', icon: Layers },
+  { key: 'recommendations', labelId: 'Library Saran', labelEn: 'Recommendation Library', icon: BookMarked },
+  { key: 'email', labelId: 'Kirim Email', labelEn: 'Send Email', icon: Mail },
 ];
 
 const SYS_ITEMS: NavItem[] = [
@@ -57,6 +59,7 @@ const SYS_ITEMS: NavItem[] = [
   { key: 'studio', labelId: 'Pipeline Studio', labelEn: 'Pipeline Studio', icon: SlidersHorizontal, adminOnly: true },
   { key: 'console', labelId: 'Konsol & Health', labelEn: 'Console & Health', icon: Terminal },
   { key: 'settings', labelId: 'Pengaturan', labelEn: 'Settings', icon: Settings2, adminOnly: true },
+  { key: 'about', labelId: 'Tentang', labelEn: 'About', icon: Info },
 ];
 
 interface SidebarProps {
@@ -143,6 +146,7 @@ export function Sidebar({
               <li key={item.key}>
                 <a
                   href={href}
+                  data-tour={`nav-${item.key}`}
                   onClick={(e) => handleLinkClick(e, item.key)}
                   aria-current={active ? 'page' : undefined}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
@@ -185,6 +189,7 @@ export function Sidebar({
         }`}
       />
       <aside
+        data-tour="sidebar-nav"
         inert={!open}
         className={`fixed top-14 bottom-0 left-0 z-30 lg:static lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-md overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:transition-none ${
           open

@@ -814,9 +814,18 @@ export const getAuthMe = (opts?: { passive?: boolean }) =>
     opts?.passive ? '/api/auth/me?passive=1' : '/api/auth/me',
   );
 
+export interface UserOnboardingState {
+  version: number;
+  status: 'completed' | 'dismissed' | 'read_about';
+  quizScore?: number;
+  quizTotal?: number;
+  updatedAt: string;
+}
+
 export interface UserUIPreferencesPayload {
   workspaceThemes?: unknown;
   reducedEffects?: boolean;
+  onboarding?: UserOnboardingState;
 }
 
 export const getUIPreferences = () =>

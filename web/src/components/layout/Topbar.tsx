@@ -74,7 +74,7 @@ export function Topbar({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div data-tour="topbar-controls" className="flex items-center gap-2">
         {openRejectionCount > 0 && rejectionBannerHidden && onClickOpenRejections && (
           <button
             type="button"
@@ -89,6 +89,7 @@ export function Topbar({
 
         <button
           type="button"
+          data-tour="topbar-search"
           onClick={onOpenQuickSearch}
           className="hidden md:inline-flex items-center gap-2 h-[36px] px-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs text-[var(--muted)] transition-colors"
         >
@@ -101,6 +102,7 @@ export function Topbar({
 
         <div
           role="group"
+          data-tour="topbar-workspace"
           aria-label={tx('Pilih Workspace', 'Select Workspace')}
           className="h-[36px] inline-flex items-center p-0.5 gap-0.5 rounded-lg bg-[var(--switch-track)] border border-[var(--line-strong)]"
         >

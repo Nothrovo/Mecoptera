@@ -27,6 +27,7 @@ const NAV_TO_PATH: Record<NavKey, string> = {
   studio: '/pipeline-studio',
   console: '/konsol-health',
   settings: '/pengaturan',
+  about: '/tentang',
 };
 
 const PATH_TO_NAV: Record<string, NavKey> = {
@@ -56,6 +57,8 @@ const PATH_TO_NAV: Record<string, NavKey> = {
   '/troubleshooting': 'console',
   '/pengaturan': 'settings',
   '/settings': 'settings',
+  '/tentang': 'about',
+  '/about': 'about',
 };
 
 export interface NavOptions {

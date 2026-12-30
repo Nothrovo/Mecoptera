@@ -19,6 +19,7 @@ import {
   listRejections,
   logout,
   saveUIPreferences,
+  type UserOnboardingState,
 } from './lib/api';
 import { clearLiveConsoleEntries, pushLiveConsoleEntry } from './lib/consoleStore';
 import { createEmptyDraft, loadDrafts, saveDrafts } from './lib/draftsDb';
@@ -53,11 +54,53 @@ const ActorSearchView = lazy(() => import('./views/ActorSearchView').then((m) =>
 const StudioView = lazy(() => import('./views/StudioView').then((m) => ({ default: m.StudioView })));
 const TroubleshootingView = lazy(() => import('./views/TroubleshootingView').then((m) => ({ default: m.TroubleshootingView })));
 const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const AboutView = lazy(() => import('./views/AboutView').then((m) => ({ default: m.AboutView })));
+const InteractiveTutorialOverlay = lazy(() =>
+  import('./components/onboarding/InteractiveTutorialOverlay').then((m) => ({
+    default: m.InteractiveTutorialOverlay,
+  })),
+);
+const FirstTimeOnboardingModal = lazy(() =>
+  import('./components/onboarding/FirstTimeOnboardingModal').then((m) => ({
+    default: m.FirstTimeOnboardingModal,
+  })),
+);
 
 const THEME_STORAGE_KEY = 'diptera.theme.v1';
 const SIDEBAR_STORAGE_KEY = 'diptera.sidebar.open.v1';
 const REDUCED_EFFECTS_STORAGE_PREFIX = 'mecoptera.ui.reducedEffects.v2:';
 const DISMISSED_REJECTIONS_STORAGE_PREFIX = 'mecoptera.ui.dismissedRejections.v1:';
+const ONBOARDING_STORAGE_PREFIX = 'mecoptera.ui.onboarding.v1:';
+const ONBOARDING_VERSION = 1;
+
+function readUserOnboarding(userId: string): UserOnboardingState | null {
+  try {
+    const raw = localStorage.getItem(`${ONBOARDING_STORAGE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserOnboardingState>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.status) return null;
+    if (parsed.status !== 'completed' && parsed.status !== 'dismissed' && parsed.status !== 'read_about') {
+      return null;
+    }
+    return {
+      version: typeof parsed.version === 'number' ? parsed.version : ONBOARDING_VERSION,
+      status: parsed.status,
+      ...(typeof parsed.quizScore === 'number' ? { quizScore: parsed.quizScore } : {}),
+      ...(typeof parsed.quizTotal === 'number' ? { quizTotal: parsed.quizTotal } : {}),
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeUserOnboarding(userId: string, state: UserOnboardingState): void {
+  try {
+    localStorage.setItem(`${ONBOARDING_STORAGE_PREFIX}${userId}`, JSON.stringify(state));
+  } catch {
+    // ignore storage restriction
+  }
+}
 
 function readDismissedRejections(userId: string): string[] {
   try {
@@ -170,6 +213,10 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [dismissedRejectionKeys, setDismissedRejectionKeys] = useState<string[]>([]);
+  const [onboardingState, setOnboardingState] = useState<UserOnboardingState | null>(null);
+  const onboardingStateRef = useRef<UserOnboardingState | null>(null);
+  onboardingStateRef.current = onboardingState;
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const seenNotifRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
@@ -288,13 +335,20 @@ export function App() {
   }, []);
 
   const scheduleSavePreferences = useCallback(
-    (uid: string, nextThemes: WorkspaceAppearanceMap, nextReduced: boolean) => {
+    (
+      uid: string,
+      nextThemes: WorkspaceAppearanceMap,
+      nextReduced: boolean,
+      nextOnboarding?: UserOnboardingState | null,
+    ) => {
       cancelPendingPrefSave();
+      const resolvedOnboarding = nextOnboarding === undefined ? onboardingStateRef.current : nextOnboarding;
       savePrefsTimerRef.current = window.setTimeout(() => {
         savePrefsTimerRef.current = null;
         void saveUIPreferences({
           workspaceThemes: nextThemes,
           reducedEffects: nextReduced,
+          ...(resolvedOnboarding ? { onboarding: resolvedOnboarding } : {}),
         }).catch(() => {
           // Keep user-scoped localStorage copy even if network save fails transiently.
         });
@@ -308,14 +362,17 @@ export function App() {
   useEffect(() => {
     cancelPendingPrefSave();
     setActiveAppearanceUser(currentUserId);
+    setTutorialOpen(false);
     if (!currentUserId) {
       const osReduced = readOSReducedMotion();
       setReducedEffects(osReduced);
       setDismissedRejectionKeys([]);
+      setOnboardingState(null);
       applyWorkspaceAppearanceToDOM('asoc', theme === 'dark', DEFAULT_WORKSPACE_APPEARANCE);
     } else {
       setReducedEffects(readUserReducedEffects(currentUserId));
       setDismissedRejectionKeys(readDismissedRejections(currentUserId));
+      setOnboardingState(readUserOnboarding(currentUserId));
     }
     return () => {
       cancelPendingPrefSave();
@@ -338,7 +395,23 @@ export function App() {
       setReducedEffects(serverPrefs.reducedEffects);
       writeUserReducedEffects(currentUserId, serverPrefs.reducedEffects);
     }
+    if (serverPrefs.onboarding && typeof serverPrefs.onboarding === 'object' && serverPrefs.onboarding.status) {
+      setOnboardingState(serverPrefs.onboarding);
+      writeUserOnboarding(currentUserId, serverPrefs.onboarding);
+    }
   }, [currentUserId, prefsQ.data]);
+
+  const persistOnboarding = useCallback(
+    (next: UserOnboardingState) => {
+      setOnboardingState(next);
+      onboardingStateRef.current = next;
+      if (currentUserId) {
+        writeUserOnboarding(currentUserId, next);
+        scheduleSavePreferences(currentUserId, getActiveWorkspaceAppearance(), reducedEffectsRef.current, next);
+      }
+    },
+    [currentUserId, scheduleSavePreferences],
+  );
 
   // Persist explicit user edits to that user's DB record (never triggered on hydration or logout).
   useEffect(() => {
@@ -720,7 +793,7 @@ export function App() {
           sseConnected={sseConnected}
         />
 
-        <main id="main-content" tabIndex={-1} className="flex-1 p-4 sm:p-5 lg:p-6 min-w-0 focus:outline-none">
+        <main id="main-content" data-tour="main-workspace" tabIndex={-1} className="flex-1 p-4 sm:p-5 lg:p-6 min-w-0 focus:outline-none">
           <div className="max-w-[1380px] mx-auto">
             <ErrorBoundary>
               <Suspense
@@ -856,6 +929,16 @@ export function App() {
                     onToast={pushToast}
                   />
                 )}
+                {activeNav === 'about' && (
+                  <AboutView
+                    isAdmin={isAdmin}
+                    workspace={workspace}
+                    reducedEffects={reducedEffects}
+                    onboardingState={onboardingState}
+                    onNavigate={(key) => setActiveNav(key)}
+                    onStartTutorial={() => setTutorialOpen(true)}
+                  />
+                )}
               </Suspense>
             </ErrorBoundary>
           </div>
@@ -887,6 +970,62 @@ export function App() {
       />
 
       <ActorQuickDrawer ipQuery={inspectIP} onClose={() => setInspectIP(null)} />
+      <Suspense fallback={null}>
+        {isAuthenticated && prefsQ.isFetched && !onboardingState && !tutorialOpen && (
+          <FirstTimeOnboardingModal
+            open
+            displayName={user.displayName}
+            reducedEffects={reducedEffects}
+            onStartTutorial={() => {
+              setTutorialOpen(true);
+            }}
+            onReadAbout={() => {
+              persistOnboarding({
+                version: ONBOARDING_VERSION,
+                status: 'read_about',
+                updatedAt: new Date().toISOString(),
+              });
+              navigate('about');
+            }}
+            onDismiss={() => {
+              persistOnboarding({
+                version: ONBOARDING_VERSION,
+                status: 'dismissed',
+                updatedAt: new Date().toISOString(),
+              });
+            }}
+          />
+        )}
+        {tutorialOpen && (
+          <InteractiveTutorialOverlay
+            open={tutorialOpen}
+            isAdmin={isAdmin}
+            activeNav={activeNav}
+            reducedEffects={reducedEffects}
+            onNavigate={(k) => setActiveNav(k)}
+            onEnsureSidebarOpen={() => setSidebarOpen(true)}
+            onComplete={({ quizScore, quizTotal }) => {
+              persistOnboarding({
+                version: ONBOARDING_VERSION,
+                status: 'completed',
+                quizScore,
+                quizTotal,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
+            onClose={() => {
+              if (!onboardingStateRef.current) {
+                persistOnboarding({
+                  version: ONBOARDING_VERSION,
+                  status: 'dismissed',
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+              setTutorialOpen(false);
+            }}
+          />
+        )}
+      </Suspense>
       <RunInspectorDrawer
         runId={inspectRunId}
         onClose={() => {
