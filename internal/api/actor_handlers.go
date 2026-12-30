@@ -3,10 +3,12 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/HETSHI-PLAY/diptera/internal/actor"
 	"github.com/HETSHI-PLAY/diptera/internal/audit"
 	"github.com/HETSHI-PLAY/diptera/internal/auth"
+	"github.com/HETSHI-PLAY/diptera/internal/enrich"
 )
 
 func handleActorSearch(deps Dependencies) http.HandlerFunc {
@@ -16,7 +18,15 @@ func handleActorSearch(deps Dependencies) http.HandlerFunc {
 		}
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		res, err := actor.SearchRouted(r.Context(), deps.router(), deps.Enricher, deps.Config.NeuropteraURL, actor.SearchParams{
+		ctx := r.Context()
+		if ref := q.Get("refresh"); ref == "1" || strings.EqualFold(ref, "true") {
+			ctx = enrich.WithForceRefresh(ctx, true)
+		}
+		neuropteraURL := deps.Config.NeuropteraURL
+		if deps.Enricher != nil && deps.Enricher.IsPlecopteraConfigured(ctx) {
+			neuropteraURL = ""
+		}
+		res, err := actor.SearchRouted(ctx, deps.router(), deps.Enricher, neuropteraURL, actor.SearchParams{
 			Query:     q.Get("q"),
 			Workspace: q.Get("workspace"),
 			Tenant:    q.Get("tenant"),
@@ -45,7 +55,12 @@ func handleActorSearchBatch(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		res, err := actor.SearchBatchRouted(r.Context(), deps.router(), deps.Enricher, deps.Config.NeuropteraURL, actor.BatchSearchParams{
+		ctx := r.Context()
+		neuropteraURL := deps.Config.NeuropteraURL
+		if deps.Enricher != nil && deps.Enricher.IsPlecopteraConfigured(ctx) {
+			neuropteraURL = ""
+		}
+		res, err := actor.SearchBatchRouted(ctx, deps.router(), deps.Enricher, neuropteraURL, actor.BatchSearchParams{
 			Raw:       in.Raw,
 			Queries:   in.Queries,
 			Workspace: in.Workspace,

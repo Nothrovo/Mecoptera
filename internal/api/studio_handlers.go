@@ -596,6 +596,28 @@ func handleTestIRISConnection(deps Dependencies) http.HandlerFunc {
 	}
 }
 
+func handleTestPlecopteraConnection(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.Enricher == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "enricher belum diinisialisasi"})
+			return
+		}
+		var body struct {
+			APIURL       string `json:"apiUrl"`
+			AnalystEmail string `json:"analystEmail"`
+			APIKey       string `json:"apiKey"`
+		}
+		if r.Body != nil && r.ContentLength != 0 {
+			if err := decodeJSON(w, r, &body, defaultMaxBodyBytes); err != nil {
+				writeError(w, err)
+				return
+			}
+		}
+		res := deps.Enricher.ProbePlecoptera(r.Context(), body.APIURL, body.APIKey, body.AnalystEmail)
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
 func handleStudioExport(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireDB(deps, w) || deps.Studio == nil {

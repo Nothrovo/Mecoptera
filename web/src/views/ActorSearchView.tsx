@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '../lib/i18n';
 import {
   ArrowDownUp,
@@ -7,7 +7,6 @@ import {
   Copy,
   Database,
   Download,
-  ExternalLink,
   Search,
   Trash2,
   X,
@@ -15,7 +14,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ActorDetailPanel } from '../components/actor/ActorDetailPanel';
 import { EmptyState, SectionCard, SeverityBadge, StatusPill } from '../components/ui/Primitives';
-import { MecopteraIcon, NeuropteraIcon } from '../components/ui/BrandIcons';
+import { MecopteraIcon } from '../components/ui/BrandIcons';
 import { backfillActors, searchActor, searchActorsBatch, type ActorBatchSearchItem } from '../lib/api';
 import { copyToClipboard } from '../lib/clipboard';
 
@@ -172,6 +171,7 @@ export function ActorSearchView({
     enabled: searchMode === 'batch' && Boolean(submittedBatchRaw.trim()),
   });
 
+  const qc = useQueryClient();
   const backfillMut = useMutation({
     mutationFn: backfillActors,
     onSuccess: (r) => {
@@ -183,6 +183,16 @@ export function ActorSearchView({
       );
     },
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Backfill gagal'),
+  });
+
+  const refreshIntelMut = useMutation({
+    mutationFn: (target: string) =>
+      searchActor({ q: target, workspace: wsFilter, refresh: true }),
+    onSuccess: (fresh, target) => {
+      qc.setQueryData(['actor-search', target, wsFilter], fresh);
+      onToast('success', `Intelijen ${target} diperbarui dari Plecoptera`);
+    },
+    onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal me-refresh intelijen'),
   });
 
   const triggerSubmit = () => {
@@ -270,8 +280,6 @@ export function ActorSearchView({
   const selectedIndex = selectedActor
     ? filteredBatchItems.findIndex((it) => it.normalized === selectedActor)
     : -1;
-
-  const selectedSummaryItem = selectedIndex >= 0 ? filteredBatchItems[selectedIndex] : undefined;
 
   const copyFilteredIPs = async () => {
     if (filteredBatchItems.length === 0) return;
@@ -594,18 +602,6 @@ export function ActorSearchView({
                                   Detail Aktif
                                 </span>
                               )}
-                              {it.neuropteraUrl && (
-                                <a
-                                  href={it.neuropteraUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  title="Buka di Neuroptera"
-                                  className="text-[var(--muted)] hover:text-[var(--green)] transition-colors"
-                                >
-                                  <NeuropteraIcon className="w-3.5 h-3.5" />
-                                </a>
-                              )}
                             </div>
                             <div className="text-[11px] uppercase text-[var(--muted)]">{it.queryType}</div>
                           </td>
@@ -734,18 +730,6 @@ export function ActorSearchView({
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {selectedSummaryItem?.neuropteraUrl && (
-                    <a
-                      href={selectedSummaryItem.neuropteraUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)]"
-                    >
-                      <NeuropteraIcon className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
-                      <span>Neuroptera</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                  )}
                   <button
                     type="button"
                     onClick={() => setSelectedActor(null)}
@@ -762,6 +746,10 @@ export function ActorSearchView({
                 isLoading={singleQ.isLoading}
                 isError={singleQ.isError}
                 error={singleQ.error}
+                isRefreshing={refreshIntelMut.isPending}
+                onRefreshIntel={
+                  activeDetailQuery ? () => refreshIntelMut.mutate(activeDetailQuery) : undefined
+                }
                 onInspectRun={onInspectRun}
                 onToast={onToast}
               />
@@ -775,6 +763,10 @@ export function ActorSearchView({
           isLoading={Boolean(submittedSingle.trim()) && singleQ.isLoading}
           isError={singleQ.isError}
           error={singleQ.error}
+          isRefreshing={refreshIntelMut.isPending}
+          onRefreshIntel={
+            activeDetailQuery ? () => refreshIntelMut.mutate(activeDetailQuery) : undefined
+          }
           onInspectRun={onInspectRun}
           onToast={onToast}
         />

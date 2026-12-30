@@ -202,6 +202,7 @@ func NewRouter(deps Dependencies) http.Handler {
 			ar.Delete("/api/users/{id}", handleDeleteUser(deps))
 
 			ar.Post("/api/integrations/iris/test", handleTestIRISConnection(deps))
+			ar.Post("/api/integrations/plecoptera/test", handleTestPlecopteraConnection(deps))
 			ar.Post("/api/integrations/google/config", handleGoogleOAuthSaveConfig(deps))
 			ar.Get("/api/integrations/google/auth-url", handleGoogleOAuthAuthURL(deps))
 			ar.Post("/api/integrations/google/disconnect", handleGoogleOAuthDisconnect(deps))
@@ -349,6 +350,12 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 		workspaces := []wsSummary{}
 		neuropteraURL := deps.Config.NeuropteraURL
 		ipIntelURL := deps.Config.IPIntelURL
+		plecopteraAPIURL := deps.Config.PlecopteraAPIURL
+		plecopteraAnalystEmail := deps.Config.PlecopteraAnalystEmail
+		plecopteraLookupMode := deps.Config.PlecopteraLookupMode
+		plecopteraIPSources := deps.Config.PlecopteraIPSources
+		plecopteraHashSources := deps.Config.PlecopteraHashSources
+		plecopteraCVESources := deps.Config.PlecopteraCVESources
 		gotenbergURL := deps.Config.GotenbergURL
 		irisBaseURL := deps.Config.IRISBaseURL
 		socIrisBaseURL := deps.Config.SOCIRISBaseURL
@@ -364,6 +371,12 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 					NeuropteraBaseURL       string `json:"neuropteraBaseUrl"`
 					LegacyNeuropetraBaseURL string `json:"neuropetraBaseUrl"`
 					IPIntelURL              string `json:"ipIntelUrl"`
+					PlecopteraAPIURL        string `json:"plecopteraApiUrl"`
+					PlecopteraAnalystEmail  string `json:"plecopteraAnalystEmail"`
+					PlecopteraLookupMode    string `json:"plecopteraLookupMode"`
+					PlecopteraIPSources     string `json:"plecopteraIpSources"`
+					PlecopteraHashSources   string `json:"plecopteraHashSources"`
+					PlecopteraCVESources    string `json:"plecopteraCveSources"`
 					GotenbergURL            string `json:"gotenbergUrl"`
 					IRISBaseURL             string `json:"irisBaseUrl"`
 					SOCIRISBaseURL          string `json:"socIrisBaseUrl"`
@@ -377,6 +390,24 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 					}
 					if v := strings.TrimRight(strings.TrimSpace(rt.IPIntelURL), "/"); v != "" {
 						ipIntelURL = v
+					}
+					if v := strings.TrimRight(strings.TrimSpace(rt.PlecopteraAPIURL), "/"); v != "" {
+						plecopteraAPIURL = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraAnalystEmail); v != "" {
+						plecopteraAnalystEmail = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraLookupMode); v != "" {
+						plecopteraLookupMode = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraIPSources); v != "" {
+						plecopteraIPSources = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraHashSources); v != "" {
+						plecopteraHashSources = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraCVESources); v != "" {
+						plecopteraCVESources = v
 					}
 					if v := strings.TrimRight(strings.TrimSpace(rt.GotenbergURL), "/"); v != "" {
 						gotenbergURL = v
@@ -425,12 +456,24 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 			pocIrisApiVer = string(deps.IRIS.CachedAPIVersion(r.Context(), "poc"))
 		}
 
+		plecopteraConfigured := false
+		if deps.Enricher != nil {
+			plecopteraConfigured = deps.Enricher.IsPlecopteraConfigured(r.Context())
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
-			"version":           "3.1.0",
-			"sandboxMode":       deps.IsSandbox(),
-			"neuropteraBaseUrl": neuropteraURL,
-			"ipIntelUrl":        ipIntelURL,
-			"gotenbergUrl":      gotenbergURL,
+			"version":                "3.1.0",
+			"sandboxMode":            deps.IsSandbox(),
+			"neuropteraBaseUrl":      neuropteraURL,
+			"ipIntelUrl":             ipIntelURL,
+			"plecopteraApiUrl":       plecopteraAPIURL,
+			"plecopteraAnalystEmail": plecopteraAnalystEmail,
+			"plecopteraLookupMode":   plecopteraLookupMode,
+			"plecopteraIpSources":    plecopteraIPSources,
+			"plecopteraHashSources":  plecopteraHashSources,
+			"plecopteraCveSources":   plecopteraCVESources,
+			"plecopteraConfigured":   plecopteraConfigured,
+			"gotenbergUrl":           gotenbergURL,
 			"irisBaseUrl":       irisBaseURL,
 			"socIrisBaseUrl":    socIrisBaseURL,
 			"pocIrisBaseUrl":    pocIrisBaseURL,

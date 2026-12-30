@@ -49,6 +49,7 @@ import {
   syncCounters,
   syncWorkspaceSheetHeaders,
   testIrisConnection,
+  testPlecopteraConnection,
   testWazuh,
   updateStudioPipelineConfig,
   updateStudioWorkspace,
@@ -57,6 +58,7 @@ import {
   type CounterSnapshot,
   type DriveReportFormat,
   type IrisProbeResult,
+  type PlecopteraProbeResult,
   type SheetColumnConfig,
   type SheetSortOrder,
   type WazuhConfig,
@@ -258,6 +260,12 @@ export function SettingsView({
     retentionSweepHours: 6,
     ipIntelUrl: '',
     neuropteraBaseUrl: '',
+    plecopteraApiUrl: '',
+    plecopteraAnalystEmail: '',
+    plecopteraLookupMode: 'auto',
+    plecopteraIpSources: 'abuseipdb,ipapi_is,shodan_internetdb,virustotal',
+    plecopteraHashSources: 'circl_hashlookup,malwarebazaar,threatfox,virustotal',
+    plecopteraCveSources: 'nvd_cve,cisa_kev,first_epss,mitre_cwe',
     gotenbergUrl: '',
     irisBaseUrl: '',
     irisVerifyTls: true,
@@ -345,6 +353,12 @@ export function SettingsView({
         retentionSweepHours: rt.retentionSweepHours ?? 6,
         ipIntelUrl: rt.ipIntelUrl || '',
         neuropteraBaseUrl: rt.neuropteraBaseUrl || rt.neuropetraBaseUrl || '',
+        plecopteraApiUrl: rt.plecopteraApiUrl || '',
+        plecopteraAnalystEmail: rt.plecopteraAnalystEmail || '',
+        plecopteraLookupMode: rt.plecopteraLookupMode || 'auto',
+        plecopteraIpSources: rt.plecopteraIpSources || 'abuseipdb,ipapi_is,shodan_internetdb,virustotal',
+        plecopteraHashSources: rt.plecopteraHashSources || 'circl_hashlookup,malwarebazaar,threatfox,virustotal',
+        plecopteraCveSources: rt.plecopteraCveSources || 'nvd_cve,cisa_kev,first_epss,mitre_cwe',
         gotenbergUrl: rt.gotenbergUrl || '',
         irisBaseUrl: rt.irisBaseUrl || '',
         irisVerifyTls: typeof rt.irisVerifyTls === 'boolean' ? rt.irisVerifyTls : true,
@@ -397,6 +411,34 @@ export function SettingsView({
 
   const [irisTestResults, setIrisTestResults] = useState<Partial<Record<'asoc' | 'soc' | 'poc', IrisProbeResult>>>({});
   const [testingIrisWs, setTestingIrisWs] = useState<'asoc' | 'soc' | 'poc' | null>(null);
+  const [plecTestResult, setPlecTestResult] = useState<PlecopteraProbeResult | null>(null);
+  const [testingPlec, setTestingPlec] = useState(false);
+
+  const handleTestPlecoptera = async () => {
+    setTestingPlec(true);
+    try {
+      const res = await testPlecopteraConnection({
+        apiUrl: rtForm.plecopteraApiUrl.trim(),
+        analystEmail: rtForm.plecopteraAnalystEmail.trim(),
+      });
+      setPlecTestResult(res);
+      if (res.ok) {
+        void qc.invalidateQueries({ queryKey: ['v3-meta'] });
+        void qc.invalidateQueries({ queryKey: ['health-matrix'] });
+        onToast(
+          'success',
+          `Plecoptera terhubung (${res.analystEmail || 'OK'} · role: ${res.analystRole || '-'} · ${res.latencyMs} ms)`,
+        );
+      } else {
+        onToast('error', res.error || 'Gagal terhubung ke Plecoptera CTI');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menguji koneksi Plecoptera';
+      onToast('error', msg);
+    } finally {
+      setTestingPlec(false);
+    }
+  };
 
   const handleTestIris = async (ws: 'asoc' | 'soc' | 'poc') => {
     setTestingIrisWs(ws);
@@ -757,7 +799,8 @@ export function SettingsView({
       | 'soc_smtp_config'
       | 'telegram_config'
       | 'abuseipdb_api_key'
-      | 'virustotal_api_key',
+      | 'virustotal_api_key'
+      | 'plecoptera_api_key',
   ) => {
     setSecKey(key);
     switch (key) {
@@ -822,6 +865,10 @@ export function SettingsView({
       case 'virustotal_api_key':
         setSecVal('');
         setSecDesc('VirusTotal API v3 Key (fallback reputasi IP & lookup file hash bersama AbuseIPDB)');
+        break;
+      case 'plecoptera_api_key':
+        setSecVal('');
+        setSecDesc('Plecoptera CTI API Key (Personal plec_... atau Global cti_live_...; dienkripsi AES-256-GCM)');
         break;
     }
   };
@@ -1105,21 +1152,155 @@ export function SettingsView({
                         );
                       })()}
 
+                      {/* Row 2b: Plecoptera CTI Enrichment (Primary) */}
+                      <div className="rounded-lg border border-[var(--ws-accent-line)] bg-[var(--surface-2)] p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-[var(--text)]">
+                              Plecoptera CTI Enrichment (Primary)
+                            </div>
+                            <div className="text-[11px] text-[var(--muted)]">
+                              Menggantikan Neuroptera Sidecar untuk IP, File Hash, dan CVE. Simpan API Key di{' '}
+                              <span className="font-mono-tabular font-semibold">Integrasi &amp; Vault → plecoptera_api_key</span>.
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRtForm((p) => ({
+                                  ...p,
+                                  plecopteraLookupMode: 'auto',
+                                  plecopteraIpSources: 'abuseipdb,ipapi_is,shodan_internetdb,virustotal',
+                                  plecopteraHashSources: 'circl_hashlookup,malwarebazaar,threatfox,virustotal',
+                                  plecopteraCveSources: 'nvd_cve,cisa_kev,first_epss,mitre_cwe',
+                                }))
+                              }
+                              className="h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold text-[var(--text-2)]"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Reset Default
+                            </button>
+                            <button
+                              type="button"
+                              disabled={testingPlec}
+                              onClick={() => void handleTestPlecoptera()}
+                              className="h-[32px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-[11px] font-semibold disabled:opacity-60"
+                            >
+                              <PlugZap className="w-3.5 h-3.5" />
+                              {testingPlec ? 'Menguji...' : 'Test Koneksi Plecoptera'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          <label className="space-y-1">
+                            <span className="font-semibold text-[var(--text-2)]">Plecoptera API URL</span>
+                            <input
+                              type="text"
+                              placeholder="http://10.20.100.49:8000"
+                              value={rtForm.plecopteraApiUrl}
+                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraApiUrl: e.target.value }))}
+                              className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="font-semibold text-[var(--text-2)]">
+                              Analyst Email <span className="font-normal text-[var(--muted)]">(khusus Global Key)</span>
+                            </span>
+                            <input
+                              type="text"
+                              placeholder="kosongkan utk Personal Key (plec_...)"
+                              value={rtForm.plecopteraAnalystEmail}
+                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraAnalystEmail: e.target.value }))}
+                              className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="font-semibold text-[var(--text-2)]">Lookup Mode</span>
+                            <select
+                              value={rtForm.plecopteraLookupMode}
+                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraLookupMode: e.target.value }))}
+                              className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
+                            >
+                              <option value="auto">auto (cache 30h → live)</option>
+                              <option value="cache_only">cache_only (0 kuota)</option>
+                              <option value="force_refresh">force_refresh (selalu live)</option>
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          <label className="space-y-1">
+                            <span className="font-semibold text-[var(--text-2)]">IP Sources (cross_source)</span>
+                            <input
+                              type="text"
+                              value={rtForm.plecopteraIpSources}
+                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraIpSources: e.target.value }))}
+                              className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px]"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="font-semibold text-[var(--text-2)]">Hash Sources (cross_source)</span>
+                            <input
+                              type="text"
+                              value={rtForm.plecopteraHashSources}
+                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraHashSources: e.target.value }))}
+                              className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px]"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="font-semibold text-[var(--text-2)]">CVE Sources (KB lokal)</span>
+                            <input
+                              type="text"
+                              value={rtForm.plecopteraCveSources}
+                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraCveSources: e.target.value }))}
+                              className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px]"
+                            />
+                          </label>
+                        </div>
+
+                        {plecTestResult && (
+                          <div
+                            className={`rounded-lg border px-3 py-2 text-xs font-mono-tabular ${
+                              plecTestResult.ok
+                                ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
+                                : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
+                            }`}
+                          >
+                            {plecTestResult.ok
+                              ? `Terhubung · ${plecTestResult.analystEmail || '-'} (role: ${plecTestResult.analystRole || '-'}) · Provider aktif: ${plecTestResult.activeProviders ?? 0}/${plecTestResult.totalProviders ?? 0} · ${plecTestResult.latencyMs} ms`
+                              : plecTestResult.error || 'Koneksi Plecoptera gagal'}
+                            {plecTestResult.ok && plecTestResult.analystRole === 'viewer' && (
+                              <span className="block text-[var(--amber)] mt-0.5">
+                                Peringatan: role viewer tidak bisa POST batch query; Mecoptera otomatis memakai shortcut GET.
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
                       {/* Row 3: Supporting Sidecar / Service URLs */}
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                         <label className="space-y-1">
-                          <span className="font-semibold text-[var(--text-2)]">IP-Intel Sidecar URL</span>
+                          <span className="font-semibold text-[var(--text-2)]">
+                            IP-Intel Sidecar URL <span className="font-normal text-[var(--muted)]">(Legacy Fallback)</span>
+                          </span>
                           <input
                             type="text"
+                            placeholder="kosongkan jika Neuroptera pensiun"
                             value={rtForm.ipIntelUrl}
                             onChange={(e) => setRtForm((p) => ({ ...p, ipIntelUrl: e.target.value }))}
                             className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
                           />
                         </label>
                         <label className="space-y-1">
-                          <span className="font-semibold text-[var(--text-2)]">Neuroptera Web URL</span>
+                          <span className="font-semibold text-[var(--text-2)]">
+                            Neuroptera Web URL <span className="font-normal text-[var(--muted)]">(Legacy)</span>
+                          </span>
                           <input
                             type="text"
+                            placeholder="opsional"
                             value={rtForm.neuropteraBaseUrl}
                             onChange={(e) => setRtForm((p) => ({ ...p, neuropteraBaseUrl: e.target.value }))}
                             className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
@@ -2300,8 +2481,9 @@ export function SettingsView({
                           ['smtp_config', 'SMTP Email ASOC'],
                           ['soc_smtp_config', 'SMTP Email SOC'],
                           ['telegram_config', 'Telegram JSON'],
-                          ['abuseipdb_api_key', 'AbuseIPDB (Opsional)'],
-                          ['virustotal_api_key', 'VirusTotal API Key'],
+                          ['plecoptera_api_key', 'Plecoptera CTI Key'],
+                          ['abuseipdb_api_key', 'AbuseIPDB (Legacy)'],
+                          ['virustotal_api_key', 'VirusTotal (Legacy)'],
                         ] as const
                       ).map(([k, lbl]) => {
                         const ok = configuredKeys.has(k);

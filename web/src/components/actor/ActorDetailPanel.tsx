@@ -1,15 +1,30 @@
-import { Copy, ExternalLink, Eye, Shield } from 'lucide-react';
+import { Copy, Eye, RefreshCw, Shield } from 'lucide-react';
 import { useState } from 'react';
 import { copyToClipboard } from '../../lib/clipboard';
 import { getHistory, type ActorSearchResponse, type HistoryEntry } from '../../lib/api';
 import { EmptyState, SafeMarkdown, SectionCard, SeverityBadge, SlideDrawer, StatusPill } from '../ui/Primitives';
-import { MecopteraIcon, NeuropteraIcon } from '../ui/BrandIcons';
+import { MecopteraIcon } from '../ui/BrandIcons';
+
+function verdictBadgeClass(verdict?: string) {
+  switch ((verdict || '').toLowerCase()) {
+    case 'malicious':
+      return 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]';
+    case 'suspicious':
+      return 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]';
+    case 'benign':
+      return 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]';
+    default:
+      return 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--muted)]';
+  }
+}
 
 export function ActorDetailPanel({
   data,
   isLoading,
   isError,
   error,
+  isRefreshing,
+  onRefreshIntel,
   onInspectRun,
   onToast,
 }: {
@@ -17,6 +32,8 @@ export function ActorDetailPanel({
   isLoading?: boolean;
   isError?: boolean;
   error?: unknown;
+  isRefreshing?: boolean;
+  onRefreshIntel?: () => void;
   onInspectRun: (runId: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
 }) {
@@ -86,29 +103,128 @@ export function ActorDetailPanel({
           </div>
         </div>
 
-        <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)] flex flex-col justify-between">
-          <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
-            <NeuropteraIcon className="w-3.5 h-3.5 text-[var(--green)] shrink-0" />
-            <span>Profil Neuroptera</span>
+        <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)] flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
+              <Shield className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" />
+              <span>Verdict Plecoptera</span>
+            </div>
+            {data?.intel?.cacheHit && (
+              <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--line)] text-[var(--muted)]">
+                cache
+              </span>
+            )}
           </div>
-          {data?.neuropteraUrl ? (
-            <a
-              href={data.neuropteraUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-2 h-[36px] inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold"
-            >
-              <NeuropteraIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Buka di Neuroptera</span>
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-            </a>
+          {data?.intel ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full border text-xs font-bold uppercase ${verdictBadgeClass(
+                    data.intel.isAllowlisted ? 'benign' : data.intel.verdict,
+                  )}`}
+                >
+                  {data.intel.isAllowlisted ? 'allowlisted' : data.intel.verdict || 'unknown'}
+                </span>
+                {typeof data.intel.confidence === 'number' && data.intel.confidence > 0 && (
+                  <span className="text-xs font-mono-tabular text-[var(--muted)]">
+                    {Math.round(data.intel.confidence * 100)}% conf
+                  </span>
+                )}
+              </div>
+              {onRefreshIntel && data.queryType !== 'cidr' && !data.intel.isPrivate && (
+                <button
+                  type="button"
+                  disabled={isRefreshing}
+                  onClick={onRefreshIntel}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold text-[var(--text-2)] disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  {isRefreshing ? 'Refreshing...' : 'Refresh Intel'}
+                </button>
+              )}
+            </div>
           ) : (
-            <span className="text-xs text-[var(--muted)] mt-2">
+            <span className="text-xs text-[var(--muted)]">
               {data ? 'Tersedia untuk query IP spesifik' : 'Tersedia setelah pencarian IP'}
             </span>
           )}
         </div>
       </div>
+
+      {/* Inline Multi-Provider Intelligence Panel (Plecoptera CTI) */}
+      {data?.intel &&
+        (data.intel.isTor ||
+          data.intel.isScanner ||
+          data.intel.isAllowlisted ||
+          (data.intel.openPorts && data.intel.openPorts.length > 0) ||
+          (data.intel.tags && data.intel.tags.length > 0) ||
+          (data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0)) && (
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-2)]">
+                Intelijen Multi-Provider (Plecoptera CTI)
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {data.intel.isAllowlisted && (
+                  <span className="px-2 py-0.5 rounded-full border border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)] text-[11px] font-semibold">
+                    Allowlisted
+                  </span>
+                )}
+                {data.intel.isTor && (
+                  <span className="px-2 py-0.5 rounded-full border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-[11px] font-semibold">
+                    Tor Exit
+                  </span>
+                )}
+                {data.intel.isScanner && (
+                  <span className="px-2 py-0.5 rounded-full border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-[11px] font-semibold">
+                    Scanner
+                  </span>
+                )}
+                {data.intel.openPorts && data.intel.openPorts.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[11px] text-[var(--text-2)]">
+                    Ports: {data.intel.openPorts.slice(0, 12).join(', ')}
+                    {data.intel.openPorts.length > 12 ? ` +${data.intel.openPorts.length - 12}` : ''}
+                  </span>
+                )}
+                {(data.intel.tags ?? []).slice(0, 6).map((t) => (
+                  <span
+                    key={t}
+                    className="px-2 py-0.5 rounded-full border border-[var(--line)] bg-[var(--control)] font-mono-tabular text-[11px] text-[var(--muted)]"
+                  >
+                    {t}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+                {Object.entries(data.intel.providerFeeds).map(([provider, feed]) => (
+                  <div
+                    key={provider}
+                    className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tabular text-xs font-bold text-[var(--text)] truncate">
+                        {provider}
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono-tabular px-1.5 py-0.5 rounded border uppercase ${verdictBadgeClass(
+                          feed.verdictHint || (feed.status === 'matched' ? '' : 'unknown'),
+                        )}`}
+                      >
+                        {feed.verdictHint || feed.status || 'n/a'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--muted)] leading-snug break-words">
+                      {feed.summary || feed.status || '-'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Intent & Target Summary + Behavioral Chips */}
       <div className="rounded-xl border border-[var(--ws-accent-line)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] space-y-2.5">

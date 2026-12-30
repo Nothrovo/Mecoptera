@@ -110,6 +110,72 @@ func main() {
 		}
 		return os.Getenv("VIRUSTOTAL_API_KEY")
 	})
+	enricher.SetIPIntelURLResolver(func(c context.Context) string {
+		if pool != nil {
+			qCtx, cancel := context.WithTimeout(c, 1500*time.Millisecond)
+			defer cancel()
+			var raw []byte
+			if err := pool.QueryRow(qCtx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil && len(raw) > 0 {
+				var rt struct {
+					IPIntelURL string `json:"ipIntelUrl"`
+				}
+				if json.Unmarshal(raw, &rt) == nil && strings.TrimSpace(rt.IPIntelURL) != "" {
+					return strings.TrimRight(strings.TrimSpace(rt.IPIntelURL), "/")
+				}
+			}
+		}
+		return cfg.IPIntelURL
+	})
+	enricher.SetPlecopteraConfigResolver(func(c context.Context) enrich.PlecopteraConfig {
+		pc := enrich.PlecopteraConfig{
+			APIURL:       cfg.PlecopteraAPIURL,
+			APIKey:       cfg.PlecopteraAPIKey,
+			AnalystEmail: cfg.PlecopteraAnalystEmail,
+			LookupMode:   cfg.PlecopteraLookupMode,
+			IPSources:    enrich.ParseCSVList(cfg.PlecopteraIPSources, enrich.DefaultPlecopteraIPSources),
+			HashSources:  enrich.ParseCSVList(cfg.PlecopteraHashSources, enrich.DefaultPlecopteraHashSources),
+			CVESources:   enrich.ParseCSVList(cfg.PlecopteraCVESources, enrich.DefaultPlecopteraCVESources),
+		}
+		if k, ok, err := secretStore.Get(c, "plecoptera_api_key"); err == nil && ok && strings.TrimSpace(k) != "" {
+			pc.APIKey = strings.TrimSpace(k)
+		}
+		if pool != nil {
+			qCtx, cancel := context.WithTimeout(c, 1500*time.Millisecond)
+			defer cancel()
+			var raw []byte
+			if err := pool.QueryRow(qCtx, `SELECT value_json FROM pipeline_configs WHERE key = 'runtime'`).Scan(&raw); err == nil && len(raw) > 0 {
+				var rt struct {
+					PlecopteraAPIURL       string `json:"plecopteraApiUrl"`
+					PlecopteraAnalystEmail string `json:"plecopteraAnalystEmail"`
+					PlecopteraLookupMode   string `json:"plecopteraLookupMode"`
+					PlecopteraIPSources    string `json:"plecopteraIpSources"`
+					PlecopteraHashSources  string `json:"plecopteraHashSources"`
+					PlecopteraCVESources   string `json:"plecopteraCveSources"`
+				}
+				if json.Unmarshal(raw, &rt) == nil {
+					if v := strings.TrimRight(strings.TrimSpace(rt.PlecopteraAPIURL), "/"); v != "" {
+						pc.APIURL = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraAnalystEmail); v != "" {
+						pc.AnalystEmail = v
+					}
+					if v := strings.TrimSpace(rt.PlecopteraLookupMode); v != "" {
+						pc.LookupMode = v
+					}
+					if strings.TrimSpace(rt.PlecopteraIPSources) != "" {
+						pc.IPSources = enrich.ParseCSVList(rt.PlecopteraIPSources, enrich.DefaultPlecopteraIPSources)
+					}
+					if strings.TrimSpace(rt.PlecopteraHashSources) != "" {
+						pc.HashSources = enrich.ParseCSVList(rt.PlecopteraHashSources, enrich.DefaultPlecopteraHashSources)
+					}
+					if strings.TrimSpace(rt.PlecopteraCVESources) != "" {
+						pc.CVESources = enrich.ParseCSVList(rt.PlecopteraCVESources, enrich.DefaultPlecopteraCVESources)
+					}
+				}
+			}
+		}
+		return pc
+	})
 
 	irisClient := iris.NewClient(cfg.IRISBaseURL, os.Getenv("IRIS_API_KEY"), cfg.SandboxMode)
 	irisClient.SetVerifyTLS(cfg.IRISVerifyTLS)
@@ -208,6 +274,8 @@ func main() {
 	healthChecker.SetDBRouter(dbRouter)
 	healthChecker.SetSandboxResolver(runtimeState.IsSandbox)
 	healthChecker.SetIRISClient(irisClient)
+	healthChecker.SetEnricher(enricher)
+	healthChecker.SetSecrets(secretStore)
 	pruner := retention.NewPruner(pool, auditRec, consoleRing)
 	pruner.SetDBRouter(dbRouter)
 

@@ -37,22 +37,31 @@ func IsDryRun(ctx context.Context) bool {
 
 // IPIntel holds normalized reputation, ASN, geolocation, and behavioral telemetry for a source IP.
 type IPIntel struct {
-	IP                string   `json:"ip"`
-	IsPrivate         bool     `json:"isPrivate"`
-	Score             int      `json:"score"`
-	Country           string   `json:"country"`
-	ASN               string   `json:"asn"`
-	ISP               string   `json:"isp"`
-	ReputationSource  string   `json:"reputationSource"` // abuseipdb | virustotal | cdn_edge | private | fallback
-	CacheHit          bool     `json:"cacheHit"`
-	AttackTypes       []string `json:"attackTypes,omitempty"`
-	MitreTactics      []string `json:"mitreTactics,omitempty"`
-	TargetHosts       []string `json:"targetHosts,omitempty"`
-	EndpointsTargeted []string `json:"endpointsTargeted,omitempty"`
-	HTTPMethodsUsed   []string `json:"httpMethodsUsed,omitempty"`
-	TotalAlertCount   int      `json:"totalAlertCount,omitempty"`
-	FirstSeen         string   `json:"firstSeen,omitempty"`
-	LastSeen          string   `json:"lastSeen,omitempty"`
+	IP                string                         `json:"ip"`
+	IsPrivate         bool                           `json:"isPrivate"`
+	Score             int                            `json:"score"`
+	Country           string                         `json:"country"`
+	ASN               string                         `json:"asn"`
+	ISP               string                         `json:"isp"`
+	ReputationSource  string                         `json:"reputationSource"` // plecoptera | allowlisted | abuseipdb | virustotal | cdn_edge | private | fallback
+	CacheHit          bool                           `json:"cacheHit"`
+	Verdict           string                         `json:"verdict,omitempty"`
+	Confidence        float64                        `json:"confidence,omitempty"`
+	IsAllowlisted     bool                           `json:"isAllowlisted,omitempty"`
+	SourcesUsed       []string                       `json:"sourcesUsed,omitempty"`
+	Tags              []string                       `json:"tags,omitempty"`
+	OpenPorts         []int                          `json:"openPorts,omitempty"`
+	IsTor             bool                           `json:"isTor,omitempty"`
+	IsScanner         bool                           `json:"isScanner,omitempty"`
+	ProviderFeeds     map[string]ProviderFeedSummary `json:"providerFeeds,omitempty"`
+	AttackTypes       []string                       `json:"attackTypes,omitempty"`
+	MitreTactics      []string                       `json:"mitreTactics,omitempty"`
+	TargetHosts       []string                       `json:"targetHosts,omitempty"`
+	EndpointsTargeted []string                       `json:"endpointsTargeted,omitempty"`
+	HTTPMethodsUsed   []string                       `json:"httpMethodsUsed,omitempty"`
+	TotalAlertCount   int                            `json:"totalAlertCount,omitempty"`
+	FirstSeen         string                         `json:"firstSeen,omitempty"`
+	LastSeen          string                         `json:"lastSeen,omitempty"`
 }
 
 // IPTelemetryPayload represents a 2-way behavioral sync record posted to Neuroptera IP-Intel (:8899/ip-intel).
@@ -70,45 +79,96 @@ type IPTelemetryPayload struct {
 	TotalAlertCount   int      `json:"total_alert_count,omitempty"`
 }
 
-// HashIntel holds VirusTotal reputation metadata for an MD5/SHA1/SHA256 file hash.
+// HashIntel holds VirusTotal/Plecoptera reputation metadata for an MD5/SHA1/SHA256 file hash.
 type HashIntel struct {
-	Hash           string `json:"hash"`
-	HashType       string `json:"hashType"` // MD5 | SHA1 | SHA256
-	Malicious      int    `json:"malicious"`
-	Suspicious     int    `json:"suspicious"`
-	Harmless       int    `json:"harmless"`
-	TotalEngines   int    `json:"totalEngines"`
-	MeaningfulName string `json:"meaningfulName,omitempty"`
-	Source         string `json:"source"` // virustotal | fallback
+	Hash            string                         `json:"hash"`
+	HashType        string                         `json:"hashType"` // MD5 | SHA1 | SHA256
+	Malicious       int                            `json:"malicious"`
+	Suspicious      int                            `json:"suspicious"`
+	Harmless        int                            `json:"harmless"`
+	TotalEngines    int                            `json:"totalEngines"`
+	MeaningfulName  string                         `json:"meaningfulName,omitempty"`
+	Source          string                         `json:"source"` // plecoptera | virustotal | fallback
+	Verdict         string                         `json:"verdict,omitempty"`
+	MalwareFamily   string                         `json:"malwareFamily,omitempty"`
+	IsKnownGoodNSRL bool                           `json:"isKnownGoodNSRL,omitempty"`
+	ProviderFeeds   map[string]ProviderFeedSummary `json:"providerFeeds,omitempty"`
 }
 
 // CVEIntel holds summary metadata for a CVE ID.
 type CVEIntel struct {
-	CVE         string  `json:"cve"`
-	Severity    string  `json:"severity"`
-	Score       float64 `json:"score"`
-	Description string  `json:"description"`
+	CVE         string   `json:"cve"`
+	Severity    string   `json:"severity"`
+	Score       float64  `json:"score"`
+	Description string   `json:"description"`
+	InKEV       bool     `json:"inKev,omitempty"`
+	EPSSScore   float64  `json:"epssScore,omitempty"`
+	CWEs        []string `json:"cwes,omitempty"`
+	Source      string   `json:"source,omitempty"` // plecoptera | nvd | sandbox
 }
 
-// Enricher queries the shared IP-Intel sidecar (:8899), VirusTotal API v3, and optional NVD APIs concurrently.
+// Enricher queries Plecoptera CTI (:8000/api/v1) first, with safe fallback to legacy IP-Intel sidecar (:8899),
+// VirusTotal API v3, and NVD APIs.
 type Enricher struct {
-	ipIntelURL  string
-	vtBaseURL   string
-	sandboxMode bool
-	sandboxFn   func() bool
-	abuseKeyFn  func(context.Context) string
-	vtKeyFn     func(context.Context) string
-	client      *http.Client
+	ipIntelURL       string
+	vtBaseURL        string
+	sandboxMode      bool
+	sandboxFn        func() bool
+	abuseKeyFn       func(context.Context) string
+	vtKeyFn          func(context.Context) string
+	plecopteraCfgFn  func(context.Context) PlecopteraConfig
+	ipIntelURLFn     func(context.Context) string
+	client           *http.Client
+	plecopteraClient *http.Client
 }
 
 // NewEnricher creates an Enricher targeting ipIntelURL.
 func NewEnricher(ipIntelURL string, sandboxMode bool) *Enricher {
 	return &Enricher{
-		ipIntelURL:  strings.TrimRight(strings.TrimSpace(ipIntelURL), "/"),
-		vtBaseURL:   "https://www.virustotal.com/api/v3",
-		sandboxMode: sandboxMode,
-		client:      netutil.NewResilientHTTPClient(6*time.Second, 3*time.Second),
+		ipIntelURL:       strings.TrimRight(strings.TrimSpace(ipIntelURL), "/"),
+		vtBaseURL:        "https://www.virustotal.com/api/v3",
+		sandboxMode:      sandboxMode,
+		client:           netutil.NewResilientHTTPClient(6*time.Second, 3*time.Second),
+		plecopteraClient: netutil.NewResilientHTTPClient(25*time.Second, 5*time.Second),
 	}
+}
+
+// SetPlecopteraConfigResolver wires dynamic Plecoptera runtime configuration & secret resolution.
+func (e *Enricher) SetPlecopteraConfigResolver(fn func(context.Context) PlecopteraConfig) {
+	if e != nil {
+		e.plecopteraCfgFn = fn
+	}
+}
+
+// SetIPIntelURLResolver wires a dynamic legacy IP-Intel sidecar URL resolver.
+func (e *Enricher) SetIPIntelURLResolver(fn func(context.Context) string) {
+	if e != nil {
+		e.ipIntelURLFn = fn
+	}
+}
+
+func (e *Enricher) resolvePlecopteraConfig(ctx context.Context) PlecopteraConfig {
+	if e == nil || e.plecopteraCfgFn == nil {
+		return PlecopteraConfig{}
+	}
+	return e.plecopteraCfgFn(ctx)
+}
+
+func (e *Enricher) resolveIPIntelURL(ctx context.Context) string {
+	if e == nil {
+		return ""
+	}
+	if e.ipIntelURLFn != nil {
+		if v := strings.TrimRight(strings.TrimSpace(e.ipIntelURLFn(ctx)), "/"); v != "" {
+			return v
+		}
+	}
+	return e.ipIntelURL
+}
+
+// IsPlecopteraConfigured reports whether Plecoptera CTI is currently configured with both URL and API key.
+func (e *Enricher) IsPlecopteraConfigured(ctx context.Context) bool {
+	return e.resolvePlecopteraConfig(ctx).IsConfigured()
 }
 
 // SetSandboxResolver wires a live global sandbox flag resolver.
@@ -256,13 +316,31 @@ func (e *Enricher) EnrichIPs(ctx context.Context, ips []string) (map[string]IPIn
 		return out, 0
 	}
 
-	// 1. Batch lookup via neuroptera-ip-intel-sidecar contract: GET /ip-intel?ips=ip1,ip2
-	cachedMap := e.lookupBatch(ctx, publicIPs)
+	// 0. Plecoptera-first enrichment (uses cache_only in dry-run/sandbox to avoid burning quota)
+	var remaining []string
+	if plecCfg := e.resolvePlecopteraConfig(ctx); plecCfg.IsConfigured() {
+		plecMap, plecFailed := e.enrichIPsViaPlecoptera(ctx, plecCfg, publicIPs)
+		for ip, intel := range plecMap {
+			out[ip] = intel
+			if intel.Score > maxScore && intel.ReputationSource != "cdn_edge" && intel.ReputationSource != "allowlisted" {
+				maxScore = intel.Score
+			}
+		}
+		remaining = plecFailed
+		if len(remaining) == 0 {
+			return out, maxScore
+		}
+	} else {
+		remaining = publicIPs
+	}
+
+	// 1. Legacy fallback: Batch lookup via neuroptera-ip-intel-sidecar contract: GET /ip-intel?ips=ip1,ip2
+	cachedMap := e.lookupBatch(ctx, remaining)
 	var missing []string
-	for _, ip := range publicIPs {
+	for _, ip := range remaining {
 		if intel, ok := cachedMap[ip]; ok {
 			out[ip] = intel
-			if intel.Score > maxScore && intel.ReputationSource != "cdn_edge" {
+			if intel.Score > maxScore && intel.ReputationSource != "cdn_edge" && intel.ReputationSource != "allowlisted" {
 				maxScore = intel.Score
 			}
 		} else {
@@ -302,7 +380,7 @@ func (e *Enricher) EnrichIPs(ctx context.Context, ips []string) (map[string]IPIn
 			intel := e.lookupMissingIP(ctx, targetIP, abuseKey, vtKey)
 			mu.Lock()
 			out[targetIP] = intel
-			if intel.Score > maxScore && intel.ReputationSource != "cdn_edge" {
+			if intel.Score > maxScore && intel.ReputationSource != "cdn_edge" && intel.ReputationSource != "allowlisted" {
 				maxScore = intel.Score
 			}
 			mu.Unlock()
@@ -313,9 +391,14 @@ func (e *Enricher) EnrichIPs(ctx context.Context, ips []string) (map[string]IPIn
 	return out, maxScore
 }
 
-// SyncIPTelemetry posts Diptera behavioral IP findings back to Neuroptera IP-Intel (:8899/ip-intel) for 2-way sync.
+// SyncIPTelemetry posts Diptera behavioral IP findings back to legacy Neuroptera IP-Intel (:8899/ip-intel).
+// Automatically skipped when Plecoptera CTI is configured (query-only) or in dry-run mode.
 func (e *Enricher) SyncIPTelemetry(ctx context.Context, payload IPTelemetryPayload) error {
-	if e == nil || e.ipIntelURL == "" || e.isDry(ctx) {
+	if e == nil || e.isDry(ctx) || e.IsPlecopteraConfigured(ctx) {
+		return nil
+	}
+	sidecarURL := e.resolveIPIntelURL(ctx)
+	if sidecarURL == "" {
 		return nil
 	}
 	addr, err := netip.ParseAddr(strings.TrimSpace(payload.IP))
@@ -327,7 +410,7 @@ func (e *Enricher) SyncIPTelemetry(ctx context.Context, payload IPTelemetryPaylo
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.ipIntelURL+"/ip-intel", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sidecarURL+"/ip-intel", bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -342,7 +425,8 @@ func (e *Enricher) SyncIPTelemetry(ctx context.Context, payload IPTelemetryPaylo
 
 func (e *Enricher) lookupBatch(ctx context.Context, ips []string) map[string]IPIntel {
 	out := map[string]IPIntel{}
-	if e.ipIntelURL == "" || len(ips) == 0 {
+	sidecarURL := e.resolveIPIntelURL(ctx)
+	if sidecarURL == "" || len(ips) == 0 {
 		return out
 	}
 
@@ -351,7 +435,7 @@ func (e *Enricher) lookupBatch(ctx context.Context, ips []string) map[string]IPI
 		if end > len(ips) {
 			end = len(ips)
 		}
-		reqURL := e.ipIntelURL + "/ip-intel?ips=" + url.QueryEscape(strings.Join(ips[start:end], ","))
+		reqURL := sidecarURL + "/ip-intel?ips=" + url.QueryEscape(strings.Join(ips[start:end], ","))
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			continue
@@ -387,16 +471,17 @@ func (e *Enricher) lookupMissingIP(ctx context.Context, ip, abuseKey, vtKey stri
 		ReputationSource: "fallback",
 	}
 
+	sidecarURL := e.resolveIPIntelURL(ctx)
 	// If AbuseIPDB key is configured and live run, trigger sidecar edge proxy lookup & persist cache
-	if abuseKey != "" && e.ipIntelURL != "" {
+	if abuseKey != "" && sidecarURL != "" {
 		if liveIntel, ok := e.checkAbuseViaSidecar(ctx, ip, abuseKey); ok {
 			return liveIntel
 		}
 	}
 
 	// Flat ?ip=... lookup fallback for compatible sidecar mocks
-	if e.ipIntelURL != "" {
-		reqURL := e.ipIntelURL + "/ip-intel?ip=" + url.QueryEscape(ip)
+	if sidecarURL != "" {
+		reqURL := sidecarURL + "/ip-intel?ip=" + url.QueryEscape(ip)
 		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil); err == nil {
 			if resp, err := e.client.Do(req); err == nil {
 				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
@@ -492,8 +577,8 @@ func (e *Enricher) checkIPViaVirusTotal(ctx context.Context, ip, vtKey string) (
 		CacheHit:         false,
 	}
 
-	// Best-effort write-through cache to IP-Intel sidecar
-	if e.ipIntelURL != "" {
+	// Best-effort write-through cache to legacy IP-Intel sidecar
+	if sidecarURL := e.resolveIPIntelURL(ctx); sidecarURL != "" && !e.IsPlecopteraConfigured(ctx) {
 		cachePayload, _ := json.Marshal(map[string]any{
 			"ip":                ip,
 			"reputation_source": source,
@@ -502,7 +587,7 @@ func (e *Enricher) checkIPViaVirusTotal(ctx context.Context, ip, vtKey string) (
 			"asn":               asnStr,
 			"isp":               intel.ISP,
 		})
-		if cReq, cErr := http.NewRequestWithContext(ctx, http.MethodPost, e.ipIntelURL+"/ip-intel", bytes.NewReader(cachePayload)); cErr == nil {
+		if cReq, cErr := http.NewRequestWithContext(ctx, http.MethodPost, sidecarURL+"/ip-intel", bytes.NewReader(cachePayload)); cErr == nil {
 			cReq.Header.Set("Content-Type", "application/json")
 			if cResp, cDoErr := e.client.Do(cReq); cDoErr == nil {
 				_ = cResp.Body.Close()
@@ -512,7 +597,7 @@ func (e *Enricher) checkIPViaVirusTotal(ctx context.Context, ip, vtKey string) (
 	return intel, true
 }
 
-// EnrichHashes queries VirusTotal /files/{hash} for unique MD5/SHA1/SHA256 indicators.
+// EnrichHashes queries Plecoptera CTI first (CIRCL NSRL, MalwareBazaar, ThreatFox, VT) and falls back to VirusTotal /files/{hash}.
 func (e *Enricher) EnrichHashes(ctx context.Context, hashes []string) map[string]HashIntel {
 	out := make(map[string]HashIntel, len(hashes))
 	unique := make([]HashIntel, 0, len(hashes))
@@ -536,6 +621,32 @@ func (e *Enricher) EnrichHashes(ctx context.Context, hashes []string) map[string
 		return out
 	}
 
+	// 1. Plecoptera-first batch lookup
+	remaining := unique
+	if plecCfg := e.resolvePlecopteraConfig(ctx); plecCfg.IsConfigured() {
+		rawList := make([]string, 0, len(unique))
+		for _, it := range unique {
+			rawList = append(rawList, it.Hash)
+		}
+		plecMap, plecFailed := e.enrichHashesViaPlecoptera(ctx, plecCfg, rawList)
+		for h, hi := range plecMap {
+			out[h] = hi
+		}
+		if len(plecFailed) == 0 {
+			return out
+		}
+		failSet := make(map[string]struct{}, len(plecFailed))
+		for _, fh := range plecFailed {
+			failSet[fh] = struct{}{}
+		}
+		remaining = make([]HashIntel, 0, len(plecFailed))
+		for _, it := range unique {
+			if _, need := failSet[it.Hash]; need {
+				remaining = append(remaining, it)
+			}
+		}
+	}
+
 	var vtKey string
 	if e.vtKeyFn != nil {
 		vtKey = strings.TrimSpace(e.vtKeyFn(ctx))
@@ -549,7 +660,7 @@ func (e *Enricher) EnrichHashes(ctx context.Context, hashes []string) map[string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
-	for _, item := range unique {
+	for _, item := range remaining {
 		wg.Add(1)
 		go func(hi HashIntel) {
 			defer wg.Done()
@@ -625,12 +736,16 @@ func classifyHashType(h string) string {
 }
 
 func (e *Enricher) checkAbuseViaSidecar(ctx context.Context, ip, apiKey string) (IPIntel, bool) {
+	sidecarURL := e.resolveIPIntelURL(ctx)
+	if sidecarURL == "" {
+		return IPIntel{}, false
+	}
 	body, _ := json.Marshal(map[string]any{
 		"ip":           ip,
 		"apiKey":       apiKey,
 		"maxAgeInDays": 90,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.ipIntelURL+"/ip-intel/abuse-check", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sidecarURL+"/ip-intel/abuse-check", bytes.NewReader(body))
 	if err != nil {
 		return IPIntel{}, false
 	}
@@ -682,7 +797,7 @@ func (e *Enricher) checkAbuseViaSidecar(ctx context.Context, ip, apiKey string) 
 		"isp":               out.Data.ISP,
 		"reputation_json":   out.Data,
 	})
-	if cReq, cErr := http.NewRequestWithContext(ctx, http.MethodPost, e.ipIntelURL+"/ip-intel", bytes.NewReader(cachePayload)); cErr == nil {
+	if cReq, cErr := http.NewRequestWithContext(ctx, http.MethodPost, sidecarURL+"/ip-intel", bytes.NewReader(cachePayload)); cErr == nil {
 		cReq.Header.Set("Content-Type", "application/json")
 		if cResp, cDoErr := e.client.Do(cReq); cDoErr == nil {
 			_ = cResp.Body.Close()
@@ -691,24 +806,51 @@ func (e *Enricher) checkAbuseViaSidecar(ctx context.Context, ip, apiKey string) 
 	return intel, true
 }
 
-// EnrichCVEs resolves CVE summaries (deterministic mock in dry-run mode to keep staging offline-safe).
+// EnrichCVEs resolves CVE summaries via Plecoptera local KB first (NVD + KEV + EPSS + CWE),
+// falling back to direct NVD 2.0 when Plecoptera is unconfigured or unavailable.
 func (e *Enricher) EnrichCVEs(ctx context.Context, cves []string) map[string]CVEIntel {
 	out := make(map[string]CVEIntel, len(cves))
 	dry := e.isDry(ctx)
+	var normalized []string
+	seen := make(map[string]struct{}, len(cves))
 	for _, cve := range cves {
 		c := strings.ToUpper(strings.TrimSpace(cve))
 		if c == "" {
 			continue
 		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		seen[c] = struct{}{}
 		if dry {
 			out[c] = CVEIntel{
 				CVE:         c,
 				Severity:    "HIGH",
 				Score:       8.1,
 				Description: "Sandbox CVE enrichment placeholder (NVD lookup skipped in dry-run)",
+				Source:      "sandbox",
 			}
 			continue
 		}
+		normalized = append(normalized, c)
+	}
+	if dry || len(normalized) == 0 {
+		return out
+	}
+
+	remaining := normalized
+	if plecCfg := e.resolvePlecopteraConfig(ctx); plecCfg.IsConfigured() {
+		plecMap, plecFailed := e.enrichCVEsViaPlecoptera(ctx, plecCfg, normalized)
+		for cid, info := range plecMap {
+			out[cid] = info
+		}
+		remaining = plecFailed
+		if len(remaining) == 0 {
+			return out
+		}
+	}
+
+	for _, c := range remaining {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId="+url.QueryEscape(c), nil)
 		if err != nil {
 			continue
@@ -738,7 +880,7 @@ func (e *Enricher) EnrichCVEs(ctx context.Context, cves []string) map[string]CVE
 				}
 			}
 		}
-		out[c] = CVEIntel{CVE: c, Severity: "HIGH", Description: desc}
+		out[c] = CVEIntel{CVE: c, Severity: "HIGH", Description: desc, Source: "nvd"}
 	}
 	return out
 }

@@ -15,7 +15,9 @@ import (
 	"github.com/HETSHI-PLAY/diptera/internal/config"
 	"github.com/HETSHI-PLAY/diptera/internal/db"
 	"github.com/HETSHI-PLAY/diptera/internal/delivery"
+	"github.com/HETSHI-PLAY/diptera/internal/enrich"
 	"github.com/HETSHI-PLAY/diptera/internal/iris"
+	"github.com/HETSHI-PLAY/diptera/internal/secrets"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -44,6 +46,8 @@ type Checker struct {
 	cfg        config.Config
 	sandboxFn  func() bool
 	iris       *iris.Client
+	enricher   *enrich.Enricher
+	secrets    *secrets.Store
 	ollama     *ai.OllamaClient
 	oauth      *delivery.GoogleOAuthManager
 	httpClient *http.Client
@@ -70,6 +74,20 @@ func (c *Checker) SetSandboxResolver(fn func() bool) {
 func (c *Checker) SetIRISClient(ic *iris.Client) {
 	if c != nil {
 		c.iris = ic
+	}
+}
+
+// SetEnricher wires the Enricher for Plecoptera CTI connectivity checks.
+func (c *Checker) SetEnricher(e *enrich.Enricher) {
+	if c != nil {
+		c.enricher = e
+	}
+}
+
+// SetSecrets wires the encrypted secret store for non-secret EXISTS readiness checks.
+func (c *Checker) SetSecrets(s *secrets.Store) {
+	if c != nil {
+		c.secrets = s
 	}
 }
 
@@ -137,6 +155,7 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 	gotenbergURL := c.cfg.GotenbergURL
 	ipIntelURL := c.cfg.IPIntelURL
 	neuropteraURL := c.cfg.NeuropteraURL
+	plecopteraURL := c.cfg.PlecopteraAPIURL
 	irisBaseURL := c.cfg.IRISBaseURL
 	socIrisBaseURL := c.cfg.SOCIRISBaseURL
 	pocIrisBaseURL := c.cfg.POCIRISBaseURL
@@ -150,6 +169,7 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 				IPIntelURL              string `json:"ipIntelUrl"`
 				NeuropteraBaseURL       string `json:"neuropteraBaseUrl"`
 				LegacyNeuropetraBaseURL string `json:"neuropetraBaseUrl"`
+				PlecopteraAPIURL        string `json:"plecopteraApiUrl"`
 				IRISBaseURL             string `json:"irisBaseUrl"`
 				SOCIRISBaseURL          string `json:"socIrisBaseUrl"`
 				POCIRISBaseURL          string `json:"pocIrisBaseUrl"`
@@ -165,6 +185,9 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 					neuropteraURL = v
 				} else if v := strings.TrimRight(strings.TrimSpace(rt.LegacyNeuropetraBaseURL), "/"); v != "" {
 					neuropteraURL = v
+				}
+				if v := strings.TrimRight(strings.TrimSpace(rt.PlecopteraAPIURL), "/"); v != "" {
+					plecopteraURL = v
 				}
 				if v := strings.TrimRight(strings.TrimSpace(rt.IRISBaseURL), "/"); v != "" {
 					irisBaseURL = v
@@ -271,19 +294,54 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 		add(c.probeHTTP(ctx, "gotenberg", "Gotenberg PDF Engine", "integration", gotenbergURL, "/health", false))
 	}()
 
-	// 4. IP-Intel Sidecar (returns 404 JSON on unknown path /health when alive)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		add(c.probeHTTP(ctx, "ip_intel", "IP-Intel Sidecar (:8899)", "security", ipIntelURL, "/health", true))
-	}()
+	// 4. Plecoptera CTI (primary threat intelligence)
+	plecopteraReady := false
+	if strings.TrimSpace(plecopteraURL) != "" {
+		hasKey := strings.TrimSpace(c.cfg.PlecopteraAPIKey) != ""
+		if !hasKey && c.pool != nil {
+			var exists bool
+			if err := c.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM encrypted_secrets WHERE key = 'plecoptera_api_key')`).Scan(&exists); err == nil && exists {
+				hasKey = true
+			}
+		}
+		plecopteraReady = hasKey
+		wg.Add(1)
+		go func(rawURL string, keyReady bool) {
+			defer wg.Done()
+			base := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+			apiBase := base
+			if !strings.HasSuffix(strings.ToLower(apiBase), "/api/v1") {
+				apiBase += "/api/v1"
+			}
+			h := c.probeHTTP(ctx, "plecoptera", "Plecoptera CTI (:8000)", "security", apiBase, "/health", false)
+			if h.Status == "ok" && !keyReady {
+				h.Status = "degraded"
+				h.Details = "Service aktif; plecoptera_api_key belum diisi di Pengaturan -> Encrypted Secrets"
+			}
+			h.Target = base
+			add(h)
+		}(plecopteraURL, hasKey)
+	} else {
+		add(ServiceHealth{Service: "plecoptera", Label: "Plecoptera CTI (:8000)", Category: "security", Status: "unconfigured", Details: "Plecoptera API URL belum diatur"})
+	}
 
-	// 5. Neuroptera UI / API
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		add(c.probeHTTP(ctx, "neuroptera", "Neuroptera Threat Intel", "security", neuropteraURL, "/", false))
-	}()
+	// 4b. Legacy IP-Intel Sidecar (only probed if URL is set or Plecoptera is not active)
+	if strings.TrimSpace(ipIntelURL) != "" || !plecopteraReady {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			add(c.probeHTTP(ctx, "ip_intel", "IP-Intel Sidecar (:8899)", "security", ipIntelURL, "/health", true))
+		}()
+	}
+
+	// 5. Legacy Neuroptera UI / API (only probed if URL is set or Plecoptera is not active)
+	if strings.TrimSpace(neuropteraURL) != "" || !plecopteraReady {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			add(c.probeHTTP(ctx, "neuroptera", "Neuroptera Threat Intel", "security", neuropteraURL, "/", false))
+		}()
+	}
 
 	// 6. DFIR-IRIS (ASOC, SOC & POC separate instances)
 	for _, irisSpec := range []struct {

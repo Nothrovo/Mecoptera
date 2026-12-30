@@ -175,6 +175,13 @@ export interface MetaResponse {
   sandboxMode: boolean;
   neuropteraBaseUrl: string;
   ipIntelUrl: string;
+  plecopteraApiUrl?: string;
+  plecopteraAnalystEmail?: string;
+  plecopteraLookupMode?: string;
+  plecopteraIpSources?: string;
+  plecopteraHashSources?: string;
+  plecopteraCveSources?: string;
+  plecopteraConfigured?: boolean;
   gotenbergUrl: string;
   irisBaseUrl: string;
   socIrisBaseUrl?: string;
@@ -184,6 +191,17 @@ export interface MetaResponse {
   pocIrisApiVersion?: 'v2' | 'v3';
   gpuHosts: GpuHostSummary[];
   workspaces: WorkspaceSummary[];
+}
+
+export interface PlecopteraProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  serviceStatus?: string;
+  analystEmail?: string;
+  analystRole?: string;
+  activeProviders?: number;
+  totalProviders?: number;
+  error?: string;
 }
 
 export interface IrisProbeResult {
@@ -486,6 +504,23 @@ export interface ActorSearchResponse {
     isp: string;
     reputationSource: string;
     cacheHit: boolean;
+    verdict?: string;
+    confidence?: number;
+    isAllowlisted?: boolean;
+    sourcesUsed?: string[];
+    tags?: string[];
+    openPorts?: number[];
+    isTor?: boolean;
+    isScanner?: boolean;
+    providerFeeds?: Record<
+      string,
+      {
+        status: string;
+        verdictHint?: string;
+        summary?: string;
+        fields?: Record<string, unknown>;
+      }
+    >;
     attackTypes?: string[];
     mitreTactics?: string[];
     targetHosts?: string[];
@@ -730,6 +765,12 @@ export interface StudioOverviewResponse {
       ipIntelUrl?: string;
       neuropteraBaseUrl?: string;
       neuropetraBaseUrl?: string;
+      plecopteraApiUrl?: string;
+      plecopteraAnalystEmail?: string;
+      plecopteraLookupMode?: string;
+      plecopteraIpSources?: string;
+      plecopteraHashSources?: string;
+      plecopteraCveSources?: string;
       gotenbergUrl?: string;
       irisBaseUrl?: string;
       irisVerifyTls?: boolean;
@@ -1268,10 +1309,11 @@ export const retryManualEmail = (id: string) =>
 
 // ---------- Actor Search ----------
 
-export const searchActor = (params: { q: string; workspace?: string; tenant?: string }) => {
+export const searchActor = (params: { q: string; workspace?: string; tenant?: string; refresh?: boolean }) => {
   const sp = new URLSearchParams({ q: params.q });
   if (params.workspace && params.workspace !== 'all') sp.set('workspace', params.workspace);
   if (params.tenant && params.tenant !== 'all') sp.set('tenant', params.tenant);
+  if (params.refresh) sp.set('refresh', '1');
   return request<ActorSearchResponse>(`/api/actors/search?${sp.toString()}`);
 };
 export const searchActorsBatch = (params: { raw: string; workspace?: string; tenant?: string }) =>
@@ -1357,6 +1399,15 @@ export const testIrisConnection = (payload: {
   verifyTls?: boolean;
 }) =>
   request<IrisProbeResult>('/api/integrations/iris/test', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+export const testPlecopteraConnection = (payload: {
+  apiUrl?: string;
+  analystEmail?: string;
+  apiKey?: string;
+}) =>
+  request<PlecopteraProbeResult>('/api/integrations/plecoptera/test', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

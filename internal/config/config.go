@@ -31,9 +31,16 @@ type Config struct {
 	SandboxEnvSet   bool
 	A30OllamaURL    string
 	GTXOllamaURL    string
-	IPIntelURL      string
-	NeuropteraURL   string
-	GotenbergURL    string
+	IPIntelURL                 string
+	NeuropteraURL              string
+	PlecopteraAPIURL           string
+	PlecopteraAPIKey           string
+	PlecopteraAnalystEmail     string
+	PlecopteraLookupMode       string
+	PlecopteraIPSources        string
+	PlecopteraHashSources      string
+	PlecopteraCVESources       string
+	GotenbergURL               string
 	IRISBaseURL     string
 	SOCIRISBaseURL  string
 	POCIRISBaseURL  string
@@ -84,9 +91,16 @@ func Load() Config {
 		SandboxEnvSet:     hasEnv("SANDBOX_MODE"),
 		A30OllamaURL:      strings.TrimRight(envStr("A30_OLLAMA_URL", "http://localhost:11434"), "/"),
 		GTXOllamaURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("GTX_OLLAMA_URL")), "/"),
-		IPIntelURL:        strings.TrimRight(strings.TrimSpace(os.Getenv("IP_INTEL_URL")), "/"),
-		NeuropteraURL:     strings.TrimRight(envStr("NEUROPTERA_BASE_URL", strings.TrimSpace(os.Getenv("NEUROPETRA_BASE_URL"))), "/"),
-		GotenbergURL:      strings.TrimRight(envStr("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
+		IPIntelURL:                 strings.TrimRight(strings.TrimSpace(os.Getenv("IP_INTEL_URL")), "/"),
+		NeuropteraURL:              strings.TrimRight(envStr("NEUROPTERA_BASE_URL", strings.TrimSpace(os.Getenv("NEUROPETRA_BASE_URL"))), "/"),
+		PlecopteraAPIURL:           strings.TrimRight(strings.TrimSpace(os.Getenv("PLECOPTERA_API_URL")), "/"),
+		PlecopteraAPIKey:           strings.TrimSpace(os.Getenv("PLECOPTERA_API_KEY")),
+		PlecopteraAnalystEmail:     strings.TrimSpace(os.Getenv("PLECOPTERA_ANALYST_EMAIL")),
+		PlecopteraLookupMode:       envStr("PLECOPTERA_LOOKUP_MODE", "auto"),
+		PlecopteraIPSources:        envStr("PLECOPTERA_IP_SOURCES", "abuseipdb,ipapi_is,shodan_internetdb,virustotal"),
+		PlecopteraHashSources:      envStr("PLECOPTERA_HASH_SOURCES", "circl_hashlookup,malwarebazaar,threatfox,virustotal"),
+		PlecopteraCVESources:       envStr("PLECOPTERA_CVE_SOURCES", "nvd_cve,cisa_kev,first_epss,mitre_cwe"),
+		GotenbergURL:               strings.TrimRight(envStr("GOTENBERG_URL", "http://gotenberg:3000"), "/"),
 		IRISBaseURL:       strings.TrimRight(strings.TrimSpace(os.Getenv("ASOC_IRIS_BASE_URL")), "/"),
 		SOCIRISBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("SOC_IRIS_BASE_URL")), "/"),
 		POCIRISBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("POC_IRIS_BASE_URL")), "/"),

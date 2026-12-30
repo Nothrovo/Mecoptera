@@ -572,13 +572,17 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	var maxAbuseScore int
 	var cveMap map[string]enrich.CVEIntel
 	if isStageEnabled(stageEnabled, "enrich") {
+		enrichProvider := "legacy"
+		if w.enricher.IsPlecopteraConfigured(enrichCtx) {
+			enrichProvider = "plecoptera"
+		}
 		ipIntelMap, maxAbuseScore = w.enricher.EnrichIPs(enrichCtx, batch.SourceIPs)
 		if len(batch.FileHashes) > 0 {
 			hashIntelMap = w.enricher.EnrichHashes(enrichCtx, batch.FileHashes)
 		}
 		cveMap = w.enricher.EnrichCVEs(enrichCtx, batch.CVEs)
 		w.recordStep(ctx, run.ID, "enrich_intel", "ok", time.Since(startEnrich).Milliseconds(), "", "", 0,
-			map[string]any{"ipsCount": len(ipIntelMap), "hashesCount": len(hashIntelMap), "maxAbuseScore": maxAbuseScore, "cvesCount": len(cveMap)}, "", "enriched", "")
+			map[string]any{"provider": enrichProvider, "ipsCount": len(ipIntelMap), "hashesCount": len(hashIntelMap), "maxAbuseScore": maxAbuseScore, "cvesCount": len(cveMap)}, "", "enriched", "")
 	} else {
 		cveMap = map[string]enrich.CVEIntel{}
 		w.recordStep(ctx, run.ID, "enrich_intel", "skipped", 0, "", "", 0, nil, "", "Dinonaktifkan di Pipeline Studio", "")
@@ -604,8 +608,9 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	w.recordStep(ctx, run.ID, "classify_context", "ok", time.Since(startCls).Milliseconds(), "", "", 0,
 		map[string]any{"category": caseCtx.AlertCategory, "classification": caseCtx.Classification, "severity": caseCtx.Severity}, "", caseCtx.CaseName, "")
 
-	// Best-effort 2-way sync of new public IP telemetry into Neuroptera (:8899/ip-intel)
-	if !runDry && w.enricher != nil && len(batch.SourceIPs) > 0 {
+	// Best-effort 2-way sync of new public IP telemetry into legacy Neuroptera (:8899/ip-intel).
+	// Skipped automatically when Plecoptera CTI is configured (query-only).
+	if !runDry && w.enricher != nil && !w.enricher.IsPlecopteraConfigured(enrichCtx) && len(batch.SourceIPs) > 0 {
 		for _, sip := range batch.SourceIPs {
 			var hosts, eps []string
 			if caseCtx.Host != "" && caseCtx.Host != "-" {
@@ -2100,7 +2105,17 @@ func formatCVESummary(m map[string]enrich.CVEIntel) string {
 	}
 	parts := make([]string, 0, len(m))
 	for id, info := range m {
-		parts = append(parts, id+" ("+nonEmptyStr(info.Severity, "N/A")+"): "+truncateStr(info.Description, 140))
+		meta := nonEmptyStr(info.Severity, "N/A")
+		if info.Score > 0 {
+			meta += fmt.Sprintf(" %.1f", info.Score)
+		}
+		if info.InKEV {
+			meta += ", CISA KEV"
+		}
+		if info.EPSSScore > 0 {
+			meta += fmt.Sprintf(", EPSS %.1f%%", info.EPSSScore*100)
+		}
+		parts = append(parts, id+" ("+meta+"): "+truncateStr(info.Description, 140))
 	}
 	return strings.Join(parts, "; ")
 }
