@@ -1646,12 +1646,26 @@ export interface SocFeedBentoBlock {
   topPreview?: SocFeedTopPreview;
 }
 
+export interface SocFeedExcludeRule {
+  id: string;
+  workspace: string;
+  tenantId: string;
+  name: string;
+  dql: string;
+  enabled: boolean;
+  createdBy?: string;
+  updatedAt?: string;
+}
+
 export interface SocFeedOverviewResponse {
   ok: boolean;
   workspace: string;
   totalRawAlerts: number;
   totalClusters: number;
   noiseReductionPct: number;
+  excludedCount?: number;
+  dataSource?: 'cache_24h' | 'live_api' | string;
+  liveTruncated?: boolean;
   priorityCounts: Record<string, number>;
   tenants: string[];
   blocks: SocFeedBentoBlock[];
@@ -1691,12 +1705,17 @@ export interface SocFeedClusterItem {
   windowEnd?: string;
   alreadyPromoted: boolean;
   promotion?: SocFeedPromotionInfo;
+  excluded?: boolean;
+  excludedBy?: string[];
 }
 
 export interface SocFeedClusterListResponse {
   ok: boolean;
   workspace: string;
   total: number;
+  excludedCount?: number;
+  dataSource?: 'cache_24h' | 'live_api' | string;
+  liveTruncated?: boolean;
   limit: number;
   offset: number;
   items: SocFeedClusterItem[];
@@ -1798,6 +1817,7 @@ export const getSocFeedOverview = (
     target?: string;
     activity?: string;
     minEvents?: string | number;
+    includeExcluded?: boolean;
   } = {},
 ) => {
   const sp = new URLSearchParams();
@@ -1817,6 +1837,7 @@ export const getSocFeedOverview = (
   if (params.target) sp.set('target', params.target);
   if (params.activity) sp.set('activity', params.activity);
   if (params.minEvents !== undefined && String(params.minEvents).trim() !== '') sp.set('minEvents', String(params.minEvents));
+  if (params.includeExcluded) sp.set('includeExcluded', '1');
   const qs = sp.toString();
   return request<SocFeedOverviewResponse>(`/api/soc-feed/overview${qs ? `?${qs}` : ''}`);
 };
@@ -1841,6 +1862,7 @@ export const getSocFeedClusters = (
     target?: string;
     activity?: string;
     minEvents?: string | number;
+    includeExcluded?: boolean;
     sortBy?: string;
     sortDir?: string;
     limit?: number;
@@ -1866,12 +1888,24 @@ export const getSocFeedClusters = (
   if (params.target) sp.set('target', params.target);
   if (params.activity) sp.set('activity', params.activity);
   if (params.minEvents !== undefined && String(params.minEvents).trim() !== '') sp.set('minEvents', String(params.minEvents));
+  if (params.includeExcluded) sp.set('includeExcluded', '1');
   if (params.sortBy) sp.set('sortBy', params.sortBy);
   if (params.sortDir) sp.set('sortDir', params.sortDir);
   sp.set('limit', String(params.limit ?? 50));
   sp.set('offset', String(params.offset ?? 0));
   return request<SocFeedClusterListResponse>(`/api/soc-feed/clusters?${sp.toString()}`);
 };
+
+export const getSocFeedExcludes = (workspace: string) =>
+  request<{ ok: boolean; rules: SocFeedExcludeRule[] }>(
+    `/api/soc-feed/excludes?workspace=${encodeURIComponent(workspace)}`,
+  );
+
+export const saveSocFeedExcludes = (workspace: string, rules: SocFeedExcludeRule[]) =>
+  request<{ ok: boolean; rules: SocFeedExcludeRule[] }>('/api/soc-feed/excludes', {
+    method: 'PUT',
+    body: JSON.stringify({ workspace, rules }),
+  });
 
 export const getSocFeedClusterRaw = (id: string, limit = 50, offset = 0) =>
   request<SocFeedRawResponse>(

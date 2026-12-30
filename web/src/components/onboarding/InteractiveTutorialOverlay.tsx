@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, CheckCircle2, Play, RotateCcw, Sparkles, X, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../lib/i18n';
 import type { NavKey } from '../layout/Sidebar';
 import {
@@ -31,69 +31,84 @@ export interface InteractiveTutorialOverlayProps {
 
 const PAD = 8;
 
-function computeDialogStyle(rect: SpotlightRect | null, vw: number, vh: number): React.CSSProperties {
-  const cardW = Math.min(440, Math.max(280, vw - 24));
-  if (!rect || vw < 768) {
-    // On mobile or centered welcome step, dock cleanly near the bottom without covering the top spotlight.
-    if (!rect) {
-      return {
-        position: 'fixed',
-        left: '50%',
-        top: '50%',
-        transform: 'translate(-50%, -50%)',
-        width: cardW,
-        maxWidth: 'calc(100vw - 24px)',
-      };
-    }
-    const targetInLowerHalf = rect.top + rect.height / 2 > vh * 0.52;
+function computeDialogStyle(
+  rect: SpotlightRect | null,
+  vw: number,
+  vh: number,
+  cardH: number,
+): React.CSSProperties {
+  const margin = 16;
+  const cardW = Math.min(440, Math.max(280, vw - margin * 2));
+  const maxH = Math.max(220, vh - margin * 2);
+  const clampedH = Math.min(Math.max(cardH || 360, 180), maxH);
+  const clampTop = (desired: number) => Math.min(Math.max(margin, desired), Math.max(margin, vh - clampedH - margin));
+  const clampLeft = (desired: number) => Math.min(Math.max(margin, desired), Math.max(margin, vw - cardW - margin));
+
+  const base: React.CSSProperties = {
+    position: 'fixed',
+    width: cardW,
+    maxWidth: `calc(100vw - ${margin * 2}px)`,
+    maxHeight: `calc(100dvh - ${margin * 2}px)`,
+    overflowY: 'auto',
+  };
+
+  if (!rect) {
     return {
-      position: 'fixed',
-      left: '50%',
-      transform: 'translateX(-50%)',
-      width: cardW,
-      maxWidth: 'calc(100vw - 24px)',
-      ...(targetInLowerHalf ? { top: 16 } : { bottom: 16 }),
+      ...base,
+      left: clampLeft((vw - cardW) / 2),
+      top: clampTop((vh - clampedH) / 2),
     };
   }
 
-  // Desktop: place beside the spotlight when possible (great for Sidebar items!), else top/bottom.
+  if (vw < 768) {
+    const targetInLowerHalf = rect.top + rect.height / 2 > vh * 0.52;
+    return {
+      ...base,
+      left: clampLeft((vw - cardW) / 2),
+      top: targetInLowerHalf ? margin : clampTop(vh - clampedH - margin),
+    };
+  }
+
+  // Desktop: prefer beside the spotlight (ideal for Sidebar items).
   const spaceRight = vw - (rect.left + rect.width);
   const spaceLeft = rect.left;
-  const estH = 300;
-
   if (spaceRight >= cardW + 28) {
-    const top = Math.min(Math.max(16, rect.top - 24), vh - estH - 16);
     return {
-      position: 'fixed',
-      left: rect.left + rect.width + 20,
-      top,
-      width: cardW,
+      ...base,
+      left: clampLeft(rect.left + rect.width + 20),
+      top: clampTop(rect.top - 24),
     };
   }
   if (spaceLeft >= cardW + 28) {
-    const top = Math.min(Math.max(16, rect.top - 24), vh - estH - 16);
     return {
-      position: 'fixed',
-      left: rect.left - cardW - 20,
-      top,
-      width: cardW,
+      ...base,
+      left: clampLeft(rect.left - cardW - 20),
+      top: clampTop(rect.top - 24),
     };
   }
+
+  // Tall full-width target (e.g. Bento grid): pick whichever vertical side fits best,
+  // or dock cleanly at top-right / bottom-right strictly inside viewport bounds.
   const spaceBelow = vh - (rect.top + rect.height);
-  const left = Math.min(Math.max(16, rect.left), vw - cardW - 16);
-  if (spaceBelow >= estH + 24) {
+  const spaceAbove = rect.top;
+  if (spaceBelow >= clampedH + 24) {
     return {
-      position: 'fixed',
-      left,
-      top: rect.top + rect.height + 16,
-      width: cardW,
+      ...base,
+      left: clampLeft(rect.left),
+      top: clampTop(rect.top + rect.height + 16),
+    };
+  }
+  if (spaceAbove >= clampedH + 24) {
+    return {
+      ...base,
+      left: clampLeft(rect.left),
+      top: clampTop(rect.top - clampedH - 16),
     };
   }
   return {
-    position: 'fixed',
-    left,
-    bottom: Math.max(16, vh - rect.top + 16),
-    width: cardW,
+    ...base,
+    left: clampLeft(vw - cardW - 24),
+    top: clampTop(vh - clampedH - 24),
   };
 }
 
@@ -123,8 +138,24 @@ export function InteractiveTutorialOverlay({
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
   const [replayNonce, setReplayNonce] = useState(0);
+  const [cardHeight, setCardHeight] = useState(380);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const targetElRef = useRef<HTMLElement | null>(null);
   const completedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!open || !cardRef.current) return;
+    const el = cardRef.current;
+    const updateH = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) setCardHeight(Math.round(h));
+    };
+    updateH();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateH);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, phase, stepIdx, quizIdx, selectedOption]);
 
   const currentStep = steps[stepIdx] ?? steps[0];
   const currentQuestion = quiz[quizIdx] ?? quiz[0];
@@ -315,7 +346,7 @@ export function InteractiveTutorialOverlay({
 
   const isLastStep = stepIdx === steps.length - 1;
   const showCutout = phase === 'tour' && rect !== null;
-  const dialogStyle = computeDialogStyle(showCutout ? rect : null, viewport.w, viewport.h);
+  const dialogStyle = computeDialogStyle(showCutout ? rect : null, viewport.w, viewport.h, cardHeight);
 
   // Choose active Femme sprite & idle across tour/quiz/result.
   let spriteKey: FemmeSpriteKey = currentStep.spriteKey;
@@ -429,6 +460,7 @@ export function InteractiveTutorialOverlay({
 
       {/* Game-style dialogue card */}
       <div
+        ref={cardRef}
         style={dialogStyle}
         className="z-[72] rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl p-4 sm:p-5 space-y-3.5 text-[var(--text)] about-stage-enter"
       >

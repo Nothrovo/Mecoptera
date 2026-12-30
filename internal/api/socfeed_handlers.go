@@ -278,31 +278,208 @@ func parseOptionalInt64(raw string) *int64 {
 	return &n
 }
 
+func parseOptionalBool(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return s == "1" || s == "true" || s == "yes"
+}
+
+func sharedHistoricalCache(deps Dependencies) *socfeed.HistoricalCache {
+	if deps.SocFeedSyncer != nil {
+		return deps.SocFeedSyncer.HistoricalCache()
+	}
+	return nil
+}
+
+func lookupClusterWithFallback(ctx context.Context, deps Dependencies, aggID string) (*socfeed.ClusterRecord, error) {
+	cluster, err := socfeed.GetClusterByID(ctx, deps.Pool, aggID)
+	if err != nil {
+		return nil, err
+	}
+	if cluster != nil {
+		return cluster, nil
+	}
+	if deps.SocFeedSyncer != nil {
+		if hist := deps.SocFeedSyncer.LookupHistoricalCluster(aggID); hist != nil {
+			return hist, nil
+		}
+	}
+	return nil, nil
+}
+
+func handleSocFeedListExcludes(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) {
+			return
+		}
+		rules, err := socfeed.LoadExcludeRules(r.Context(), deps.Pool)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		ws := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("workspace")))
+		if ws != "" && ws != "all" {
+			ws = db.NormalizeWorkspace(ws)
+			filtered := make([]socfeed.ExcludeRule, 0, len(rules))
+			for _, rule := range rules {
+				rw := strings.ToLower(strings.TrimSpace(rule.Workspace))
+				if rw == "" || rw == "all" || rw == ws {
+					filtered = append(filtered, rule)
+				}
+			}
+			rules = filtered
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"rules": rules,
+		})
+	}
+}
+
+func handleSocFeedSaveExcludes(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireDB(deps, w) {
+			return
+		}
+		var req struct {
+			Workspace string                `json:"workspace"`
+			Rules     []socfeed.ExcludeRule `json:"rules"`
+		}
+		if err := decodeJSON(w, r, &req, defaultMaxBodyBytes); err != nil {
+			writeError(w, err)
+			return
+		}
+		// Validate every incoming rule DQL before merging & saving.
+		for i, rule := range req.Rules {
+			if _, err := socfeed.ParseDQL(rule.DQL); err != nil {
+				label := strings.TrimSpace(rule.Name)
+				if label == "" {
+					label = "#" + strconv.Itoa(i+1)
+				}
+				writeError(w, &auth.APIError{
+					Status:  http.StatusBadRequest,
+					Message: "Sintaks DQL tidak valid pada rule " + label + ": " + err.Error(),
+				})
+				return
+			}
+		}
+
+		user := auth.UserFromContext(r.Context())
+		wsFilter := strings.ToLower(strings.TrimSpace(req.Workspace))
+		var finalRules []socfeed.ExcludeRule
+		if wsFilter != "" && wsFilter != "all" {
+			wsFilter = db.NormalizeWorkspace(wsFilter)
+			existing, err := socfeed.LoadExcludeRules(r.Context(), deps.Pool)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			for _, old := range existing {
+				ow := strings.ToLower(strings.TrimSpace(old.Workspace))
+				if ow != wsFilter && ow != "all" {
+					finalRules = append(finalRules, old)
+				}
+			}
+			for _, incoming := range req.Rules {
+				if strings.ToLower(strings.TrimSpace(incoming.Workspace)) != "all" {
+					incoming.Workspace = wsFilter
+				}
+				finalRules = append(finalRules, incoming)
+			}
+		} else {
+			finalRules = req.Rules
+		}
+
+		if err := socfeed.SaveExcludeRules(r.Context(), deps.Pool, finalRules, user.DisplayName); err != nil {
+			writeError(w, &auth.APIError{Status: http.StatusBadRequest, Message: err.Error()})
+			return
+		}
+		if deps.Audit != nil {
+			_ = deps.Audit.Record(r.Context(), audit.Entry{
+				ActorID:      user.ID,
+				ActorName:    user.DisplayName,
+				Action:       "soc_feed.excludes_updated",
+				ResourceType: "pipeline_config",
+				ResourceID:   socfeed.ExcludeRulesConfigKey,
+				After: map[string]any{
+					"workspace": wsFilter,
+					"count":     len(req.Rules),
+				},
+				IPAddress: clientIP(r, deps.Config.TrustProxy),
+			})
+		}
+		if deps.SSE != nil {
+			deps.SSE.Publish("soc_feed.updated", map[string]any{"excludesUpdated": true})
+		}
+		saved, err := socfeed.LoadExcludeRules(r.Context(), deps.Pool)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if wsFilter != "" && wsFilter != "all" {
+			filtered := make([]socfeed.ExcludeRule, 0, len(saved))
+			for _, rule := range saved {
+				rw := strings.ToLower(strings.TrimSpace(rule.Workspace))
+				if rw == "" || rw == "all" || rw == wsFilter {
+					filtered = append(filtered, rule)
+				}
+			}
+			saved = filtered
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"rules": saved,
+		})
+	}
+}
+
 func handleSocFeedOverview(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireDB(deps, w) {
 			return
 		}
 		q := r.URL.Query()
+		fromTime := parseOptionalSocFeedTime(q.Get("from"), false)
+		toTime := parseOptionalSocFeedTime(q.Get("to"), true)
+		rng := q.Get("range")
+		filter := socfeed.OverviewFilter{
+			Workspace:       q.Get("workspace"),
+			Tenant:          q.Get("tenant"),
+			Priority:        q.Get("priority"),
+			Status:          q.Get("status"),
+			Range:           rng,
+			From:            fromTime,
+			To:              toTime,
+			Search:          q.Get("search"),
+			MinLevel:        parseOptionalInt(q.Get("minLevel")),
+			MaxLevel:        parseOptionalInt(q.Get("maxLevel")),
+			RuleID:          q.Get("ruleId"),
+			RuleDesc:        q.Get("ruleDesc"),
+			Actor:           q.Get("actor"),
+			Target:          q.Get("target"),
+			Activity:        q.Get("activity"),
+			MinEvents:       parseOptionalInt64(q.Get("minEvents")),
+			IncludeExcluded: parseOptionalBool(q.Get("includeExcluded")),
+		}
+		excludeRules, _ := socfeed.LoadExcludeRules(r.Context(), deps.Pool)
+		syncStatus := currentSocFeedStatus(r.Context(), deps)
+
+		if socfeed.NeedsLiveHistoricalQuery(rng, fromTime, toTime) {
+			cfgSecret := socfeed.LoadConfig(r.Context(), deps.Pool, deps.Secrets, deps.Config, true)
+			if strings.TrimSpace(cfgSecret.BaseURL) != "" && strings.TrimSpace(cfgSecret.APIKey) != "" {
+				if client, err := socfeed.NewClient(cfgSecret); err == nil {
+					resp, err := socfeed.QueryOverviewLive(r.Context(), client, sharedHistoricalCache(deps), cfgSecret, filter, excludeRules, syncStatus)
+					if err != nil {
+						writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+						return
+					}
+					writeJSON(w, http.StatusOK, resp)
+					return
+				}
+			}
+		}
+
 		cfg := socfeed.LoadConfig(r.Context(), deps.Pool, deps.Secrets, deps.Config, false)
-		resp, err := socfeed.QueryOverview(r.Context(), deps.Pool, cfg, socfeed.OverviewFilter{
-			Workspace: q.Get("workspace"),
-			Tenant:    q.Get("tenant"),
-			Priority:  q.Get("priority"),
-			Status:    q.Get("status"),
-			Range:     q.Get("range"),
-			From:      parseOptionalSocFeedTime(q.Get("from"), false),
-			To:        parseOptionalSocFeedTime(q.Get("to"), true),
-			Search:    q.Get("search"),
-			MinLevel:  parseOptionalInt(q.Get("minLevel")),
-			MaxLevel:  parseOptionalInt(q.Get("maxLevel")),
-			RuleID:    q.Get("ruleId"),
-			RuleDesc:  q.Get("ruleDesc"),
-			Actor:     q.Get("actor"),
-			Target:    q.Get("target"),
-			Activity:  q.Get("activity"),
-			MinEvents: parseOptionalInt64(q.Get("minEvents")),
-		}, currentSocFeedStatus(r.Context(), deps))
+		resp, err := socfeed.QueryOverview(r.Context(), deps.Pool, cfg, filter, syncStatus, excludeRules...)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -319,31 +496,53 @@ func handleSocFeedClusters(deps Dependencies) http.HandlerFunc {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		offset, _ := strconv.Atoi(q.Get("offset"))
+		fromTime := parseOptionalSocFeedTime(q.Get("from"), false)
+		toTime := parseOptionalSocFeedTime(q.Get("to"), true)
+		rng := q.Get("range")
+		filter := socfeed.ClusterFilter{
+			Workspace:       q.Get("workspace"),
+			Block:           q.Get("block"),
+			Category:        q.Get("category"),
+			Tenant:          q.Get("tenant"),
+			Priority:        q.Get("priority"),
+			Status:          q.Get("status"),
+			Range:           rng,
+			From:            fromTime,
+			To:              toTime,
+			Search:          q.Get("search"),
+			MinLevel:        parseOptionalInt(q.Get("minLevel")),
+			MaxLevel:        parseOptionalInt(q.Get("maxLevel")),
+			RuleID:          q.Get("ruleId"),
+			RuleDesc:        q.Get("ruleDesc"),
+			Actor:           q.Get("actor"),
+			Target:          q.Get("target"),
+			Activity:        q.Get("activity"),
+			MinEvents:       parseOptionalInt64(q.Get("minEvents")),
+			IncludeExcluded: parseOptionalBool(q.Get("includeExcluded")),
+			SortBy:          q.Get("sortBy"),
+			SortDir:         q.Get("sortDir"),
+			Limit:           limit,
+			Offset:          offset,
+		}
+		excludeRules, _ := socfeed.LoadExcludeRules(r.Context(), deps.Pool)
+
+		if socfeed.NeedsLiveHistoricalQuery(rng, fromTime, toTime) {
+			cfgSecret := socfeed.LoadConfig(r.Context(), deps.Pool, deps.Secrets, deps.Config, true)
+			if strings.TrimSpace(cfgSecret.BaseURL) != "" && strings.TrimSpace(cfgSecret.APIKey) != "" {
+				if client, err := socfeed.NewClient(cfgSecret); err == nil {
+					resp, err := socfeed.QueryClustersLive(r.Context(), deps.Pool, client, sharedHistoricalCache(deps), cfgSecret, filter, excludeRules)
+					if err != nil {
+						writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+						return
+					}
+					writeJSON(w, http.StatusOK, resp)
+					return
+				}
+			}
+		}
+
 		cfg := socfeed.LoadConfig(r.Context(), deps.Pool, deps.Secrets, deps.Config, false)
-		resp, err := socfeed.QueryClusters(r.Context(), deps.Pool, cfg, socfeed.ClusterFilter{
-			Workspace: q.Get("workspace"),
-			Block:     q.Get("block"),
-			Category:  q.Get("category"),
-			Tenant:    q.Get("tenant"),
-			Priority:  q.Get("priority"),
-			Status:    q.Get("status"),
-			Range:     q.Get("range"),
-			From:      parseOptionalSocFeedTime(q.Get("from"), false),
-			To:        parseOptionalSocFeedTime(q.Get("to"), true),
-			Search:    q.Get("search"),
-			MinLevel:  parseOptionalInt(q.Get("minLevel")),
-			MaxLevel:  parseOptionalInt(q.Get("maxLevel")),
-			RuleID:    q.Get("ruleId"),
-			RuleDesc:  q.Get("ruleDesc"),
-			Actor:     q.Get("actor"),
-			Target:    q.Get("target"),
-			Activity:  q.Get("activity"),
-			MinEvents: parseOptionalInt64(q.Get("minEvents")),
-			SortBy:    q.Get("sortBy"),
-			SortDir:   q.Get("sortDir"),
-			Limit:     limit,
-			Offset:    offset,
-		})
+		resp, err := socfeed.QueryClusters(r.Context(), deps.Pool, cfg, filter, excludeRules...)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -376,13 +575,13 @@ func handleSocFeedClusterRaw(deps Dependencies) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		cluster, err := socfeed.GetClusterByID(r.Context(), deps.Pool, aggID)
+		cluster, err := lookupClusterWithFallback(r.Context(), deps, aggID)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		if deps.Pool != nil && cluster == nil {
-			writeError(w, &auth.APIError{Status: http.StatusNotFound, Message: "Cluster tidak ditemukan di cache lokal"})
+			writeError(w, &auth.APIError{Status: http.StatusNotFound, Message: "Cluster tidak ditemukan di cache lokal maupun riwayat API"})
 			return
 		}
 		if wsRaw := strings.TrimSpace(r.URL.Query().Get("workspace")); wsRaw != "" && cluster != nil {
@@ -503,7 +702,7 @@ func handleSocFeedPromote(deps Dependencies) http.HandlerFunc {
 				}
 			}
 
-			cluster, err := socfeed.GetClusterByID(r.Context(), deps.Pool, cid)
+			cluster, err := lookupClusterWithFallback(r.Context(), deps, cid)
 			if err != nil {
 				out.FailedCount++
 				out.Items = append(out.Items, socfeed.PromoteItemOutcome{ClusterID: cid, Status: "error", Error: "Gagal membaca cache cluster"})
@@ -511,7 +710,7 @@ func handleSocFeedPromote(deps Dependencies) http.HandlerFunc {
 			}
 			if cluster == nil {
 				out.FailedCount++
-				out.Items = append(out.Items, socfeed.PromoteItemOutcome{ClusterID: cid, Status: "error", Error: "Cluster tidak ditemukan di cache lokal"})
+				out.Items = append(out.Items, socfeed.PromoteItemOutcome{ClusterID: cid, Status: "error", Error: "Cluster tidak ditemukan di cache lokal maupun riwayat API"})
 				continue
 			}
 

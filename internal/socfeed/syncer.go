@@ -21,6 +21,7 @@ const (
 	maxSyncPassDuration    = 12 * time.Second
 	maxManualCatchupPasses = 40
 	dedupPageSize          = 200
+	purgeInterval          = 5 * time.Minute
 )
 
 // Syncer runs background incremental keyset polling against DEDUP-01 (/api/v1/export/dedup).
@@ -30,19 +31,21 @@ type Syncer struct {
 	envCfg  config.Config
 	sse     *sse.Hub
 	console *console.RingBuffer
+	hist    *HistoricalCache
 
 	kickCh    chan struct{}
 	catchupCh chan struct{}
 	stopCh    chan struct{}
 	wg        sync.WaitGroup
 
-	mu         sync.RWMutex
-	status     SyncStatus
-	cancelPass context.CancelFunc
-	syncMu     sync.Mutex
+	mu          sync.RWMutex
+	status      SyncStatus
+	lastPurgeAt time.Time
+	cancelPass  context.CancelFunc
+	syncMu      sync.Mutex
 }
 
-// NewSyncer creates a background SOC Feed syncer.
+// NewSyncer creates a background SOC Feed syncer with a 24h rolling retention cache and RAM historical cache.
 func NewSyncer(pool *pgxpool.Pool, secretStore *secrets.Store, envCfg config.Config, sseHub *sse.Hub, ring *console.RingBuffer) *Syncer {
 	return &Syncer{
 		pool:      pool,
@@ -50,9 +53,54 @@ func NewSyncer(pool *pgxpool.Pool, secretStore *secrets.Store, envCfg config.Con
 		envCfg:    envCfg,
 		sse:       sseHub,
 		console:   ring,
+		hist:      NewHistoricalCache(),
 		kickCh:    make(chan struct{}, 1),
 		catchupCh: make(chan struct{}, 1),
 		stopCh:    make(chan struct{}, 1),
+	}
+}
+
+// HistoricalCache returns the shared bounded RAM cache used for on-demand >24h upstream queries.
+func (s *Syncer) HistoricalCache() *HistoricalCache {
+	if s == nil {
+		return nil
+	}
+	return s.hist
+}
+
+// LookupHistoricalCluster returns a cluster cached briefly in RAM from a >24h live query.
+func (s *Syncer) LookupHistoricalCluster(aggID string) *ClusterRecord {
+	if s == nil || s.hist == nil {
+		return nil
+	}
+	return s.hist.LookupCluster(aggID)
+}
+
+func (s *Syncer) maybePurgeExpired(ctx context.Context, force bool) {
+	if s.pool == nil {
+		return
+	}
+	s.mu.RLock()
+	last := s.lastPurgeAt
+	s.mu.RUnlock()
+	if !force && !last.IsZero() && time.Since(last) < purgeInterval {
+		return
+	}
+	deleted, err := PurgeExpiredClusters(ctx, s.pool, DefaultRetentionHours*time.Hour)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[WARN] socfeed 24h retention purge failed: %v", err)
+		}
+		return
+	}
+	s.mu.Lock()
+	s.lastPurgeAt = time.Now().UTC()
+	s.mu.Unlock()
+	if deleted > 0 {
+		log.Printf("[INFO] socfeed purged %d expired dedup clusters (>%dh)", deleted, DefaultRetentionHours)
+		if s.console != nil {
+			s.console.Log("info", "socfeed", "Purged expired dedup clusters (>24h)", map[string]any{"deleted": deleted})
+		}
 	}
 }
 
@@ -68,7 +116,9 @@ func (s *Syncer) Start(ctx context.Context) {
 		}
 
 		manualCatchupRemaining := 0
+		s.maybePurgeExpired(ctx, true)
 		for {
+			s.maybePurgeExpired(ctx, false)
 			cfg := LoadConfig(ctx, s.pool, s.secrets, s.envCfg, true)
 			s.setConfigStatus(cfg)
 
@@ -258,6 +308,7 @@ func (s *Syncer) SyncNow(ctx context.Context) (SyncStatus, error) {
 	}()
 
 	dedupCount, schemaVer, hasMore, cursorSince, dedupErr := s.syncDedup(passCtx, client, cfg)
+	s.maybePurgeExpired(ctx, false)
 
 	s.mu.Lock()
 	if schemaVer != "" {
@@ -329,13 +380,22 @@ func (s *Syncer) syncDedup(ctx context.Context, client *Client, cfg Config) (int
 	if err != nil {
 		return 0, "", false, nil, err
 	}
+	cutoff := time.Now().UTC().Add(-DefaultRetentionHours * time.Hour)
 	since := ""
 	afterID := ""
 	if cur != nil && cur.LastSince != nil {
-		since = cur.LastSince.UTC().Format(time.RFC3339Nano)
-		afterID = cur.LastAfterID
+		if cur.LastSince.Before(cutoff) {
+			since = cutoff.Format(time.RFC3339)
+			afterID = ""
+		} else {
+			since = cur.LastSince.UTC().Format(time.RFC3339Nano)
+			afterID = cur.LastAfterID
+		}
 	} else {
 		lookback := ClampLookbackHours(cfg.InitialLookbackHours)
+		if lookback > DefaultRetentionHours {
+			lookback = DefaultRetentionHours
+		}
 		since = time.Now().UTC().Add(-time.Duration(lookback) * time.Hour).Format(time.RFC3339)
 	}
 
@@ -377,6 +437,9 @@ func (s *Syncer) syncDedup(ctx context.Context, client *Client, cfg Config) (int
 		records := make([]ClusterRecord, 0, len(resp.Items))
 		for _, raw := range resp.Items {
 			if rec, ok := ExtractClusterRecord(raw); ok {
+				if recordEffectiveTime(rec).Before(cutoff) {
+					continue
+				}
 				records = append(records, rec)
 			}
 		}

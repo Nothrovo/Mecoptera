@@ -8,8 +8,26 @@ import (
 // ConfigKey is the pipeline_configs key storing SOC Feed settings.
 const ConfigKey = "soc_feed_config"
 
+// ExcludeRulesConfigKey is the pipeline_configs key storing modular per-tenant DQL exclude rules.
+const ExcludeRulesConfigKey = "soc_feed_exclude_rules"
+
+// DefaultRetentionHours bounds how long dedup clusters are retained in Core DB.
+const DefaultRetentionHours = 24
+
 // SecretKeyAPIKey is the encrypted_secrets key storing the Export API key.
 const SecretKeyAPIKey = "soc_feed_api_key"
+
+// ExcludeRule defines a modular DQL exclude rule scoped to a workspace and tenant (or "*" for all).
+type ExcludeRule struct {
+	ID        string    `json:"id"`
+	Workspace string    `json:"workspace"` // "asoc" | "soc" | "poc" | "all"
+	TenantID  string    `json:"tenantId"`  // specific tenant ID or "*"
+	Name      string    `json:"name"`
+	DQL       string    `json:"dql"`
+	Enabled   bool      `json:"enabled"`
+	CreatedBy string    `json:"createdBy,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
 
 // DefaultInitialLookbackHours bounds initial sync when no cursor exists yet.
 const DefaultInitialLookbackHours = 24
@@ -193,22 +211,23 @@ type SyncStatus struct {
 
 // OverviewFilter specifies filters for GET /api/soc-feed/overview.
 type OverviewFilter struct {
-	Workspace string
-	Tenant    string
-	Priority  string
-	Status    string // active_no_fp | all
-	Range     string // 24h | 7d | 30d | all
-	From      *time.Time
-	To        *time.Time
-	Search    string
-	MinLevel  *int
-	MaxLevel  *int
-	RuleID    string
-	RuleDesc  string
-	Actor     string
-	Target    string
-	Activity  string
-	MinEvents *int64
+	Workspace       string
+	Tenant          string
+	Priority        string
+	Status          string // active_no_fp | all
+	Range           string // 24h | 7d | 30d | all
+	From            *time.Time
+	To              *time.Time
+	Search          string
+	MinLevel        *int
+	MaxLevel        *int
+	RuleID          string
+	RuleDesc        string
+	Actor           string
+	Target          string
+	Activity        string
+	MinEvents       *int64
+	IncludeExcluded bool
 }
 
 // OverviewResponse is returned by GET /api/soc-feed/overview.
@@ -218,6 +237,9 @@ type OverviewResponse struct {
 	TotalRawAlerts    int64               `json:"totalRawAlerts"`
 	TotalClusters     int64               `json:"totalClusters"`
 	NoiseReductionPct float64             `json:"noiseReductionPct"`
+	ExcludedCount     int64               `json:"excludedCount"`
+	DataSource        string              `json:"dataSource,omitempty"`
+	LiveTruncated     bool                `json:"liveTruncated,omitempty"`
 	PriorityCounts    map[string]int64    `json:"priorityCounts"`
 	Tenants           []string            `json:"tenants"`
 	Blocks            []BentoBlockSummary `json:"blocks"`
@@ -226,28 +248,29 @@ type OverviewResponse struct {
 
 // ClusterFilter specifies filters for GET /api/soc-feed/clusters.
 type ClusterFilter struct {
-	Workspace string
-	Block     string
-	Category  string
-	Tenant    string
-	Priority  string
-	Status    string // active_no_fp | all
-	Range     string // 24h | 7d | 30d | all
-	From      *time.Time
-	To        *time.Time
-	Search    string
-	MinLevel  *int
-	MaxLevel  *int
-	RuleID    string
-	RuleDesc  string
-	Actor     string
-	Target    string
-	Activity  string
-	MinEvents *int64
-	SortBy    string // window | level | events | tenant | rule_id
-	SortDir   string // asc | desc
-	Limit     int
-	Offset    int
+	Workspace       string
+	Block           string
+	Category        string
+	Tenant          string
+	Priority        string
+	Status          string // active_no_fp | all
+	Range           string // 24h | 7d | 30d | all
+	From            *time.Time
+	To              *time.Time
+	Search          string
+	MinLevel        *int
+	MaxLevel        *int
+	RuleID          string
+	RuleDesc        string
+	Actor           string
+	Target          string
+	Activity        string
+	MinEvents       *int64
+	IncludeExcluded bool
+	SortBy          string // window | level | events | tenant | rule_id
+	SortDir         string // asc | desc
+	Limit           int
+	Offset          int
 }
 
 // ClusterItem represents a single dedup cluster enriched with promotion state.
@@ -276,16 +299,21 @@ type ClusterItem struct {
 	WindowEnd       *time.Time     `json:"windowEnd,omitempty"`
 	AlreadyPromoted bool           `json:"alreadyPromoted"`
 	Promotion       *PromotionInfo `json:"promotion,omitempty"`
+	Excluded        bool           `json:"excluded,omitempty"`
+	ExcludedBy      []string       `json:"excludedBy,omitempty"`
 }
 
 // ClusterListResponse is returned by GET /api/soc-feed/clusters.
 type ClusterListResponse struct {
-	OK        bool          `json:"ok"`
-	Workspace string        `json:"workspace"`
-	Total     int64         `json:"total"`
-	Limit     int           `json:"limit"`
-	Offset    int           `json:"offset"`
-	Items     []ClusterItem `json:"items"`
+	OK            bool          `json:"ok"`
+	Workspace     string        `json:"workspace"`
+	Total         int64         `json:"total"`
+	ExcludedCount int64         `json:"excludedCount"`
+	DataSource    string        `json:"dataSource,omitempty"`
+	LiveTruncated bool          `json:"liveTruncated,omitempty"`
+	Limit         int           `json:"limit"`
+	Offset        int           `json:"offset"`
+	Items         []ClusterItem `json:"items"`
 }
 
 // PromoteRequest is the JSON body for POST /api/soc-feed/promote.

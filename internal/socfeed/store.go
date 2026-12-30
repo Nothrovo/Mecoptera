@@ -240,6 +240,114 @@ func ResetCursor(ctx context.Context, pool *pgxpool.Pool, streamName string) err
 	return err
 }
 
+// PurgeExpiredClusters deletes cached dedup clusters older than maxAge (defaults to 24h).
+func PurgeExpiredClusters(ctx context.Context, pool *pgxpool.Pool, maxAge time.Duration) (int64, error) {
+	if pool == nil {
+		return 0, nil
+	}
+	if maxAge <= 0 {
+		maxAge = DefaultRetentionHours * time.Hour
+	}
+	secs := int64(maxAge.Seconds())
+	if secs < 60 {
+		secs = 60
+	}
+	tag, err := pool.Exec(ctx, `
+		DELETE FROM soc_feed_clusters
+		WHERE COALESCE(window_end, window_start, synced_at) < NOW() - ($1::bigint * INTERVAL '1 second')`, secs)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// LoadExcludeRules reads persisted modular per-tenant DQL exclude rules from pipeline_configs.
+func LoadExcludeRules(ctx context.Context, pool *pgxpool.Pool) ([]ExcludeRule, error) {
+	if pool == nil {
+		return []ExcludeRule{}, nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var raw []byte
+	err := pool.QueryRow(qCtx, `SELECT value_json FROM pipeline_configs WHERE key = $1`, ExcludeRulesConfigKey).Scan(&raw)
+	if err == pgx.ErrNoRows {
+		return []ExcludeRule{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return []ExcludeRule{}, nil
+	}
+	var rules []ExcludeRule
+	if err := json.Unmarshal(raw, &rules); err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		rules = []ExcludeRule{}
+	}
+	return rules, nil
+}
+
+// SaveExcludeRules validates DQL syntax and persists exclude rules into pipeline_configs.
+func SaveExcludeRules(ctx context.Context, pool *pgxpool.Pool, rules []ExcludeRule, updatedBy string) error {
+	if pool == nil {
+		return fmt.Errorf("database belum tersedia")
+	}
+	now := time.Now().UTC()
+	cleaned := make([]ExcludeRule, 0, len(rules))
+	for i, r := range rules {
+		dql := strings.TrimSpace(r.DQL)
+		if _, err := ParseDQL(dql); err != nil {
+			name := strings.TrimSpace(r.Name)
+			if name == "" {
+				name = fmt.Sprintf("#%d", i+1)
+			}
+			return fmt.Errorf("rule %s: %w", name, err)
+		}
+		ws := strings.ToLower(strings.TrimSpace(r.Workspace))
+		if ws != "asoc" && ws != "soc" && ws != "poc" && ws != "all" {
+			ws = "asoc"
+		}
+		tid := strings.TrimSpace(r.TenantID)
+		if tid == "" || strings.EqualFold(tid, "all") {
+			tid = "*"
+		}
+		id := strings.TrimSpace(r.ID)
+		if id == "" {
+			id = fmt.Sprintf("excl-%d-%d", now.UnixNano(), i)
+		}
+		createdBy := strings.TrimSpace(r.CreatedBy)
+		if createdBy == "" {
+			createdBy = strings.TrimSpace(updatedBy)
+		}
+		cleaned = append(cleaned, ExcludeRule{
+			ID:        id,
+			Workspace: ws,
+			TenantID:  tid,
+			Name:      strings.TrimSpace(r.Name),
+			DQL:       dql,
+			Enabled:   r.Enabled,
+			CreatedBy: createdBy,
+			UpdatedAt: now,
+		})
+	}
+	payload, err := json.Marshal(cleaned)
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx, `
+		INSERT INTO pipeline_configs (key, value_json, updated_by, updated_at)
+		VALUES ($1, $2::jsonb, $3, NOW())
+		ON CONFLICT (key) DO UPDATE SET
+			value_json = EXCLUDED.value_json,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = NOW()`,
+		ExcludeRulesConfigKey, payload, strings.TrimSpace(updatedBy),
+	)
+	return err
+}
+
 // UpsertClusters upserts a batch of ClusterRecords into soc_feed_clusters using pgx.Batch.
 func UpsertClusters(ctx context.Context, pool *pgxpool.Pool, items []ClusterRecord) error {
 	if pool == nil || len(items) == 0 {
@@ -495,8 +603,18 @@ func appendPriorityWhere(where string, args []any, priority string, alias string
 	return where + " AND " + cond, nextArgs
 }
 
-// QueryOverview aggregates the 6 Bento Blocks directly in PostgreSQL.
-func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f OverviewFilter, sync SyncStatus) (OverviewResponse, error) {
+func appendAndExpr(where string, expr string) string {
+	if strings.TrimSpace(expr) == "" {
+		return where
+	}
+	if strings.TrimSpace(where) == "" {
+		return "WHERE " + expr
+	}
+	return where + " AND " + expr
+}
+
+// QueryOverview aggregates the 6 Bento Blocks directly in PostgreSQL (24h cache) honoring modular DQL exclude rules.
+func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f OverviewFilter, sync SyncStatus, excludeRules ...ExcludeRule) (OverviewResponse, error) {
 	ws := normalizeWS(f.Workspace)
 	blocks := OrderedBlocks()
 	blockMap := make(map[string]*BentoBlockSummary, len(blocks))
@@ -513,6 +631,7 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	resp := OverviewResponse{
 		OK:             true,
 		Workspace:      ws,
+		DataSource:     "cache_24h",
 		PriorityCounts: prioCounts,
 		Tenants:        []string{},
 		Blocks:         make([]BentoBlockSummary, 0, len(blocks)),
@@ -526,25 +645,46 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	}
 
 	cf := ClusterFilter{
-		Workspace: ws,
-		Tenant:    f.Tenant,
-		Priority:  f.Priority,
-		Status:    f.Status,
-		Range:     f.Range,
-		From:      f.From,
-		To:        f.To,
-		Search:    f.Search,
-		MinLevel:  f.MinLevel,
-		MaxLevel:  f.MaxLevel,
-		RuleID:    f.RuleID,
-		RuleDesc:  f.RuleDesc,
-		Actor:     f.Actor,
-		Target:    f.Target,
-		Activity:  f.Activity,
-		MinEvents: f.MinEvents,
+		Workspace:       ws,
+		Tenant:          f.Tenant,
+		Priority:        f.Priority,
+		Status:          f.Status,
+		Range:           f.Range,
+		From:            f.From,
+		To:              f.To,
+		Search:          f.Search,
+		MinLevel:        f.MinLevel,
+		MaxLevel:        f.MaxLevel,
+		RuleID:          f.RuleID,
+		RuleDesc:        f.RuleDesc,
+		Actor:           f.Actor,
+		Target:          f.Target,
+		Activity:        f.Activity,
+		MinEvents:       f.MinEvents,
+		IncludeExcluded: f.IncludeExcluded,
 	}
-	baseWhere, baseArgs, _ := buildClusterWhere(cfg, cf)
-	where, args := appendPriorityWhere(baseWhere, baseArgs, f.Priority, "")
+	baseWhere, baseArgs, toMeco := buildClusterWhere(cfg, cf)
+	preExcludeWhere, preExcludeArgs := appendPriorityWhere(baseWhere, baseArgs, f.Priority, "")
+
+	compiled := CompileExcludeRules(excludeRules, ws, toMeco)
+	var excludedCount int64
+	where := preExcludeWhere
+	args := preExcludeArgs
+	if len(compiled) > 0 {
+		exclArgs := append([]any(nil), preExcludeArgs...)
+		exclExpr := BuildExcludeSQL(compiled, "", &exclArgs)
+		if exclExpr != "" {
+			cntWhere := appendAndExpr(preExcludeWhere, exclExpr)
+			if err := pool.QueryRow(ctx, `SELECT COUNT(*)::bigint FROM soc_feed_clusters `+cntWhere, exclArgs...).Scan(&excludedCount); err != nil {
+				return resp, err
+			}
+			if !f.IncludeExcluded {
+				where = appendAndExpr(preExcludeWhere, "NOT ("+exclExpr+")")
+				args = exclArgs
+			}
+		}
+	}
+	resp.ExcludedCount = excludedCount
 
 	// 1. SQL GROUP BY aggregation (transfers only distinct block/priority/category buckets).
 	aggQuery := `
@@ -639,12 +779,9 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	}
 	pRows.Close()
 
-	// 3. Distinct tenant list sorted in SQL.
-	tenantCond := "WHERE tenant_id <> ''"
-	if strings.TrimSpace(where) != "" {
-		tenantCond = where + " AND tenant_id <> ''"
-	}
-	tRows, err := pool.Query(ctx, `SELECT DISTINCT tenant_id FROM soc_feed_clusters `+tenantCond+` ORDER BY tenant_id ASC`, args...)
+	// 3. Distinct tenant list sorted in SQL (keep all tenants visible so users can manage exclude rules per tenant).
+	tenantCond := appendAndExpr(preExcludeWhere, "tenant_id <> ''")
+	tRows, err := pool.Query(ctx, `SELECT DISTINCT tenant_id FROM soc_feed_clusters `+tenantCond+` ORDER BY tenant_id ASC`, preExcludeArgs...)
 	if err != nil {
 		return resp, err
 	}
@@ -679,8 +816,8 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	return resp, nil
 }
 
-// QueryClusters returns a single SQL-paginated page of filtered dedup clusters enriched with promotion status.
-func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f ClusterFilter) (ClusterListResponse, error) {
+// QueryClusters returns a single SQL-paginated page of filtered dedup clusters enriched with promotion status & exclude metadata.
+func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f ClusterFilter, excludeRules ...ExcludeRule) (ClusterListResponse, error) {
 	ws := normalizeWS(f.Workspace)
 	limit := f.Limit
 	if limit <= 0 {
@@ -693,11 +830,12 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 		offset = 0
 	}
 	resp := ClusterListResponse{
-		OK:        true,
-		Workspace: ws,
-		Limit:     limit,
-		Offset:    offset,
-		Items:     []ClusterItem{},
+		OK:         true,
+		Workspace:  ws,
+		DataSource: "cache_24h",
+		Limit:      limit,
+		Offset:     offset,
+		Items:      []ClusterItem{},
 	}
 	if pool == nil {
 		return resp, nil
@@ -705,7 +843,27 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 
 	baseWhere, baseArgs, toMeco := buildClusterWhere(cfg, f)
 	qWhere := qualifyClusterWhere(baseWhere)
-	qWhere, whereArgs := appendPriorityWhere(qWhere, baseArgs, f.Priority, "c")
+	preExcludeWhere, preExcludeArgs := appendPriorityWhere(qWhere, baseArgs, f.Priority, "c")
+
+	compiled := CompileExcludeRules(excludeRules, ws, toMeco)
+	var excludedCount int64
+	whereSQL := preExcludeWhere
+	whereArgs := preExcludeArgs
+	if len(compiled) > 0 {
+		exclArgs := append([]any(nil), preExcludeArgs...)
+		exclExpr := BuildExcludeSQL(compiled, "c", &exclArgs)
+		if exclExpr != "" {
+			cntWhere := appendAndExpr(preExcludeWhere, exclExpr)
+			if err := pool.QueryRow(ctx, `SELECT COUNT(*)::bigint FROM soc_feed_clusters c `+cntWhere, exclArgs...).Scan(&excludedCount); err != nil {
+				return resp, err
+			}
+			if !f.IncludeExcluded {
+				whereSQL = appendAndExpr(preExcludeWhere, "NOT ("+exclExpr+")")
+				whereArgs = exclArgs
+			}
+		}
+	}
+	resp.ExcludedCount = excludedCount
 
 	wsArgIdx := len(whereArgs) + 1
 	limitArgIdx := len(whereArgs) + 2
@@ -716,13 +874,13 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 		       COALESCE(c.primary_category,''), COALESCE(c.category,''), COALESCE(c.subcategory,''),
 		       COALESCE(c.action_ttp,''), COALESCE(c.rule_id,''), COALESCE(c.rule_level,0), COALESCE(c.rule_description,''),
 		       COALESCE(c.actor,''), COALESCE(c.target,''), c.event_count, COALESCE(c.ocsf_severity_id,0),
-		       COALESCE(c.confidence_score,0), c.is_suppressed, c.window_start, c.window_end,
+		       COALESCE(c.confidence_score,0), c.is_suppressed, c.window_start, c.window_end, c.payload,
 		       p.run_id, COALESCE(p.ticket_number,''), COALESCE(p.iris_case_id,''), COALESCE(p.promoted_by,''), p.created_at,
 		       COUNT(*) OVER()::bigint AS total_matched
 		FROM soc_feed_clusters c
 		LEFT JOIN soc_feed_promotions p
 		       ON p.source_item_id = c.aggregation_id AND p.workspace = $` + fmt.Sprintf("%d", wsArgIdx) + ` ` +
-		qWhere + `
+		whereSQL + `
 		ORDER BY ` + clusterOrderBySQL(f.SortBy, f.SortDir) + `
 		LIMIT $` + fmt.Sprintf("%d", limitArgIdx) + ` OFFSET $` + fmt.Sprintf("%d", offsetArgIdx)
 
@@ -736,6 +894,7 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 	var totalMatched int64
 	for rows.Next() {
 		var it ClusterItem
+		var payload []byte
 		var promoRunID *string
 		var promoTicket, promoIRIS, promoBy string
 		var promoAt *time.Time
@@ -744,7 +903,7 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 			&it.PrimaryCategory, &it.Category, &it.Subcategory,
 			&it.ActionTTP, &it.RuleID, &it.RuleLevel, &it.RuleDescription,
 			&it.Actor, &it.Target, &it.EventCount, &it.OCSFSeverityID,
-			&it.ConfidenceScore, &it.IsSuppressed, &it.WindowStart, &it.WindowEnd,
+			&it.ConfidenceScore, &it.IsSuppressed, &it.WindowStart, &it.WindowEnd, &payload,
 			&promoRunID, &promoTicket, &promoIRIS, &promoBy, &promoAt,
 			&totalMatched,
 		); err != nil {
@@ -753,6 +912,31 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 		it.Priority = PriorityForCluster(it.BlockKey, it.RuleLevel, it.OCSFSeverityID)
 		if mapped, ok := toMeco[strings.ToLower(it.TenantID)]; ok {
 			it.MecopteraTenant = mapped
+		}
+		if f.IncludeExcluded && len(compiled) > 0 {
+			rec := ClusterRecord{
+				AggregationID:   it.AggregationID,
+				TenantID:        it.TenantID,
+				Status:          it.Status,
+				BlockKey:        it.BlockKey,
+				Domain:          it.Domain,
+				PrimaryCategory: it.PrimaryCategory,
+				Category:        it.Category,
+				Subcategory:     it.Subcategory,
+				ActionTTP:       it.ActionTTP,
+				RuleID:          it.RuleID,
+				RuleLevel:       it.RuleLevel,
+				RuleDescription: it.RuleDescription,
+				Actor:           it.Actor,
+				Target:          it.Target,
+				EventCount:      it.EventCount,
+				OCSFSeverityID:  it.OCSFSeverityID,
+				Payload:         payload,
+			}
+			if matched := MatchExcludeRules(compiled, rec, it.MecopteraTenant); len(matched) > 0 {
+				it.Excluded = true
+				it.ExcludedBy = matched
+			}
 		}
 		if promoRunID != nil && *promoRunID != "" {
 			it.AlreadyPromoted = true
@@ -774,7 +958,7 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 	}
 
 	if len(resp.Items) == 0 && offset > 0 {
-		if err := pool.QueryRow(ctx, `SELECT COUNT(*)::bigint FROM soc_feed_clusters c `+qWhere, whereArgs...).Scan(&totalMatched); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*)::bigint FROM soc_feed_clusters c `+whereSQL, whereArgs...).Scan(&totalMatched); err != nil {
 			return resp, err
 		}
 	}

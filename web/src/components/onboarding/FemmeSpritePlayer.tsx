@@ -117,8 +117,8 @@ export function preloadFemmeSprites(keys: FemmeSpriteKey[]): void {
 
 const SIZE_CLASSES: Record<'sm' | 'md' | 'lg', string> = {
   sm: 'w-14 h-14 rounded-xl',
-  md: 'w-24 h-24 rounded-2xl',
-  lg: 'w-36 h-36 sm:w-44 sm:h-44 rounded-2xl',
+  md: 'w-28 h-[118px] sm:w-[120px] sm:h-[128px] rounded-2xl',
+  lg: 'w-36 h-[152px] sm:w-44 sm:h-[186px] rounded-2xl',
 };
 
 export interface FemmeSpritePlayerProps {
@@ -326,7 +326,7 @@ export function FemmeSpritePlayer({
 
   const inner = (
     <span
-      className={`relative block overflow-hidden border shadow-sm select-none ${SIZE_CLASSES[size]} ${
+      className={`relative block shrink-0 overflow-hidden border shadow-sm select-none ${SIZE_CLASSES[size]} ${
         pokeBounce ? 'scale-95' : 'scale-100'
       } transition-transform duration-150 ${className}`}
       style={frameStyle}
@@ -345,7 +345,7 @@ export function FemmeSpritePlayer({
           src={prevSrc}
           alt=""
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+          className="absolute inset-0 w-full h-full object-contain object-bottom pointer-events-none"
           style={{
             opacity: fadeIn ? 0 : 1,
             transition: 'opacity 220ms ease-out',
@@ -356,7 +356,7 @@ export function FemmeSpritePlayer({
         src={renderSrc}
         alt={alt}
         draggable={false}
-        className="relative w-full h-full object-contain pointer-events-none"
+        className="relative w-full h-full object-contain object-bottom pointer-events-none"
         style={{
           opacity: fadeIn ? 1 : 0,
           transition: reducedMotion ? 'none' : 'opacity 220ms ease-out',
@@ -372,7 +372,7 @@ export function FemmeSpritePlayer({
         onClick={handleClick}
         title={title}
         aria-label={title || alt}
-        className="group relative inline-flex rounded-2xl focus-visible:outline-2 focus-visible:outline-[var(--ws-accent)] focus-visible:outline-offset-2 active:scale-95 transition-transform"
+        className="group relative inline-flex shrink-0 rounded-2xl focus-visible:outline-2 focus-visible:outline-[var(--ws-accent)] focus-visible:outline-offset-2 active:scale-95 transition-transform"
       >
         {inner}
       </button>

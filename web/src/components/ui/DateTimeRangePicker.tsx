@@ -47,6 +47,18 @@ function fmtLabel(from: string, to: string): string {
   return `${f} -> ${t} WIB`;
 }
 
+/** Returns the default "Jam Kerja" window in WIB: yesterday 17:00 WIB -> today 17:00 WIB. */
+export function getWorkdayRangeWIB(): { from: string; to: string } {
+  const end = nowWIB();
+  const y = new Date(end.getTime() - 24 * 3600000);
+  const start = new Date(y.getFullYear(), y.getMonth(), y.getDate(), 17, 0);
+  const finalEnd = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 17, 0);
+  return {
+    from: `${fmtDateKey(start)}T${fmtHM(start)}`,
+    to: `${fmtDateKey(finalEnd)}T${fmtHM(finalEnd)}`,
+  };
+}
+
 export function DateTimeRangePicker({
   from,
   to,
@@ -112,10 +124,10 @@ export function DateTimeRangePicker({
         start = new Date(end.getTime() - 24 * 3600000);
         break;
       case 'workday': {
-        const y = new Date(end.getTime() - 24 * 3600000);
-        start = new Date(y.getFullYear(), y.getMonth(), y.getDate(), 17, 0);
-        finalEnd = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 17, 0);
-        break;
+        const wd = getWorkdayRangeWIB();
+        onChange(wd);
+        setOpen(false);
+        return;
       }
       case 'today':
         start = new Date(end.getFullYear(), end.getMonth(), end.getDate(), 0, 0);
@@ -166,7 +178,12 @@ export function DateTimeRangePicker({
     setOpen(false);
   };
 
-  const activeLabel = fmtLabel(from, to);
+  const activeLabel = useMemo(() => {
+    if (!from && !to) return '';
+    const wd = getWorkdayRangeWIB();
+    if (from === wd.from && to === wd.to) return 'Jam Kerja (17:00–17:00)';
+    return fmtLabel(from, to);
+  }, [from, to]);
 
   return (
     <div ref={rootRef} className="relative">
@@ -174,10 +191,11 @@ export function DateTimeRangePicker({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className={`h-[38px] inline-flex items-center gap-2 px-3 rounded-lg border text-xs transition-colors ${
+          title={fmtLabel(from, to) || placeholder}
+          className={`h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border text-xs transition-colors ${
             activeLabel
               ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-medium'
-              : 'border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]'
+              : 'border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[var(--text-2)]'
           }`}
         >
           <Calendar className="w-3.5 h-3.5 shrink-0" />
@@ -188,7 +206,7 @@ export function DateTimeRangePicker({
             type="button"
             onClick={handleReset}
             aria-label="Reset rentang waktu"
-            className="ml-1 h-[38px] w-[38px] inline-flex items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] hover:bg-[var(--rose-bg)] hover:text-[var(--rose)] text-[var(--muted)]"
+            className="ml-1 h-[34px] w-[30px] inline-flex items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface-2)] hover:bg-[var(--rose-bg)] hover:text-[var(--rose)] text-[var(--muted)]"
           >
             <X className="w-3.5 h-3.5" />
           </button>

@@ -15,6 +15,7 @@
     min-height: 100vh;
     min-height: 100dvh;
     overflow-x: clip;
+    overscroll-behavior: none;
     position: relative;
     transition: background-color 240ms ease;
   }

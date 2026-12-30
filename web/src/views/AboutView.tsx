@@ -437,18 +437,6 @@ export function AboutView({
                 <span>{tx('Mulai dari Antrian', 'Start from Queue')}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  workflowRef.current?.scrollIntoView({
-                    behavior: reducedEffects ? 'auto' : 'smooth',
-                    block: 'start',
-                  })
-                }
-                className="px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-[var(--muted)] hover:text-[var(--text)] transition-colors"
-              >
-                {tx('Lihat Alur Kerja', 'See Workflow')}
-              </button>
             </div>
           </div>
 

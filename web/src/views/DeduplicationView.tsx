@@ -1,13 +1,15 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
-  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   FileInput,
   Filter,
+  FilterX,
+  LayoutGrid,
   Layers,
   RefreshCw,
   RotateCcw,
@@ -15,24 +17,27 @@ import {
   Settings2,
   Square,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getSocFeedClusterRaw,
   getSocFeedClusters,
+  getSocFeedExcludes,
   getSocFeedOverview,
+  saveSocFeedExcludes,
   stopSocFeedSync,
   syncSocFeed,
   type SocFeedBentoBlock,
   type SocFeedClusterItem,
+  type SocFeedExcludeRule,
 } from '../lib/api';
 import { copyToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { DedupBentoCard } from '../components/dedup/DedupBentoCard';
+import { DedupExcludeModal } from '../components/dedup/DedupExcludeModal';
 import { DedupInspectorPane } from '../components/dedup/DedupInspectorPane';
 import type { WorkspaceKey } from '../components/layout/Topbar';
-import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
-import { StatusPill } from '../components/ui/Primitives';
+import { DateTimeRangePicker, getWorkdayRangeWIB } from '../components/ui/DateTimeRangePicker';
 
 export interface DedupDraftPayload {
   clusterId: string;
@@ -132,9 +137,11 @@ export function DeduplicationView({
   const qc = useQueryClient();
 
   const [tenant, setTenant] = useState('all');
-  const [dateRange, setDateRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
+  // Default time window: Jam Kerja (yesterday 17:00 WIB -> today 17:00 WIB)
+  const [dateRange, setDateRange] = useState<{ from: string; to: string }>(() => getWorkdayRangeWIB());
   const [priority, setPriority] = useState('all');
   const [status, setStatus] = useState<'active_no_fp' | 'all'>('active_no_fp');
+  const [includeExcluded, setIncludeExcluded] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const search = useDebouncedValue(searchInput, 250);
 
@@ -158,12 +165,36 @@ export function DeduplicationView({
   const [openBlock, setOpenBlock] = useState<string | null>(null);
   const [openCategory, setOpenCategory] = useState('all');
   const [page, setPage] = useState(0);
-  const pageSize = 25;
+  const pageSize = 10;
 
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedClusters, setSelectedClusters] = useState<Record<string, SocFeedClusterItem>>({});
   const [activeClusterId, setActiveClusterId] = useState<string | null>(null);
+
+  const [catMenuOpen, setCatMenuOpen] = useState(false);
+  const catMenuRef = useRef<HTMLDivElement>(null);
+
+  const [excludeModalOpen, setExcludeModalOpen] = useState(false);
+  const [excludeError, setExcludeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!catMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (catMenuRef.current && !catMenuRef.current.contains(e.target as Node)) {
+        setCatMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCatMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [catMenuOpen]);
 
   const advancedFilterCount = useMemo(() => {
     let n = 0;
@@ -196,6 +227,7 @@ export function DeduplicationView({
     dateRange.to,
     priority,
     status,
+    includeExcluded,
     search,
     minLevel,
     maxLevel,
@@ -217,6 +249,32 @@ export function DeduplicationView({
     setActiveClusterId(null);
   }, [workspace]);
 
+  const excludesQ = useQuery({
+    queryKey: ['soc-feed', 'excludes', workspace],
+    queryFn: () => getSocFeedExcludes(workspace),
+    staleTime: 30_000,
+  });
+
+  const excludeRules = excludesQ.data?.rules ?? [];
+  const activeExcludeRuleCount = useMemo(
+    () => excludeRules.filter((r) => r.enabled).length,
+    [excludeRules],
+  );
+
+  const saveExcludesMut = useMutation({
+    mutationFn: (nextRules: SocFeedExcludeRule[]) => saveSocFeedExcludes(workspace, nextRules),
+    onSuccess: () => {
+      setExcludeError(null);
+      setExcludeModalOpen(false);
+      void qc.invalidateQueries({ queryKey: ['soc-feed'] });
+      onToast('success', tx('Rule Exclude DQL disimpan', 'DQL Exclude rules saved'));
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : tx('Gagal menyimpan rule Exclude DQL', 'Failed to save DQL Exclude rules');
+      setExcludeError(msg);
+    },
+  });
+
   const overviewQ = useQuery({
     queryKey: [
       'soc-feed',
@@ -227,6 +285,7 @@ export function DeduplicationView({
       dateRange.to,
       priority,
       status,
+      includeExcluded,
       search,
       minLevel,
       maxLevel,
@@ -246,6 +305,7 @@ export function DeduplicationView({
         to: dateRange.to || undefined,
         priority,
         status,
+        includeExcluded,
         search,
         minLevel,
         maxLevel,
@@ -275,6 +335,7 @@ export function DeduplicationView({
       dateRange.to,
       priority,
       status,
+      includeExcluded,
       search,
       minLevel,
       maxLevel,
@@ -299,6 +360,7 @@ export function DeduplicationView({
         to: dateRange.to || undefined,
         priority,
         status,
+        includeExcluded,
         search,
         minLevel,
         maxLevel,
@@ -319,7 +381,6 @@ export function DeduplicationView({
 
   const clusterItems = clustersQ.data?.items ?? [];
 
-  // Keep the right-pane Inspector populated whenever opening a block or switching pages.
   useEffect(() => {
     if (openBlock === null) return;
     if (clusterItems.length === 0) {
@@ -492,6 +553,7 @@ export function DeduplicationView({
     [blocks, openBlock],
   );
   const totalPages = Math.max(1, Math.ceil((clustersQ.data?.total ?? 0) / pageSize));
+  const excludedCount = overview?.excludedCount ?? 0;
 
   const allPageSelected =
     clusterItems.length > 0 && clusterItems.every((c) => selectedIds.includes(c.aggregationId));
@@ -499,24 +561,22 @@ export function DeduplicationView({
   const handleOpenBlock = useCallback((blockKey: string, category = 'all') => {
     setOpenBlock(blockKey);
     setOpenCategory(category);
+    setCatMenuOpen(false);
   }, []);
 
-  const toggleSelect = useCallback(
-    (item: SocFeedClusterItem) => {
-      const id = item.aggregationId;
-      setSelectedIds((prev) => {
-        const exists = prev.includes(id);
-        setSelectedClusters((prevMap) => {
-          const nextMap = { ...prevMap };
-          if (exists) delete nextMap[id];
-          else nextMap[id] = item;
-          return nextMap;
-        });
-        return exists ? prev.filter((x) => x !== id) : [...prev, id];
+  const toggleSelect = useCallback((item: SocFeedClusterItem) => {
+    const id = item.aggregationId;
+    setSelectedIds((prev) => {
+      const exists = prev.includes(id);
+      setSelectedClusters((prevMap) => {
+        const nextMap = { ...prevMap };
+        if (exists) delete nextMap[id];
+        else nextMap[id] = item;
+        return nextMap;
       });
-    },
-    [],
-  );
+      return exists ? prev.filter((x) => x !== id) : [...prev, id];
+    });
+  }, []);
 
   const toggleSelectAllPage = () => {
     if (allPageSelected) {
@@ -555,31 +615,33 @@ export function DeduplicationView({
       (syncMut.isPending || sync.syncing || sync.hasMore || (sync.enabled && !sync.stopped)),
   );
 
-  const syncLabel = !sync
-    ? tx('Memuat...', 'Loading...')
+  const syncInlineLabel = !sync
+    ? tx('memuat...', 'loading...')
     : !sync.configured
-      ? tx('Belum Dikonfigurasi', 'Unconfigured')
+      ? tx('belum dikonfigurasi', 'unconfigured')
       : sync.syncing
-        ? tx('Menyinkronkan...', 'Syncing...')
+        ? tx('syncing...', 'syncing...')
         : sync.stopped
-          ? tx('Sync Dihentikan', 'Sync Stopped')
+          ? tx('sync dihentikan', 'sync stopped')
           : sync.lastError
-            ? tx('Sync Error', 'Sync Error')
+            ? tx('sync error', 'sync error')
             : sync.hasMore
-              ? tx('Menarik data...', 'Catching up...')
+              ? tx('menarik data...', 'catching up...')
               : sync.lastSuccessAt
-                ? `API Sync · ${relativeTime(sync.lastSuccessAt)} ${tx('lalu', 'ago')}`
-                : tx('Menunggu Sync', 'Waiting Sync');
+                ? `sync ${relativeTime(sync.lastSuccessAt)} ${tx('lalu', 'ago')}`
+                : tx('menunggu sync', 'waiting sync');
 
-  const syncStatusKey = !sync?.configured
-    ? 'unconfigured'
-    : sync.syncing || sync.hasMore
-      ? 'running'
-      : sync.stopped
-        ? 'skipped'
-        : sync.lastError
-          ? 'degraded'
-          : 'healthy';
+  const categoryButtonLabel = useMemo(() => {
+    const total = overview?.totalClusters ?? 0;
+    if (openBlock === null) return tx(`Bento · ${total.toLocaleString('id-ID')}`, `Bento · ${total.toLocaleString('id-ID')}`);
+    if (openBlock === 'all') return tx(`Semua blok ${total.toLocaleString('id-ID')}`, `All blocks ${total.toLocaleString('id-ID')}`);
+    const title = activeBlockMeta?.title.split('&')[0].trim() ?? openBlock;
+    if (openCategory !== 'all') {
+      const catCnt = activeBlockMeta?.categoryCounts?.[openCategory] ?? 0;
+      return `${openCategory} ${catCnt.toLocaleString('id-ID')}`;
+    }
+    return `${title} ${(activeBlockMeta?.clusterCount ?? 0).toLocaleString('id-ID')}`;
+  }, [openBlock, openCategory, activeBlockMeta, overview?.totalClusters, tx]);
 
   const handleLoadSingle = useCallback(
     (cluster: SocFeedClusterItem) => {
@@ -588,73 +650,552 @@ export function DeduplicationView({
     [loadToFormMut],
   );
 
-  return (
-    <div className="space-y-4 pb-24">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-[25px] font-bold tracking-tight text-[var(--text)] font-display">
-            Deduplication
-          </h1>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold uppercase bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
-            {workspace.toUpperCase()} Scope
-          </span>
-          <StatusPill
-            status={syncStatusKey}
-            label={syncLabel}
-            tooltip={
-              sync?.lastError ||
-              (sync?.cursorSince ? `Cursor: ${formatWIB(sync.cursorSince)} WIB` : undefined)
-            }
-          />
-        </div>
+  const resetFieldFilters = () => {
+    setMinLevel('');
+    setMaxLevel('');
+    setRuleIdInput('');
+    setRuleDescInput('');
+    setActorInput('');
+    setTargetInput('');
+    setActivityInput('');
+    setMinEvents('');
+  };
 
-        <div className="flex flex-wrap items-center gap-2">
-          {onNavigateSettings && (
+  return (
+    <div className="space-y-3 pb-20">
+      {/* Compact 3-Row Header & Toolbar Card */}
+      <div
+        data-tour="dedup-filters"
+        className="glass-card rounded-xl px-3.5 sm:px-4 py-2.5 space-y-2.5 relative z-20"
+      >
+        {/* ROW 1: Title + Scope + Inline KPI + Right Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+            <h1 className="text-[19px] sm:text-[21px] font-bold tracking-tight text-[var(--text)] font-display leading-none">
+              Deduplication
+            </h1>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
+              {workspace.toUpperCase()} Scope
+            </span>
+            <span className="text-[11.5px] font-mono-tabular text-[var(--muted)] flex flex-wrap items-center gap-1.5">
+              <span>{(overview?.totalRawAlerts ?? 0).toLocaleString('id-ID')}</span>
+              <ArrowRight className="w-3 h-3 text-[var(--ws-accent-text)]" aria-hidden="true" />
+              <strong className="text-[var(--text)]">
+                {(overview?.totalClusters ?? 0).toLocaleString('id-ID')} cluster
+              </strong>
+              <span className="text-[var(--green)] font-semibold">
+                (-{overview?.noiseReductionPct ?? 0}%)
+              </span>
+              <span>· {syncInlineLabel}</span>
+            </span>
+            {overview?.dataSource === 'live_api' && (
+              <span
+                title={
+                  overview.liveTruncated
+                    ? tx(
+                        'Hasil historis API dibatasi agar tetap cepat — persempit rentang waktu atau filter tenant untuk data lebih lengkap.',
+                        'Historical API result was capped for responsiveness — narrow the date range or tenant filter for full coverage.',
+                      )
+                    : tx(
+                        'Rentang >24 jam diambil langsung dari Export API (tidak disimpan ke DB).',
+                        'Range >24h is fetched live from Export API (not stored in DB).',
+                      )
+                }
+                className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--indigo-bg)] text-[var(--indigo)] border border-[var(--indigo-line)]"
+              >
+                {overview.liveTruncated ? tx('Live API (dibatasi)', 'Live API (capped)') : tx('Live API (>24j)', 'Live API (>24h)')}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onNavigateSettings}
-              className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)]"
+              disabled={syncMut.isPending || !sync?.configured}
+              onClick={() => syncMut.mutate()}
+              className="h-[32px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-xs font-semibold disabled:opacity-50"
             >
-              <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
-              {tx('Pengaturan', 'Settings')}
+              <RefreshCw className={`w-3.5 h-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{tx('Sync sekarang', 'Sync now')}</span>
             </button>
-          )}
+            {canStopSync && (
+              <button
+                type="button"
+                disabled={stopSyncMut.isPending}
+                onClick={() => stopSyncMut.mutate()}
+                title={tx('Hentikan sync', 'Stop sync')}
+                aria-label={tx('Hentikan sync', 'Stop sync')}
+                className="h-[32px] w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] hover:opacity-90 disabled:opacity-50"
+              >
+                <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              title={tx('Segarkan tampilan', 'Refresh view')}
+              aria-label={tx('Segarkan tampilan', 'Refresh view')}
+              onClick={() => {
+                void overviewQ.refetch();
+                if (openBlock !== null) void clustersQ.refetch();
+              }}
+              className="h-[32px] w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)] hover:bg-[var(--surface-hover)]"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${overviewQ.isFetching ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
+            {onNavigateSettings && (
+              <button
+                type="button"
+                title={tx('Pengaturan SOC Feed', 'SOC Feed Settings')}
+                aria-label={tx('Pengaturan SOC Feed', 'SOC Feed Settings')}
+                onClick={onNavigateSettings}
+                className="h-[32px] w-[32px] inline-flex items-center justify-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)] hover:bg-[var(--surface-hover)]"
+              >
+                <Settings2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* ROW 2: Search + Tenant + Status + Jam Kerja Picker + Field Filter + Exclude DQL */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search
+              className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={tx('Cari rule, IP, host, ID...', 'Search rule, IP, host, ID...')}
+              className="w-full h-[34px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+            />
+          </div>
+
+          <select
+            aria-label={tx('Filter Tenant', 'Filter Tenant')}
+            value={tenant}
+            onChange={(e) => setTenant(e.target.value)}
+            className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          >
+            <option value="all">{tx('Semua tenant', 'All tenants')}</option>
+            {(overview?.tenants ?? []).map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={tx('Status', 'Status')}
+            value={status}
+            onChange={(e) => setStatus(e.target.value as 'active_no_fp' | 'all')}
+            className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          >
+            <option value="active_no_fp">{tx('Aktif (tanpa FP)', 'Active (no FP)')}</option>
+            <option value="all">{tx('Semua status', 'All statuses')}</option>
+          </select>
+
+          <DateTimeRangePicker
+            from={dateRange.from}
+            to={dateRange.to}
+            onChange={setDateRange}
+            placeholder={tx('Semua Waktu (WIB)', 'All Time (WIB)')}
+          />
+
           <button
             type="button"
-            disabled={syncMut.isPending || !sync?.configured}
-            onClick={() => syncMut.mutate()}
-            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+            title={tx('Filter field lanjutan', 'Advanced field filters')}
+            onClick={() => setShowAdvancedFilters((v) => !v)}
+            className={`h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              showAdvancedFilters || advancedFilterCount > 0
+                ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
+                : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+            }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
-            {tx('Sync Sekarang', 'Sync Now')}
+            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{tx('Filter Field', 'Fields')}</span>
+            {advancedFilterCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--primary-bg)] text-[var(--primary-ink)] font-mono-tabular leading-none">
+                {advancedFilterCount}
+              </span>
+            )}
           </button>
-          <button
-            type="button"
-            disabled={stopSyncMut.isPending || !canStopSync}
-            onClick={() => stopSyncMut.mutate()}
-            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-xs font-semibold hover:opacity-90 disabled:opacity-45"
-          >
-            <Square className="w-3 h-3 fill-current" aria-hidden="true" />
-            {tx('Stop Sync', 'Stop Sync')}
-          </button>
+
           <button
             type="button"
             onClick={() => {
-              void overviewQ.refetch();
-              if (openBlock !== null) void clustersQ.refetch();
+              setExcludeError(null);
+              setExcludeModalOpen(true);
             }}
-            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-hover)]"
+            className={`h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              activeExcludeRuleCount > 0
+                ? 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]'
+                : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+            }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${overviewQ.isFetching ? 'animate-spin' : ''}`} aria-hidden="true" />
-            {tx('Segarkan', 'Refresh')}
+            <FilterX className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Exclude DQL</span>
+            {activeExcludeRuleCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--amber)]/20 font-mono-tabular leading-none">
+                {activeExcludeRuleCount}
+              </span>
+            )}
           </button>
         </div>
+
+        {/* ROW 3: Priority Pills | Unified Block/Category Dropdown + Exclude Chip | Sort + Batch Select */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--line)]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['P0', 'P1', 'P2', 'P3'] as const).map((p) => {
+              const active = priority === p;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPriority(active ? 'all' : p)}
+                  className={`h-[28px] px-2.5 rounded-full text-[11px] font-mono-tabular font-semibold border transition-colors ${
+                    active
+                      ? `${priorityBadgeCls(p)} ring-2 ring-[var(--ws-accent)]/60`
+                      : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  {p} {(overview?.priorityCounts?.[p] ?? 0).toLocaleString('id-ID')}
+                </button>
+              );
+            })}
+
+            <span className="hidden sm:block w-px h-5 bg-[var(--line-strong)] mx-1" aria-hidden="true" />
+
+            {/* Unified Hierarchical Block / Subcategory Dropdown */}
+            <div ref={catMenuRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={catMenuOpen}
+                onClick={() => setCatMenuOpen((v) => !v)}
+                className={`h-[28px] px-2.5 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  openBlock !== null
+                    ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
+                    : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                {openBlock === null && <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                <span className="max-w-[200px] truncate">{categoryButtonLabel}</span>
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </button>
+
+              {catMenuOpen && (
+                <div className="mecoptera-pop-in absolute left-0 mt-1.5 z-50 w-[290px] max-h-[400px] overflow-y-auto rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl p-1.5 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenBlock(null);
+                      setOpenCategory('all');
+                      setCatMenuOpen(false);
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
+                      openBlock === null
+                        ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
+                        : 'text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                      {tx('Ringkasan Bento (6 Blok)', 'Bento Overview (6 Blocks)')}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenBlock('all', 'all')}
+                    className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
+                      openBlock === 'all'
+                        ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
+                        : 'text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <span>{tx('Semua blok / semua', 'All blocks / all')}</span>
+                    <span className="font-mono-tabular text-[11px] opacity-80">
+                      {(overview?.totalClusters ?? 0).toLocaleString('id-ID')}
+                    </span>
+                  </button>
+
+                  <div className="my-1 border-t border-[var(--line)]" />
+
+                  {blocks.map((b) => {
+                    const isBlockActive = openBlock === b.blockKey;
+                    const cats = Object.entries(b.categoryCounts ?? {}).sort((a, z) => z[1] - a[1]);
+                    return (
+                      <div key={b.blockKey} className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenBlock(b.blockKey, 'all')}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
+                            isBlockActive && openCategory === 'all'
+                              ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
+                              : isBlockActive
+                                ? 'text-[var(--ws-accent-text)] font-semibold hover:bg-[var(--surface-hover)]'
+                                : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          <span className="truncate">{b.title}</span>
+                          <span className="font-mono-tabular text-[11px] opacity-80 shrink-0">
+                            {b.clusterCount.toLocaleString('id-ID')}
+                          </span>
+                        </button>
+                        {isBlockActive && cats.length > 0 && (
+                          <div className="pl-4 pr-1 space-y-0.5 pb-1">
+                            {cats.map(([label, cnt]) => {
+                              const catActive = openCategory === label;
+                              return (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  onClick={() => handleOpenBlock(b.blockKey, catActive ? 'all' : label)}
+                                  className={`w-full px-2 py-1 rounded-md text-left text-[11.5px] flex items-center justify-between gap-2 ${
+                                    catActive
+                                      ? 'bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold'
+                                      : 'text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                                  }`}
+                                >
+                                  <span className="truncate">{label}</span>
+                                  <span className="font-mono-tabular text-[10.5px] opacity-85 shrink-0">
+                                    {cnt.toLocaleString('id-ID')}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Excluded count inspection toggle chip */}
+            {(excludedCount > 0 || includeExcluded) && (
+              <button
+                type="button"
+                aria-pressed={includeExcluded}
+                onClick={() => setIncludeExcluded((v) => !v)}
+                title={
+                  includeExcluded
+                    ? tx('Klik untuk menyembunyikan lagi cluster yang ter-exclude', 'Click to hide excluded clusters again')
+                    : tx('Klik untuk inspeksi sementara cluster yang ter-exclude', 'Click to temporarily inspect excluded clusters')
+                }
+                className={`h-[28px] px-2.5 rounded-full text-[11px] font-mono-tabular font-semibold border transition-colors ${
+                  includeExcluded
+                    ? 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] ring-2 ring-[var(--amber)]/40'
+                    : 'border-[var(--amber-line)] bg-[var(--surface-2)] text-[var(--amber)] hover:bg-[var(--amber-bg)]'
+                }`}
+              >
+                {includeExcluded
+                  ? tx(`Menampilkan ${excludedCount} excluded`, `Showing ${excludedCount} excluded`)
+                  : tx(`${excludedCount} di-exclude`, `${excludedCount} excluded`)}
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              aria-label={tx('Urutkan', 'Sort by')}
+              value={sortOption}
+              onChange={(e) =>
+                setSortOption(
+                  e.target.value as 'window_desc' | 'level_desc' | 'events_desc' | 'tenant_asc',
+                )
+              }
+              className="h-[28px] px-2 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] font-medium text-[var(--text)]"
+            >
+              <option value="window_desc">{tx('Terbaru', 'Latest')}</option>
+              <option value="level_desc">{tx('Level tertinggi', 'Highest level')}</option>
+              <option value="events_desc">{tx('Events terbanyak', 'Most events')}</option>
+              <option value="tenant_asc">{tx('Tenant A–Z', 'Tenant A–Z')}</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (batchMode) {
+                  setBatchMode(false);
+                  setSelectedIds([]);
+                  setSelectedClusters({});
+                } else {
+                  setBatchMode(true);
+                  if (openBlock === null) setOpenBlock('all');
+                }
+              }}
+              className={`h-[28px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                batchMode
+                  ? 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
+                  : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              {batchMode ? tx('Batal batch', 'Cancel batch') : tx('Pilih batch', 'Batch select')}
+            </button>
+          </div>
+        </div>
+
+        {/* Clean Expanded Field Filter Panel (#10) */}
+        {(showAdvancedFilters || advancedFilterCount > 0) && (
+          <div className="pt-3 border-t border-[var(--line)] space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-[var(--muted)] mr-1">
+                  {tx('Preset Level:', 'Level Preset:')}
+                </span>
+                {LEVEL_PRESETS.map((p) => {
+                  const active = minLevel === p.min && maxLevel === p.max;
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => {
+                        if (active) {
+                          setMinLevel('');
+                          setMaxLevel('');
+                        } else {
+                          setMinLevel(p.min);
+                          setMaxLevel(p.max);
+                        }
+                      }}
+                      className={`h-[26px] px-2.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                        active
+                          ? p.activeCls
+                          : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {advancedFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={resetFieldFilters}
+                  className="h-[26px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] font-semibold inline-flex items-center gap-1 text-[var(--text-2)] hover:text-[var(--text)]"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  {tx('Reset Field', 'Reset Fields')}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="space-y-1">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">
+                  Rule Level (Min – Max)
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={minLevel}
+                    onChange={(e) => setMinLevel(e.target.value)}
+                    placeholder="Min"
+                    className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={maxLevel}
+                    onChange={(e) => setMaxLevel(e.target.value)}
+                    placeholder="Max"
+                    className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+                  />
+                </div>
+              </div>
+
+              <label className="space-y-1 block">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">Rule ID</span>
+                <input
+                  type="text"
+                  value={ruleIdInput}
+                  onChange={(e) => setRuleIdInput(e.target.value)}
+                  placeholder="mis. 31104"
+                  className="w-full h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+                />
+              </label>
+
+              <label className="space-y-1 block sm:col-span-2">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">
+                  {tx('Deskripsi Rule', 'Rule Description')}
+                </span>
+                <input
+                  type="text"
+                  value={ruleDescInput}
+                  onChange={(e) => setRuleDescInput(e.target.value)}
+                  placeholder={tx('mis. SQL injection attempt', 'e.g. SQL injection attempt')}
+                  className="w-full h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)]"
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">
+                  Actor / Source IP
+                </span>
+                <input
+                  type="text"
+                  value={actorInput}
+                  onChange={(e) => setActorInput(e.target.value)}
+                  placeholder="mis. 198.51.100.*"
+                  className="w-full h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">
+                  Target / Host
+                </span>
+                <input
+                  type="text"
+                  value={targetInput}
+                  onChange={(e) => setTargetInput(e.target.value)}
+                  placeholder="mis. web-01"
+                  className="w-full h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">
+                  {tx('Kategori / Activity', 'Category / Activity')}
+                </span>
+                <input
+                  type="text"
+                  value={activityInput}
+                  onChange={(e) => setActivityInput(e.target.value)}
+                  placeholder="mis. Web Attack"
+                  className="w-full h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)]"
+                />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="block text-[10.5px] font-semibold text-[var(--muted)]">
+                  Min Raw Events
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  value={minEvents}
+                  onChange={(e) => setMinEvents(e.target.value)}
+                  placeholder="mis. 10"
+                  className="w-full h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+                />
+              </label>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sync error banner */}
       {sync?.lastError && (
-        <div className="rounded-xl border border-[var(--rose-line)] bg-[var(--rose-bg)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--rose)]">
+        <div className="rounded-xl border border-[var(--rose-line)] bg-[var(--rose-bg)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--rose)]">
           <div className="flex items-start gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span className="font-mono-tabular break-words">
@@ -666,7 +1207,7 @@ export function DeduplicationView({
             type="button"
             disabled={syncMut.isPending || !sync.configured}
             onClick={() => syncMut.mutate()}
-            className="h-[30px] px-2.5 rounded-lg border border-[var(--rose-line)] bg-[var(--surface)] text-[var(--rose)] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+            className="h-[28px] px-2.5 rounded-lg border border-[var(--rose-line)] bg-[var(--surface)] text-[var(--rose)] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
           >
             {tx('Coba Sync Lagi', 'Retry Sync')}
           </button>
@@ -675,7 +1216,7 @@ export function DeduplicationView({
 
       {/* Unconfigured onboarding banner */}
       {sync && !sync.configured && (
-        <div className="rounded-xl border border-[var(--amber-line)] bg-[var(--amber-bg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="rounded-xl border border-[var(--amber-line)] bg-[var(--amber-bg)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs text-[var(--amber)]">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
@@ -699,254 +1240,15 @@ export function DeduplicationView({
             <button
               type="button"
               onClick={onNavigateSettings}
-              className="h-[34px] px-3 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold"
+              className="h-[32px] px-3 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold"
             >
-              {tx('Buka Pengaturan SOC Feed', 'Open SOC Feed Settings')}
+              {tx('Buka Pengaturan', 'Open Settings')}
             </button>
           )}
         </div>
       )}
 
-      {/* Filter Toolbar */}
-      <div
-        data-tour="dedup-filters"
-        className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 space-y-2.5 shadow-[var(--shadow)]"
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label={tx('Filter Tenant', 'Filter Tenant')}
-            value={tenant}
-            onChange={(e) => setTenant(e.target.value)}
-            className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-          >
-            <option value="all">
-              {tx(`Semua Tenant (${workspace.toUpperCase()})`, `All Tenants (${workspace.toUpperCase()})`)}
-            </option>
-            {(overview?.tenants ?? []).map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label={tx('Prioritas', 'Priority')}
-            value={priority}
-            onChange={(e) => setPriority(e.target.value)}
-            className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-          >
-            <option value="all">{tx('Prioritas: Semua', 'Priority: All')}</option>
-            <option value="P0">P0</option>
-            <option value="P1">P1</option>
-            <option value="P2">P2</option>
-            <option value="P3">P3</option>
-          </select>
-
-          <select
-            aria-label={tx('Status', 'Status')}
-            value={status}
-            onChange={(e) => setStatus(e.target.value as 'active_no_fp' | 'all')}
-            className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-          >
-            <option value="active_no_fp">{tx('Status: Aktif (Tanpa FP)', 'Status: Active (No FP)')}</option>
-            <option value="all">{tx('Status: Semua Cluster', 'Status: All Clusters')}</option>
-          </select>
-
-          <div className="relative flex-1 min-w-[180px]">
-            <Search
-              className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={tx('Cari rule, IP, host, ID...', 'Search rule, IP, host, ID...')}
-              className="w-full h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-            />
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAdvancedFilters((v) => !v)}
-            className={`h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
-              showAdvancedFilters || advancedFilterCount > 0
-                ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
-                : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
-            }`}
-          >
-            <Filter className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{tx('Filter Field', 'Field Filters')}</span>
-            {advancedFilterCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[var(--primary-bg)] text-[var(--primary-ink)] font-mono-tabular">
-                {advancedFilterCount}
-              </span>
-            )}
-          </button>
-
-          <DateTimeRangePicker
-            from={dateRange.from}
-            to={dateRange.to}
-            onChange={setDateRange}
-            placeholder={tx('Semua Waktu (WIB)', 'All Time (WIB)')}
-          />
-        </div>
-
-        {(showAdvancedFilters || advancedFilterCount > 0) && (
-          <div className="pt-2.5 border-t border-[var(--line)] space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-[var(--muted)] mr-1">Rule Level:</span>
-                {LEVEL_PRESETS.map((p) => {
-                  const active = minLevel === p.min && maxLevel === p.max;
-                  return (
-                    <button
-                      key={p.key}
-                      type="button"
-                      onClick={() => {
-                        if (active) {
-                          setMinLevel('');
-                          setMaxLevel('');
-                        } else {
-                          setMinLevel(p.min);
-                          setMaxLevel(p.max);
-                        }
-                      }}
-                      className={`h-[28px] px-2.5 rounded-full text-[11px] font-semibold border transition-colors ${
-                        active
-                          ? p.activeCls
-                          : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {advancedFilterCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMinLevel('');
-                    setMaxLevel('');
-                    setRuleIdInput('');
-                    setRuleDescInput('');
-                    setActorInput('');
-                    setTargetInput('');
-                    setActivityInput('');
-                    setMinEvents('');
-                  }}
-                  className="h-[28px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] font-semibold inline-flex items-center gap-1 text-[var(--text-2)] hover:text-[var(--text)]"
-                >
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                  {tx('Reset Filter Field', 'Reset Field Filters')}
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2">
-              <input
-                type="number"
-                min={0}
-                max={20}
-                value={minLevel}
-                onChange={(e) => setMinLevel(e.target.value)}
-                placeholder="Min Lvl"
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
-              />
-              <input
-                type="number"
-                min={0}
-                max={20}
-                value={maxLevel}
-                onChange={(e) => setMaxLevel(e.target.value)}
-                placeholder="Max Lvl"
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
-              />
-              <input
-                type="text"
-                value={ruleIdInput}
-                onChange={(e) => setRuleIdInput(e.target.value)}
-                placeholder="Rule ID"
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
-              />
-              <input
-                type="text"
-                value={ruleDescInput}
-                onChange={(e) => setRuleDescInput(e.target.value)}
-                placeholder={tx('Rule Deskripsi', 'Rule Description')}
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)] xl:col-span-2"
-              />
-              <input
-                type="text"
-                value={actorInput}
-                onChange={(e) => setActorInput(e.target.value)}
-                placeholder="Actor / Src IP"
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
-              />
-              <input
-                type="text"
-                value={targetInput}
-                onChange={(e) => setTargetInput(e.target.value)}
-                placeholder="Target / Host"
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
-              />
-              <input
-                type="text"
-                value={activityInput}
-                onChange={(e) => setActivityInput(e.target.value)}
-                placeholder={tx('Kategori / Activity', 'Category / Activity')}
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)]"
-              />
-              <input
-                type="number"
-                min={1}
-                value={minEvents}
-                onChange={(e) => setMinEvents(e.target.value)}
-                placeholder="Min Events"
-                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
-              />
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Compression Strip */}
-      <div className="rounded-xl border border-[var(--line)] bg-[var(--topbar-bg)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular">
-          <span className="text-[var(--muted)] font-semibold">
-            {(overview?.totalRawAlerts ?? 0).toLocaleString('id-ID')} raw alerts
-          </span>
-          <ArrowRight className="w-3.5 h-3.5 text-[var(--ws-accent-text)]" aria-hidden="true" />
-          <strong className="text-[var(--text)]">
-            {(overview?.totalClusters ?? 0).toLocaleString('id-ID')} dedup clusters
-          </strong>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)]">
-            -{overview?.noiseReductionPct ?? 0}% noise
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(['P0', 'P1', 'P2', 'P3'] as const).map((p) => {
-            const active = priority === p;
-            return (
-              <button
-                key={p}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setPriority(active ? 'all' : p)}
-                className={`px-2.5 py-0.5 rounded-full text-xs font-mono-tabular font-semibold border transition-opacity ${priorityBadgeCls(
-                  p,
-                )} ${active ? 'ring-2 ring-[var(--ws-accent)]' : 'opacity-85 hover:opacity-100'}`}
-              >
-                {p}: {overview?.priorityCounts?.[p] ?? 0}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main Content: Symmetric 6-Block Bento Overview OR FigCraft Split-View Triage */}
+      {/* Main Content: Symmetric 6-Block Bento Overview OR Equal-Height Split-View Triage */}
       <div data-tour="dedup-bento">
         {openBlock === null ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -954,7 +1256,7 @@ export function DeduplicationView({
               ? Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
-                    className="h-[296px] rounded-xl border border-[var(--line)] bg-[var(--surface)] animate-pulse"
+                    className="glass-card h-[296px] rounded-xl animate-pulse"
                   />
                 ))
               : blocks.map((b) => (
@@ -962,316 +1264,222 @@ export function DeduplicationView({
                 ))}
           </div>
         ) : (
-          <div className="space-y-3">
-            {/* Block Switcher Strip */}
-            <div className="rounded-xl border border-[var(--line)] bg-[var(--topbar-bg)] p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenBlock(null);
-                    setOpenCategory('all');
-                  }}
-                  className="h-[30px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-xs font-semibold text-[var(--text)] inline-flex items-center gap-1 hover:bg-[var(--surface-hover)]"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  {tx('Semua Blok', 'All Blocks')}
-                </button>
-                <span className="hidden sm:block w-px h-5 bg-[var(--line)] mx-1" aria-hidden="true" />
-                <button
-                  type="button"
-                  onClick={() => handleOpenBlock('all', 'all')}
-                  className={`h-[30px] px-2.5 rounded-[7px] text-[11px] font-semibold border transition-colors ${
-                    openBlock === 'all'
-                      ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
-                      : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  {tx('Semua', 'All')} ({overview?.totalClusters ?? 0})
-                </button>
-                {blocks.map((b) => (
-                  <button
-                    key={b.blockKey}
-                    type="button"
-                    onClick={() => handleOpenBlock(b.blockKey, 'all')}
-                    className={`h-[30px] px-2.5 rounded-[7px] text-[11px] font-semibold border transition-colors ${
-                      openBlock === b.blockKey
-                        ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
-                        : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
-                    }`}
-                  >
-                    {b.title.split('&')[0].trim()} ({b.clusterCount})
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <select
-                  aria-label={tx('Urutkan', 'Sort by')}
-                  value={sortOption}
-                  onChange={(e) =>
-                    setSortOption(
-                      e.target.value as 'window_desc' | 'level_desc' | 'events_desc' | 'tenant_asc',
-                    )
-                  }
-                  className="h-[30px] px-2 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text)]"
-                >
-                  <option value="window_desc">{tx('Urut: Terbaru', 'Sort: Latest')}</option>
-                  <option value="level_desc">{tx('Urut: Level Tertinggi', 'Sort: Highest Level')}</option>
-                  <option value="events_desc">{tx('Urut: Events Terbanyak', 'Sort: Most Events')}</option>
-                  <option value="tenant_asc">{tx('Urut: Tenant A–Z', 'Sort: Tenant A–Z')}</option>
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (batchMode) {
-                      setBatchMode(false);
-                      setSelectedIds([]);
-                      setSelectedClusters({});
-                    } else {
-                      setBatchMode(true);
-                    }
-                  }}
-                  className={`h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
-                    batchMode
-                      ? 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
-                      : 'border-[var(--line-strong)] bg-[var(--surface)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  {batchMode ? tx('Batal Batch', 'Cancel Batch') : tx('Pilih Batch', 'Batch Select')}
-                </button>
-              </div>
-            </div>
-
-            {/* Sub-category Pills Bar */}
-            {activeBlockMeta && Object.keys(activeBlockMeta.categoryCounts ?? {}).length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setOpenCategory('all')}
-                  className={`h-[28px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                    openCategory === 'all'
-                      ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
-                      : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  {tx('Semua Kategori', 'All Categories')} ({activeBlockMeta.clusterCount})
-                </button>
-                {Object.entries(activeBlockMeta.categoryCounts)
-                  .sort((a, b) => b[1] - a[1])
-                  .map(([label, cnt]) => (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            {/* Left Pane: Fixed Equal-Height Dedup Cluster List */}
+            <div className="lg:col-span-5 glass-card rounded-xl overflow-hidden flex flex-col lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
+              <div className="shrink-0 h-10 px-3.5 bg-[var(--surface-2)] border-b border-[var(--line)] flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {(batchMode || selectedIds.length > 0) && (
                     <button
-                      key={label}
                       type="button"
-                      onClick={() => setOpenCategory(openCategory === label ? 'all' : label)}
-                      className={`h-[28px] px-2.5 rounded-lg font-mono-tabular text-[10.5px] font-semibold border transition-colors ${
-                        openCategory === label
-                          ? 'bg-[var(--primary-bg)] text-[var(--primary-ink)] border-transparent'
-                          : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
+                      onClick={toggleSelectAllPage}
+                      aria-label={tx('Pilih semua di halaman ini', 'Select all on this page')}
+                      className={`w-[18px] h-[18px] rounded border inline-flex items-center justify-center shrink-0 transition-colors ${
+                        allPageSelected
+                          ? 'bg-[var(--primary-bg)] border-[var(--primary-bg)] text-[var(--primary-ink)]'
+                          : 'bg-[var(--surface)] border-[var(--line-strong)]'
                       }`}
                     >
-                      {label} ({cnt})
+                      {allPageSelected && <Check className="w-3 h-3" aria-hidden="true" />}
                     </button>
-                  ))}
-              </div>
-            )}
-
-            {/* Split-View Workspace: Left Compact List (5 cols) | Right Inline Inspector (7 cols) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Left Pane: Dedup Cluster List */}
-              <div className="lg:col-span-5 rounded-xl border border-[var(--line-strong)] bg-[var(--surface)] overflow-hidden shadow-[var(--shadow)] flex flex-col">
-                <div className="h-10 px-3.5 bg-[var(--surface-2)] border-b border-[var(--line)] flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {(batchMode || selectedIds.length > 0) && (
-                      <button
-                        type="button"
-                        onClick={toggleSelectAllPage}
-                        aria-label={tx('Pilih semua di halaman ini', 'Select all on this page')}
-                        className={`w-[18px] h-[18px] rounded border inline-flex items-center justify-center shrink-0 transition-colors ${
-                          allPageSelected
-                            ? 'bg-[var(--primary-bg)] border-[var(--primary-bg)] text-[var(--primary-ink)]'
-                            : 'bg-[var(--surface)] border-[var(--line-strong)]'
-                        }`}
-                      >
-                        {allPageSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-                      </button>
-                    )}
-                    <Layers className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" aria-hidden="true" />
-                    <span className="font-bold text-[var(--text-2)] truncate">
-                      {openBlock === 'all'
-                        ? tx('Semua Blok', 'All Blocks')
-                        : activeBlockMeta?.title ?? openBlock}{' '}
-                      · {(clustersQ.data?.total ?? 0).toLocaleString('id-ID')}
-                    </span>
-                  </div>
-                  {clustersQ.isFetching && (
-                    <span className="font-mono-tabular text-[10.5px] text-[var(--muted)]">
-                      {tx('memuat...', 'syncing...')}
-                    </span>
                   )}
+                  <Layers className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" aria-hidden="true" />
+                  <span className="font-bold text-[var(--text-2)] truncate">
+                    {openBlock === 'all'
+                      ? tx('Semua Blok', 'All Blocks')
+                      : activeBlockMeta?.title ?? openBlock}{' '}
+                    · {(clustersQ.data?.total ?? 0).toLocaleString('id-ID')}
+                  </span>
                 </div>
-
-                <div className="divide-y divide-[var(--line)] max-h-[680px] overflow-y-auto">
-                  {clustersQ.isLoading && clusterItems.length === 0 ? (
-                    <div className="p-4 space-y-2.5">
-                      {[0, 1, 2, 3, 4].map((i) => (
-                        <div key={i} className="h-[74px] rounded-lg bg-[var(--surface-2)] animate-pulse" />
-                      ))}
-                    </div>
-                  ) : clusterItems.length === 0 ? (
-                    <div className="py-12 px-4 text-center text-xs text-[var(--muted)]">
-                      {tx('Tidak ada cluster dedup pada filter ini.', 'No dedup clusters match this filter.')}
-                    </div>
-                  ) : (
-                    clusterItems.map((c) => {
-                      const isSelected = selectedIds.includes(c.aggregationId);
-                      const isActive = c.aggregationId === activeClusterId;
-                      const catLabel =
-                        c.subcategory && c.subcategory.toLowerCase() !== 'general'
-                          ? c.subcategory
-                          : c.category || c.domain || '-';
-                      return (
-                        <div
-                          key={c.aggregationId}
-                          onClick={() => setActiveClusterId(c.aggregationId)}
-                          className={`px-3.5 py-3 flex items-start gap-2.5 cursor-pointer transition-colors ${
-                            isActive
-                              ? 'bg-[var(--ws-accent-soft)]'
-                              : isSelected
-                                ? 'bg-[var(--ws-accent-soft)]/55'
-                                : 'hover:bg-[var(--surface-hover)]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            aria-label={`Select ${c.aggregationId}`}
-                            aria-pressed={isSelected}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleSelect(c);
-                            }}
-                            className={`mt-0.5 w-[18px] h-[18px] rounded border inline-flex items-center justify-center shrink-0 transition-colors ${
-                              isSelected
-                                ? 'bg-[var(--primary-bg)] border-[var(--primary-bg)] text-[var(--primary-ink)]'
-                                : 'bg-[var(--surface)] border-[var(--line-strong)] hover:border-[var(--ws-accent)]'
-                            }`}
-                          >
-                            {isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
-                          </button>
-
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded-full border font-mono-tabular text-[9.5px] font-semibold ${priorityBadgeCls(
-                                    c.priority,
-                                  )}`}
-                                >
-                                  {c.priority}
-                                </span>
-                                {(c.ruleLevel ?? 0) > 0 && (
-                                  <span className="px-1.5 py-0.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[9.5px] font-semibold text-[var(--text)]">
-                                    Lvl {c.ruleLevel}
-                                  </span>
-                                )}
-                                <span className="px-1.5 py-0.5 rounded border border-[var(--line)] bg-[var(--control)] font-mono-tabular text-[9.5px] font-semibold text-[var(--text-2)] truncate max-w-[120px]">
-                                  {catLabel}
-                                </span>
-                              </div>
-                              <span className="font-mono-tabular text-[10px] font-semibold text-[var(--muted)] shrink-0">
-                                {c.eventCount.toLocaleString('id-ID')} raw
-                              </span>
-                            </div>
-
-                            <div className="text-[12.5px] font-semibold text-[var(--text)] leading-snug line-clamp-2">
-                              {c.ruleDescription || c.actionTtp || catLabel}
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                              <span className="font-mono-tabular text-[var(--muted)] truncate">
-                                {c.actor || '-'} -&gt; {c.target || '-'}
-                              </span>
-                              <span className="font-medium text-[var(--text-2)] shrink-0 flex items-center gap-1.5">
-                                {c.alreadyPromoted && c.promotion?.runId && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onInspectRun(c.promotion!.runId);
-                                    }}
-                                    className="px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)] font-mono-tabular text-[9.5px] font-semibold inline-flex items-center gap-0.5 hover:opacity-85"
-                                  >
-                                    <CheckCircle2 className="w-2.5 h-2.5" aria-hidden="true" />
-                                    {c.promotion.ticketNumber || 'Case'}
-                                  </button>
-                                )}
-                                <span className="truncate max-w-[110px]">
-                                  {c.mecopteraTenant || c.tenantId}
-                                </span>
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                {/* Pagination */}
-                {(clustersQ.data?.total ?? 0) > pageSize && (
-                  <div className="border-t border-[var(--line)] bg-[var(--surface-2)] px-3.5 py-2 flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--muted)] font-mono-tabular">
-                      {tx('Hal', 'Page')} {page + 1} / {totalPages}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={page === 0}
-                        onClick={() => setPage((p) => Math.max(0, p - 1))}
-                        className="h-[28px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-semibold disabled:opacity-40"
-                      >
-                        {tx('Sebelumnya', 'Prev')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={page + 1 >= totalPages}
-                        onClick={() => setPage((p) => p + 1)}
-                        className="h-[28px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-semibold disabled:opacity-40"
-                      >
-                        {tx('Berikutnya', 'Next')}
-                      </button>
-                    </div>
-                  </div>
+                {clustersQ.isFetching && (
+                  <span className="font-mono-tabular text-[10.5px] text-[var(--muted)]">
+                    {tx('memuat...', 'syncing...')}
+                  </span>
                 )}
               </div>
 
-              {/* Right Pane: Inline Forensics & Raw JSON Inspector */}
-              <div className="lg:col-span-7 lg:sticky lg:top-[72px]">
-                <DedupInspectorPane
-                  cluster={activeCluster}
-                  rawData={rawQ.data}
-                  rawLoading={rawQ.isLoading}
-                  rawError={
-                    rawQ.isError
-                      ? rawQ.error instanceof Error
-                        ? rawQ.error.message
-                        : tx('Gagal mengambil raw payload', 'Failed to fetch raw payload')
-                      : null
-                  }
-                  loadingToForm={loadToFormMut.isPending}
-                  onInspectIP={onInspectIP}
-                  onInspectRun={onInspectRun}
-                  onLoadSingle={handleLoadSingle}
-                  onToast={onToast}
-                />
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[var(--line)]">
+                {clustersQ.isLoading && clusterItems.length === 0 ? (
+                  <div className="p-4 space-y-2.5">
+                    {[0, 1, 2, 3, 4].map((i) => (
+                      <div key={i} className="h-[74px] rounded-lg bg-[var(--surface-2)] animate-pulse" />
+                    ))}
+                  </div>
+                ) : clusterItems.length === 0 ? (
+                  <div className="h-full min-h-[200px] flex items-center justify-center px-4 text-center text-xs text-[var(--muted)]">
+                    {tx('Tidak ada cluster dedup pada filter ini.', 'No dedup clusters match this filter.')}
+                  </div>
+                ) : (
+                  clusterItems.map((c) => {
+                    const isSelected = selectedIds.includes(c.aggregationId);
+                    const isActive = c.aggregationId === activeClusterId;
+                    const catLabel =
+                      c.subcategory && c.subcategory.toLowerCase() !== 'general'
+                        ? c.subcategory
+                        : c.category || c.domain || '-';
+                    return (
+                      <div
+                        key={c.aggregationId}
+                        onClick={() => setActiveClusterId(c.aggregationId)}
+                        className={`px-3.5 py-2.5 flex items-start gap-2.5 cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-[var(--ws-accent-soft)]'
+                            : isSelected
+                              ? 'bg-[var(--ws-accent-soft)]/55'
+                              : c.excluded
+                                ? 'bg-[var(--amber-bg)]/30 hover:bg-[var(--amber-bg)]/50 opacity-85'
+                                : 'hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-label={`Select ${c.aggregationId}`}
+                          aria-pressed={isSelected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelect(c);
+                          }}
+                          className={`mt-0.5 w-[18px] h-[18px] rounded border inline-flex items-center justify-center shrink-0 transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--primary-bg)] border-[var(--primary-bg)] text-[var(--primary-ink)]'
+                              : 'bg-[var(--surface)] border-[var(--line-strong)] hover:border-[var(--ws-accent)]'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
+                        </button>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`px-1.5 py-0.5 rounded-full border font-mono-tabular text-[9.5px] font-semibold ${priorityBadgeCls(
+                                  c.priority,
+                                )}`}
+                              >
+                                {c.priority}
+                              </span>
+                              {(c.ruleLevel ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[9.5px] font-semibold text-[var(--text)]">
+                                  Lvl {c.ruleLevel}
+                                </span>
+                              )}
+                              <span className="px-1.5 py-0.5 rounded border border-[var(--line)] bg-[var(--control)] font-mono-tabular text-[9.5px] font-semibold text-[var(--text-2)] truncate max-w-[110px]">
+                                {catLabel}
+                              </span>
+                              {c.excluded && (
+                                <span
+                                  title={c.excludedBy?.join(', ') || 'Excluded'}
+                                  className="px-1.5 py-0.5 rounded border border-[var(--amber-line)] bg-[var(--amber-bg)] font-mono-tabular text-[9px] font-semibold text-[var(--amber)]"
+                                >
+                                  Excluded
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono-tabular text-[10px] font-semibold text-[var(--muted)] shrink-0">
+                              {c.eventCount.toLocaleString('id-ID')} raw
+                            </span>
+                          </div>
+
+                          <div className="text-[12.5px] font-semibold text-[var(--text)] leading-snug line-clamp-2">
+                            {c.ruleDescription || c.actionTtp || catLabel}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                            <span className="font-mono-tabular text-[var(--muted)] truncate">
+                              {c.actor || '-'} → {c.target || '-'}
+                            </span>
+                            <span className="font-medium text-[var(--text-2)] shrink-0 flex items-center gap-1.5">
+                              {c.alreadyPromoted && c.promotion?.runId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onInspectRun(c.promotion!.runId);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)] font-mono-tabular text-[9.5px] font-semibold inline-flex items-center gap-0.5 hover:opacity-85"
+                                >
+                                  <CheckCircle2 className="w-2.5 h-2.5" aria-hidden="true" />
+                                  {c.promotion.ticketNumber || 'Case'}
+                                </button>
+                              )}
+                              <span className="truncate max-w-[110px]">
+                                {c.mecopteraTenant || c.tenantId}
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
+
+              {/* Fixed Bottom Pagination (always pinned so Left & Right bottom edges match!) */}
+              <div className="shrink-0 mt-auto border-t border-[var(--line)] bg-[var(--surface-2)] px-3.5 py-2 flex items-center justify-between text-[11px]">
+                <span className="text-[var(--muted)] font-mono-tabular">
+                  {tx('Hal', 'Page')} {Math.min(page + 1, totalPages)} / {totalPages}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={page === 0}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    className="h-[26px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-semibold disabled:opacity-40"
+                  >
+                    {tx('Sebelumnya', 'Prev')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page + 1 >= totalPages}
+                    onClick={() => setPage((p) => p + 1)}
+                    className="h-[26px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-semibold disabled:opacity-40"
+                  >
+                    {tx('Berikutnya', 'Next')}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Pane: Equal-Height Inline Forensics & Raw JSON Inspector */}
+            <div className="lg:col-span-7">
+              <DedupInspectorPane
+                cluster={activeCluster}
+                rawData={rawQ.data}
+                rawLoading={rawQ.isLoading}
+                rawError={
+                  rawQ.isError
+                    ? rawQ.error instanceof Error
+                      ? rawQ.error.message
+                      : tx('Gagal mengambil raw payload', 'Failed to fetch raw payload')
+                    : null
+                }
+                loadingToForm={loadToFormMut.isPending}
+                onInspectIP={onInspectIP}
+                onInspectRun={onInspectRun}
+                onLoadSingle={handleLoadSingle}
+                onToast={onToast}
+              />
             </div>
           </div>
         )}
       </div>
 
-      {/* Sticky Multi-Select Batch Action Bar (matches FigCraft Screen 4) */}
+      {/* Modular Per-Tenant DQL Exclude Modal */}
+      <DedupExcludeModal
+        open={excludeModalOpen}
+        workspace={workspace}
+        tenants={overview?.tenants ?? []}
+        rules={excludeRules}
+        saving={saveExcludesMut.isPending}
+        errorText={excludeError}
+        onSave={(nextRules) => saveExcludesMut.mutate(nextRules)}
+        onClose={() => {
+          setExcludeError(null);
+          setExcludeModalOpen(false);
+        }}
+      />
+
+      {/* Sticky Multi-Select Batch Action Bar */}
       {selectedIds.length > 0 && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,820px)] rounded-xl border border-[#0369A1] bg-[#082F49] text-[#F0F9FF] shadow-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs">

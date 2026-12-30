@@ -29,6 +29,8 @@ func TestSocFeedEndpointsRequireAuth(t *testing.T) {
 		{http.MethodGet, "/api/soc-feed/overview"},
 		{http.MethodGet, "/api/soc-feed/clusters"},
 		{http.MethodGet, "/api/soc-feed/clusters/AGG-1/raw"},
+		{http.MethodGet, "/api/soc-feed/excludes"},
+		{http.MethodPut, "/api/soc-feed/excludes"},
 		{http.MethodPost, "/api/soc-feed/promote"},
 	}
 	for _, tc := range cases {

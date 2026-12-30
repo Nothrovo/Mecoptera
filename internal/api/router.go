@@ -186,6 +186,8 @@ func NewRouter(deps Dependencies) http.Handler {
 		pr.Get("/api/soc-feed/overview", handleSocFeedOverview(deps))
 		pr.Get("/api/soc-feed/clusters", handleSocFeedClusters(deps))
 		pr.Get("/api/soc-feed/clusters/{id}/raw", handleSocFeedClusterRaw(deps))
+		pr.Get("/api/soc-feed/excludes", handleSocFeedListExcludes(deps))
+		pr.Put("/api/soc-feed/excludes", handleSocFeedSaveExcludes(deps))
 		pr.Post("/api/soc-feed/promote", handleSocFeedPromote(deps))
 
 		// Admin-only routes

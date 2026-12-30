@@ -15,7 +15,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { ComponentType, MouseEvent } from 'react';
-import { getSocFeedOverview, listApprovals, listQueue } from '../../lib/api';
+import { listApprovals, listQueue } from '../../lib/api';
 import { navPath } from '../../lib/router';
 import type { WorkspaceKey } from './Topbar';
 import { useI18n } from '../../lib/i18n';
@@ -59,8 +59,9 @@ const SYS_ITEMS: NavItem[] = [
   { key: 'studio', labelId: 'Pipeline Studio', labelEn: 'Pipeline Studio', icon: SlidersHorizontal, adminOnly: true },
   { key: 'console', labelId: 'Konsol & Health', labelEn: 'Console & Health', icon: Terminal },
   { key: 'settings', labelId: 'Pengaturan', labelEn: 'Settings', icon: Settings2, adminOnly: true },
-  { key: 'about', labelId: 'Tentang', labelEn: 'About', icon: Info },
 ];
+
+const ABOUT_ITEM: NavItem = { key: 'about', labelId: 'Tentang', labelEn: 'About', icon: Info };
 
 interface SidebarProps {
   open: boolean;
@@ -97,24 +98,12 @@ export function Sidebar({
     refetchIntervalInBackground: false,
   });
 
-  const dedupBadgeQ = useQuery({
-    queryKey: ['soc-feed', 'badge', workspace],
-    queryFn: () => getSocFeedOverview({ workspace, range: '24h', status: 'active_no_fp' }),
-    enabled: activeNav !== 'dedup',
-    staleTime: 30_000,
-    retry: false,
-    refetchInterval: sseConnected ? 60000 : 30000,
-    refetchIntervalInBackground: false,
-  });
-
   const queueCount = (queueQ.data?.items ?? []).filter((r) =>
     ['queued', 'running', 'delivering'].includes(r.status),
   ).length;
   const pendingApprovalCount = approvalsQ.data?.counts.pending ?? 0;
-  const dedupClusterCount = dedupBadgeQ.data?.totalClusters ?? 0;
 
   const getBadge = (key: NavKey): string | undefined => {
-    if (key === 'dedup') return dedupClusterCount > 0 ? String(dedupClusterCount) : undefined;
     if (key === 'queue') return String(queueCount);
     if (key === 'approvals') return String(pendingApprovalCount);
     return undefined;
@@ -192,18 +181,39 @@ export function Sidebar({
       <aside
         data-tour="sidebar-nav"
         inert={!open}
-        className={`fixed top-14 bottom-0 left-0 z-30 lg:static lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-md overflow-hidden transition-[width,opacity,transform,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`fixed top-14 bottom-0 left-0 z-30 lg:sticky lg:top-14 lg:bottom-auto lg:h-[calc(100dvh-3.5rem)] lg:self-start lg:z-auto shrink-0 border-r border-[var(--line)] bg-[var(--shell)] backdrop-blur-md overflow-hidden transition-[width,opacity,transform,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           open
             ? 'w-[228px] opacity-100 translate-x-0'
             : 'w-[228px] -translate-x-full opacity-0 pointer-events-none lg:w-0 lg:translate-x-0 lg:border-r-transparent'
         }`}
       >
-        <div className="w-[228px] h-full overflow-y-auto p-3">
-          <nav aria-label={tx('Navigasi utama', 'Main navigation')} className="space-y-5">
+        <div className="w-[228px] h-full flex flex-col">
+          <nav aria-label={tx('Navigasi utama', 'Main navigation')} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-5">
             {renderGroup(tx('Operasi', 'Operations'), OPS_ITEMS)}
             <div className="border-t border-[var(--line)]" />
             {renderGroup(tx('Intelijen & Sistem', 'Intelligence & System'), SYS_ITEMS)}
           </nav>
+
+          <div className="shrink-0 p-3 pt-2.5 border-t border-[var(--line)]">
+            <a
+              href={navPath(ABOUT_ITEM.key)}
+              data-tour="nav-about"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onSelectNav(ABOUT_ITEM.key);
+              }}
+              aria-current={activeNav === ABOUT_ITEM.key ? 'page' : undefined}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors ${
+                activeNav === ABOUT_ITEM.key
+                  ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold border border-[var(--ws-accent-line)]'
+                  : 'text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] border border-transparent'
+              }`}
+            >
+              <ABOUT_ITEM.icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{tx(ABOUT_ITEM.labelId, ABOUT_ITEM.labelEn)}</span>
+            </a>
+          </div>
         </div>
       </aside>
     </>
