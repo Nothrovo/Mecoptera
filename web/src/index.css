@@ -225,6 +225,10 @@
     transition-behavior: allow-discrete;
   }
 
+  dialog.mecoptera-dialog:not([open]) {
+    display: none !important;
+  }
+
   dialog.mecoptera-dialog--drawer {
     position: fixed;
     top: 0;

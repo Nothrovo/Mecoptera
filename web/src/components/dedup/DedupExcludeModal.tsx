@@ -121,7 +121,7 @@ export function DedupExcludeModal({
       open={open}
       onClose={onClose}
       ariaLabel={tx('Kelola Exclude DQL per Tenant', 'Manage Per-Tenant DQL Exclude Rules')}
-      panelClassName="glass-card w-[min(96vw,880px)] h-[min(86dvh,640px)] rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden flex flex-col text-[var(--text)]"
+      panelClassName="glass-card w-[min(96vw,880px)] h-[min(86dvh,640px)] rounded-2xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl overflow-hidden text-[var(--text)]"
     >
       {/* Header */}
       <div className="shrink-0 px-5 py-3.5 border-b border-[var(--line)] bg-[var(--surface-2)] flex items-center justify-between gap-3">

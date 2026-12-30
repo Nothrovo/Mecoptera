@@ -694,7 +694,7 @@ export function DeduplicationView({
   };
 
   return (
-    <div className="space-y-3 pb-20">
+    <div className={`space-y-3 ${selectedIds.length > 0 ? 'pb-20' : 'pb-4'}`}>
       {/* Compact 3-Row Header & Toolbar Card */}
       <div
         data-tour="dedup-filters"
@@ -884,11 +884,11 @@ export function DeduplicationView({
                 <button
                   type="button"
                   onClick={handleBackToBento}
-                  aria-label={tx('Kembali ke Ringkasan Bento', 'Back to Bento Overview')}
+                  aria-label={tx('Kembali ke ringkasan', 'Back to overview')}
                   className="h-[28px] px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 hover:bg-[var(--control-hover)] transition-colors shrink-0"
                 >
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{tx('Bento', 'Bento')}</span>
+                  <span>Back</span>
                 </button>
                 <span className="hidden sm:block w-px h-5 bg-[var(--line-strong)] mx-0.5" aria-hidden="true" />
               </>
