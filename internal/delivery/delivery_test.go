@@ -1160,3 +1160,43 @@ func TestUpsertGoogleDocWithIDDirectPatchAnd404Fallback(t *testing.T) {
 		t.Fatalf("expected 404 fallback to search+create, got fid=%q search=%d create=%d err=%v", fid2, searchCalls, createCalls, err2)
 	}
 }
+
+func TestRenderDriveFilenameAliases(t *testing.T) {
+	snap := runSnapshot{
+		ID:           "run-fallback-1",
+		TicketNumber: "ASOC-0099",
+		IRISCaseID:   "#412",
+		CaseName:     "[MEDIUM] Web Scanning",
+		Tenant:       "TENANT-DEMO",
+		Severity:     "Medium",
+		Workspace:    "soc",
+		CreatedAt:    time.Date(2026, 12, 30, 2, 0, 0, 0, time.UTC),
+	}
+
+	cases := []struct {
+		tpl  string
+		want string
+	}{
+		{"{{ticket}} - {{case_name}}", "ASOC-0099 - [MEDIUM] Web Scanning"},
+		{"{{ticket}} - {{case_name}}.json", "ASOC-0099 - [MEDIUM] Web Scanning.json"},
+		{"{{ticket_number}} - {{workspace}}", "ASOC-0099 - SOC"},
+		{"{{workspace}} {{date_wib}} {{iris_case_id}}", "SOC 2026-12-30 412"},
+		{"", "ASOC-0099 - [MEDIUM] Web Scanning"},
+	}
+
+	for _, tc := range cases {
+		got := renderDriveFilename(tc.tpl, "{{ticket}} - {{case_name}}", snap)
+		if got != tc.want {
+			t.Errorf("renderDriveFilename(%q) = %q, want %q", tc.tpl, got, tc.want)
+		}
+		if strings.Contains(got, "{{") {
+			t.Errorf("renderDriveFilename(%q) left unexpanded placeholder: %q", tc.tpl, got)
+		}
+	}
+
+	// Empty TicketNumber falls back to snap.ID and empty Workspace falls back to ASOC.
+	snapEmpty := runSnapshot{ID: "run-id-77", CaseName: "Demo", CreatedAt: snap.CreatedAt}
+	if got := renderDriveFilename("{{ticket}} - {{workspace}}", "", snapEmpty); got != "run-id-77 - ASOC" {
+		t.Errorf("expected fallback ticket & workspace, got %q", got)
+	}
+}

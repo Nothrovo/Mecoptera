@@ -5,6 +5,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Square,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -12,6 +13,7 @@ import { useEffect, useState } from 'react';
 import {
   getSocFeedConfig,
   saveSocFeedConfig,
+  stopSocFeedSync,
   syncSocFeed,
   testSocFeed,
   type SocFeedConfig,
@@ -33,9 +35,9 @@ const DEFAULT_CONFIG: SocFeedConfig = {
   verifyTls: true,
   timeoutSeconds: 30,
   syncIntervalSeconds: 15,
+  initialLookbackHours: 24,
   defaultSampleLimit: 50,
   defaultGpuProfile: 'a30',
-  enableRuleLevelFallback: false,
   tenantMappings: [],
 };
 
@@ -129,21 +131,40 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
   });
 
   const syncMut = useMutation({
-    mutationFn: syncSocFeed,
+    mutationFn: () => syncSocFeed(),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['soc-feed-config'] });
       void qc.invalidateQueries({ queryKey: ['soc-feed'] });
       onToast(
-        'success',
-        tx(
-          `Sync selesai (${res.sync.lastDedupSynced} cluster, ${res.sync.lastTriageSynced} triage)`,
-          `Sync finished (${res.sync.lastDedupSynced} clusters, ${res.sync.lastTriageSynced} triage)`,
-        ),
+        res.sync.stopped ? 'info' : 'success',
+        res.sync.stopped
+          ? tx('Sync SOC Feed dihentikan', 'SOC Feed sync stopped')
+          : res.sync.hasMore
+            ? tx(
+                `+${res.sync.lastDedupSynced} cluster ditarik — sisa data dilanjutkan di background`,
+                `+${res.sync.lastDedupSynced} clusters pulled — remaining data continuing in background`,
+              )
+            : tx(
+                `Sync selesai (${res.sync.lastDedupSynced} cluster)`,
+                `Sync finished (${res.sync.lastDedupSynced} clusters)`,
+              ),
       );
     },
     onError: (err) => {
       void qc.invalidateQueries({ queryKey: ['soc-feed-config'] });
       onToast('error', err instanceof Error ? err.message : tx('Sync SOC Feed gagal', 'SOC Feed sync failed'));
+    },
+  });
+
+  const stopSyncMut = useMutation({
+    mutationFn: stopSocFeedSync,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['soc-feed-config'] });
+      void qc.invalidateQueries({ queryKey: ['soc-feed'] });
+      onToast('info', tx('Sync SOC Feed dihentikan', 'SOC Feed sync stopped'));
+    },
+    onError: (err) => {
+      onToast('error', err instanceof Error ? err.message : tx('Gagal menghentikan sync', 'Failed to stop sync'));
     },
   });
 
@@ -173,31 +194,41 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
   };
 
   const syncStatus = cfgQ.data?.sync;
+  const canStopSync = Boolean(
+    syncStatus?.configured &&
+      (syncMut.isPending || syncStatus.syncing || syncStatus.hasMore || (syncStatus.enabled && !syncStatus.stopped)),
+  );
   const statusPillKey = !syncStatus?.configured
     ? 'unconfigured'
-    : syncStatus.syncing
+    : syncStatus.syncing || syncStatus.hasMore
       ? 'running'
-      : syncStatus.lastError
-        ? 'degraded'
-        : syncStatus.enabled
-          ? 'healthy'
-          : 'skipped';
+      : syncStatus.stopped
+        ? 'skipped'
+        : syncStatus.lastError
+          ? 'degraded'
+          : syncStatus.enabled
+            ? 'healthy'
+            : 'skipped';
   const statusPillLabel = !syncStatus?.configured
     ? tx('Belum Dikonfigurasi', 'Unconfigured')
     : syncStatus.syncing
       ? tx('Menyinkronkan...', 'Syncing...')
-      : syncStatus.lastError
-        ? tx('Error Sync', 'Sync Error')
-        : syncStatus.enabled
-          ? tx('Aktif', 'Active')
-          : tx('Nonaktif', 'Disabled');
+      : syncStatus.stopped
+        ? tx('Dihentikan', 'Stopped')
+        : syncStatus.hasMore
+          ? tx('Menarik data...', 'Catching up...')
+          : syncStatus.lastError
+            ? tx('Error Sync', 'Sync Error')
+            : syncStatus.enabled
+              ? tx('Aktif', 'Active')
+              : tx('Nonaktif', 'Disabled');
 
   return (
     <SectionCard
-      title={tx('SOC Feed — Upstream Export API v1', 'SOC Feed — Upstream Export API v1')}
+      title={tx('SOC Feed — Upstream Export API v2.1', 'SOC Feed — Upstream Export API v2.1')}
       subtitle={tx(
-        'Tarik hasil dedup & kategorisasi dari dashboard upstream tanpa hardcode URL/key. Secret disimpan terenkripsi di AES-256-GCM Vault.',
-        'Pull dedup & categorization results from upstream dashboard with zero hardcoded URL/key. Secret is encrypted in the AES-256-GCM Vault.',
+        'Tarik klaster dedup & detail alert (DEDUP-01 & DEDUP-02) 1 arah read-only tanpa hardcode URL/key. Secret disimpan terenkripsi di AES-256-GCM Vault.',
+        'Pull dedup clusters & alert details (DEDUP-01 & DEDUP-02) 1-way read-only with zero hardcoded URL/key. Secret is encrypted in the AES-256-GCM Vault.',
       )}
       action={
         <div className="flex flex-wrap items-center gap-2">
@@ -221,6 +252,15 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
           </button>
           <button
             type="button"
+            disabled={stopSyncMut.isPending || !canStopSync}
+            onClick={() => stopSyncMut.mutate()}
+            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-xs font-semibold hover:opacity-90 disabled:opacity-45"
+          >
+            <Square className="w-3 h-3 fill-current" />
+            {tx('Stop Sync', 'Stop Sync')}
+          </button>
+          <button
+            type="button"
             disabled={saveMut.isPending}
             onClick={() => saveMut.mutate()}
             className="h-[36px] inline-flex items-center gap-1.5 px-3.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold hover:opacity-95 disabled:opacity-60"
@@ -238,12 +278,12 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
             <StatusPill status={statusPillKey} label={statusPillLabel} />
             <span className="text-[var(--muted)] font-mono-tabular">
               {tx('Sync sukses terakhir', 'Last success')}: {formatSyncTime(syncStatus?.lastSuccessAt)}
+              {syncStatus?.cursorSince ? ` · cursor ${formatSyncTime(syncStatus.cursorSince)}` : ''}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[var(--muted)] font-mono-tabular">
-            <span>Dedup: {syncStatus?.summary?.dedup_closed ?? 0}</span>
-            <span>Threat: {syncStatus?.summary?.verified_threat ?? 0}</span>
-            <span>GT: {syncStatus?.summary?.groundtruth ?? 0}</span>
+            <span>Schema: v{syncStatus?.summary?.schema_version || '2.1'}</span>
+            <span>Dedup Closed: {(syncStatus?.summary?.dedup_closed ?? 0).toLocaleString('id-ID')}</span>
           </div>
         </div>
 
@@ -269,8 +309,8 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
             <div className="font-mono-tabular">
               {testResult.ok
                 ? tx(
-                    `Terhubung ke Export API v1 — dedup_closed=${testResult.summary?.dedup_closed ?? 0}, verified_threat=${testResult.summary?.verified_threat ?? 0}, groundtruth=${testResult.summary?.groundtruth ?? 0}`,
-                    `Connected to Export API v1 — dedup_closed=${testResult.summary?.dedup_closed ?? 0}, verified_threat=${testResult.summary?.verified_threat ?? 0}, groundtruth=${testResult.summary?.groundtruth ?? 0}`,
+                    `Terhubung ke Export API v${testResult.summary?.schema_version || '2.1'} — dedup_closed=${(testResult.summary?.dedup_closed ?? 0).toLocaleString('id-ID')}`,
+                    `Connected to Export API v${testResult.summary?.schema_version || '2.1'} — dedup_closed=${(testResult.summary?.dedup_closed ?? 0).toLocaleString('en-US')}`,
                   )
                 : testResult.error}
             </div>
@@ -285,8 +325,8 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
             </div>
             <div className="text-[var(--muted)] mt-0.5">
               {tx(
-                'Menarik cluster CLOSED & triage menggunakan keyset pagination ke cache lokal PostgreSQL agar UI Bento cepat & hemat rate-limit.',
-                'Polls CLOSED clusters & triage via keyset pagination into local PostgreSQL cache for fast Bento UI & low upstream load.',
+                'Menarik klaster CLOSED (DEDUP-01) menggunakan keyset pagination ke cache lokal PostgreSQL agar UI Bento cepat & hemat rate-limit.',
+                'Polls CLOSED clusters (DEDUP-01) via keyset pagination into local PostgreSQL cache for fast Bento UI & low upstream load.',
               )}
             </div>
           </div>
@@ -319,7 +359,7 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
           <div className="space-y-1.5 sm:col-span-2">
             <label className="block space-y-1">
               <span className="font-semibold text-[var(--text-2)]">
-                Export API Key (`X-Export-API-Key`){' '}
+                Export API Key (`X-API-Key`){' '}
                 {form.hasApiKey ? tx('(Tersimpan Terenkripsi)', '(Stored Encrypted)') : ''}
               </span>
               <input
@@ -374,6 +414,19 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
             />
           </label>
           <label className="space-y-1">
+            <span className="font-semibold text-[var(--text-2)]">
+              {tx('Initial Sync Lookback (jam, 1–720)', 'Initial Sync Lookback (hours, 1–720)')}
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              value={form.initialLookbackHours}
+              onChange={(e) => setForm((p) => ({ ...p, initialLookbackHours: Number(e.target.value) || 24 }))}
+              className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+            />
+          </label>
+          <label className="space-y-1">
             <span className="font-semibold text-[var(--text-2)]">{tx('Default Sample Limit Raw (1–200)', 'Default Raw Sample Limit (1–200)')}</span>
             <input
               type="number"
@@ -384,7 +437,7 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
               className="w-full h-[38px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
             />
           </label>
-          <label className="space-y-1">
+          <label className="space-y-1 sm:col-span-2">
             <span className="font-semibold text-[var(--text-2)]">{tx('Default GPU Profile Promote', 'Default Promote GPU Profile')}</span>
             <input
               type="text"
@@ -405,20 +458,6 @@ export function SocFeedSettingsSection({ onToast }: SocFeedSettingsSectionProps)
               className="accent-[var(--ws-accent)]"
             />
             <span>{tx('Verifikasi sertifikat TLS (HTTPS)', 'Verify TLS certificate (HTTPS)')}</span>
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--text-2)]">
-            <input
-              type="checkbox"
-              checked={form.enableRuleLevelFallback}
-              onChange={(e) => setForm((p) => ({ ...p, enableRuleLevelFallback: e.target.checked }))}
-              className="accent-[var(--ws-accent)]"
-            />
-            <span>
-              {tx(
-                'Aktifkan fallback rule_level via /api/aggregates/{id}/logs',
-                'Enable rule_level fallback via /api/aggregates/{id}/logs',
-              )}
-            </span>
           </label>
         </div>
 

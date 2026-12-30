@@ -11,6 +11,15 @@ const ConfigKey = "soc_feed_config"
 // SecretKeyAPIKey is the encrypted_secrets key storing the Export API key.
 const SecretKeyAPIKey = "soc_feed_api_key"
 
+// DefaultInitialLookbackHours bounds initial sync when no cursor exists yet.
+const DefaultInitialLookbackHours = 24
+
+// MinInitialLookbackHours and MaxInitialLookbackHours define allowed lookback bounds.
+const (
+	MinInitialLookbackHours = 1
+	MaxInitialLookbackHours = 720
+)
+
 // TenantMapping maps an upstream dashboard tenant_id to a Mecoptera workspace & tenant.
 type TenantMapping struct {
 	SourceTenantID  string `json:"sourceTenantId"`
@@ -18,49 +27,47 @@ type TenantMapping struct {
 	Workspace       string `json:"workspace"`
 }
 
-// Config holds runtime settings for pulling from the upstream Export API v1.
+// Config holds runtime settings for pulling from the upstream Export API v2.1 (DEDUP-01 & DEDUP-02).
 type Config struct {
-	Enabled                 bool            `json:"enabled"`
-	BaseURL                 string          `json:"baseUrl"`
-	APIKey                  string          `json:"apiKey,omitempty"`
-	HasAPIKey               bool            `json:"hasApiKey,omitempty"`
-	VerifyTLS               bool            `json:"verifyTls"`
-	TimeoutSeconds          int             `json:"timeoutSeconds"`
-	SyncIntervalSeconds     int             `json:"syncIntervalSeconds"`
-	DefaultSampleLimit      int             `json:"defaultSampleLimit"`
-	DefaultGPUProfile       string          `json:"defaultGpuProfile"`
-	EnableRuleLevelFallback bool            `json:"enableRuleLevelFallback"`
-	TenantMappings          []TenantMapping `json:"tenantMappings"`
+	Enabled              bool            `json:"enabled"`
+	BaseURL              string          `json:"baseUrl"`
+	APIKey               string          `json:"apiKey,omitempty"`
+	HasAPIKey            bool            `json:"hasApiKey,omitempty"`
+	VerifyTLS            bool            `json:"verifyTls"`
+	TimeoutSeconds       int             `json:"timeoutSeconds"`
+	SyncIntervalSeconds  int             `json:"syncIntervalSeconds"`
+	InitialLookbackHours int             `json:"initialLookbackHours"`
+	DefaultSampleLimit   int             `json:"defaultSampleLimit"`
+	DefaultGPUProfile    string          `json:"defaultGpuProfile"`
+	TenantMappings       []TenantMapping `json:"tenantMappings"`
 }
 
 // ConfigOverride allows partial unsaved config overrides (e.g., for POST /api/soc-feed/test).
 type ConfigOverride struct {
-	Enabled                 *bool           `json:"enabled,omitempty"`
-	BaseURL                 string          `json:"baseUrl,omitempty"`
-	APIKey                  string          `json:"apiKey,omitempty"`
-	ClearAPIKey             bool            `json:"clearApiKey,omitempty"`
-	VerifyTLS               *bool           `json:"verifyTls,omitempty"`
-	TimeoutSeconds          *int            `json:"timeoutSeconds,omitempty"`
-	SyncIntervalSeconds     *int            `json:"syncIntervalSeconds,omitempty"`
-	DefaultSampleLimit      *int            `json:"defaultSampleLimit,omitempty"`
-	DefaultGPUProfile       string          `json:"defaultGpuProfile,omitempty"`
-	EnableRuleLevelFallback *bool           `json:"enableRuleLevelFallback,omitempty"`
-	TenantMappings          []TenantMapping `json:"tenantMappings,omitempty"`
+	Enabled              *bool           `json:"enabled,omitempty"`
+	BaseURL              string          `json:"baseUrl,omitempty"`
+	APIKey               string          `json:"apiKey,omitempty"`
+	ClearAPIKey          bool            `json:"clearApiKey,omitempty"`
+	VerifyTLS            *bool           `json:"verifyTls,omitempty"`
+	TimeoutSeconds       *int            `json:"timeoutSeconds,omitempty"`
+	SyncIntervalSeconds  *int            `json:"syncIntervalSeconds,omitempty"`
+	InitialLookbackHours *int            `json:"initialLookbackHours,omitempty"`
+	DefaultSampleLimit   *int            `json:"defaultSampleLimit,omitempty"`
+	DefaultGPUProfile    string          `json:"defaultGpuProfile,omitempty"`
+	TenantMappings       []TenantMapping `json:"tenantMappings,omitempty"`
 }
 
-// ExportSummaryResponse mirrors GET /api/v1/export/summary.
+// ExportSummaryResponse summarizes connectivity and parity returned by DEDUP-01 (?limit=1&include_total=true).
 type ExportSummaryResponse struct {
-	SchemaVersion         string `json:"schema_version"`
-	GeneratedAt           string `json:"generated_at"`
-	DedupClosed           int64  `json:"dedup_closed"`
-	VerifiedThreat        int64  `json:"verified_threat"`
-	Groundtruth           int64  `json:"groundtruth"`
-	TotalTriageExportable int64  `json:"total_triage_exportable"`
+	SchemaVersion string `json:"schema_version"`
+	DedupClosed   int64  `json:"dedup_closed"`
+	Count         int    `json:"count,omitempty"`
 }
 
-// ExportDedupResponse mirrors GET /api/v1/export/dedup.
+// ExportDedupResponse mirrors GET /api/v1/export/dedup (DEDUP-01).
 type ExportDedupResponse struct {
 	SchemaVersion string           `json:"schema_version"`
+	DedupClosed   *int64           `json:"dedup_closed,omitempty"`
 	Count         int              `json:"count"`
 	HasMore       bool             `json:"has_more"`
 	NextSince     string           `json:"next_since"`
@@ -68,36 +75,28 @@ type ExportDedupResponse struct {
 	Items         []map[string]any `json:"items"`
 }
 
-// ExportTriageResponse mirrors GET /api/v1/export/triage.
-type ExportTriageResponse struct {
-	SchemaVersion string           `json:"schema_version"`
-	Count         int              `json:"count"`
-	IncludeFull   bool             `json:"include_full"`
-	HasMore       bool             `json:"has_more"`
-	NextSince     string           `json:"next_since"`
-	NextAfterID   string           `json:"next_after_id"`
-	Items         []map[string]any `json:"items"`
+// ExportAlertItem mirrors an item inside GET /api/v1/export/clusters/{id}/alerts (DEDUP-02).
+type ExportAlertItem struct {
+	EventID    string         `json:"event_id"`
+	Timestamp  string         `json:"timestamp"`
+	IngestedAt string         `json:"ingested_at"`
+	TenantID   string         `json:"tenant_id"`
+	Normalized map[string]any `json:"normalized,omitempty"`
+	RawPayload any            `json:"raw_payload,omitempty"`
 }
 
-// ExportRawItem mirrors an item inside GET /api/v1/export/clusters/{id}/raw.
-type ExportRawItem struct {
-	EventID    string `json:"event_id"`
-	Timestamp  string `json:"timestamp"`
-	IngestedAt string `json:"ingested_at"`
-	TenantID   string `json:"tenant_id"`
-	RawPayload any    `json:"raw_payload"`
-}
-
-// ExportRawResponse mirrors GET /api/v1/export/clusters/{id}/raw.
-type ExportRawResponse struct {
-	SchemaVersion string          `json:"schema_version"`
-	AggregationID string          `json:"aggregation_id"`
-	Total         int             `json:"total"`
-	Limit         int             `json:"limit"`
-	Offset        int             `json:"offset"`
-	Count         int             `json:"count"`
-	HasMore       bool            `json:"has_more"`
-	Items         []ExportRawItem `json:"items"`
+// ExportAlertsResponse mirrors GET /api/v1/export/clusters/{id}/alerts (DEDUP-02).
+type ExportAlertsResponse struct {
+	SchemaVersion     string            `json:"schema_version"`
+	AggregationID     string            `json:"aggregation_id"`
+	Total             int               `json:"total"`
+	Limit             int               `json:"limit"`
+	Offset            int               `json:"offset"`
+	Count             int               `json:"count"`
+	HasMore           bool              `json:"has_more"`
+	IncludeRaw        bool              `json:"include_raw"`
+	IncludeNormalized bool              `json:"include_normalized"`
+	Items             []ExportAlertItem `json:"items"`
 }
 
 // SyncCursor represents a row in soc_feed_sync_cursors.
@@ -121,6 +120,7 @@ type ClusterRecord struct {
 	ActionTTP       string          `json:"actionTtp"`
 	BlockKey        string          `json:"blockKey"`
 	RuleID          string          `json:"ruleId"`
+	RuleLevel       int             `json:"ruleLevel"`
 	RuleDescription string          `json:"ruleDescription"`
 	Actor           string          `json:"actor"`
 	Target          string          `json:"target"`
@@ -132,18 +132,6 @@ type ClusterRecord struct {
 	WindowEnd       *time.Time      `json:"windowEnd,omitempty"`
 	Payload         json.RawMessage `json:"payload,omitempty"`
 	SyncedAt        time.Time       `json:"syncedAt"`
-}
-
-// TriageRecord represents a cached triage row in soc_feed_triage.
-type TriageRecord struct {
-	TriageID     string          `json:"triageId"`
-	IncidentID   string          `json:"incidentId"`
-	TenantID     string          `json:"tenantId"`
-	EventType    string          `json:"eventType"`
-	TriageStatus string          `json:"triageStatus"`
-	Payload      json.RawMessage `json:"payload,omitempty"`
-	UpdatedAt    *time.Time      `json:"updatedAt,omitempty"`
-	SyncedAt     time.Time       `json:"syncedAt"`
 }
 
 // PromotionRecord represents a row in soc_feed_promotions.
@@ -193,11 +181,13 @@ type SyncStatus struct {
 	Enabled         bool                   `json:"enabled"`
 	Configured      bool                   `json:"configured"`
 	Syncing         bool                   `json:"syncing"`
+	Stopped         bool                   `json:"stopped,omitempty"`
+	HasMore         bool                   `json:"hasMore,omitempty"`
+	CursorSince     *time.Time             `json:"cursorSince,omitempty"`
 	LastSyncAt      *time.Time             `json:"lastSyncAt,omitempty"`
 	LastSuccessAt   *time.Time             `json:"lastSuccessAt,omitempty"`
 	LastError       string                 `json:"lastError,omitempty"`
 	LastDedupSynced int                    `json:"lastDedupSynced"`
-	LastTriageSync  int                    `json:"lastTriageSynced"`
 	Summary         *ExportSummaryResponse `json:"summary,omitempty"`
 }
 
@@ -256,6 +246,7 @@ type ClusterItem struct {
 	ActionTTP       string         `json:"actionTtp"`
 	Priority        string         `json:"priority"`
 	RuleID          string         `json:"ruleId"`
+	RuleLevel       int            `json:"ruleLevel"`
 	RuleDescription string         `json:"ruleDescription"`
 	Actor           string         `json:"actor"`
 	Target          string         `json:"target"`

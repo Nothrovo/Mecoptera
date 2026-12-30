@@ -85,8 +85,8 @@ func ResolveBlockKey(category, subcategory, primaryCategory, domain string) stri
 		}
 	}
 
-	// Fallback by domain/primary_category when subcategory is absent or custom.
-	for _, raw := range []string{domain, primaryCategory} {
+	// Fallback by domain/primary_category/category when subcategory is absent or generic (e.g., "General").
+	for _, raw := range []string{domain, primaryCategory, category} {
 		switch strings.ToLower(strings.TrimSpace(raw)) {
 		case "malware":
 			return BlockMalwareC2
@@ -103,8 +103,25 @@ func ResolveBlockKey(category, subcategory, primaryCategory, domain string) stri
 	return BlockSystemOps
 }
 
-// PriorityForCluster computes display priority P0..P3 from OCSF severity ID and block key.
-func PriorityForCluster(blockKey string, ocsfSeverityID int) string {
+// PriorityForCluster computes display priority P0..P3 from top-level rule_level (preferred),
+// falling back to OCSF severity ID and block key.
+func PriorityForCluster(blockKey string, ruleLevel, ocsfSeverityID int) string {
+	switch {
+	case ruleLevel >= 15:
+		return "P0"
+	case ruleLevel >= 12:
+		if blockKey == BlockMalwareC2 || blockKey == BlockWebAttack {
+			return "P0"
+		}
+		return "P1"
+	case ruleLevel >= 7:
+		if blockKey == BlockMalwareC2 {
+			return "P1"
+		}
+		return "P2"
+	case ruleLevel > 0:
+		return "P3"
+	}
 	switch {
 	case ocsfSeverityID >= 5:
 		return "P0"

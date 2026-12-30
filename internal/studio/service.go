@@ -438,13 +438,13 @@ type PipelineStageConfig struct {
 	Order   int    `json:"order"`
 }
 
-// UpdatePipelineConfig validates and updates runtime, stages, delivery_channels, wazuh_config, or queue_failsafe config.
-func (s *Service) UpdatePipelineConfig(ctx context.Context, key string, value any, actor string) (any, error) {
+// normalizePipelineConfigValue validates pipeline_configs keys and normalizes payload values.
+func normalizePipelineConfigValue(key string, value any) (string, any, error) {
 	k := strings.TrimSpace(key)
 	switch k {
-	case "runtime", "stages", "delivery_channels", "wazuh_config", "queue_failsafe":
+	case "runtime", "stages", "delivery_channels", "wazuh_config", "soc_feed_config", "queue_failsafe":
 	default:
-		return nil, &auth.APIError{Status: 400, Message: "Kunci pipeline_configs harus runtime, stages, delivery_channels, wazuh_config, atau queue_failsafe"}
+		return "", nil, &auth.APIError{Status: 400, Message: "Kunci pipeline_configs harus runtime, stages, delivery_channels, wazuh_config, soc_feed_config, atau queue_failsafe"}
 	}
 
 	normalized := value
@@ -453,19 +453,37 @@ func (s *Service) UpdatePipelineConfig(ctx context.Context, key string, value an
 		raw, _ := json.Marshal(value)
 		var chs []DeliveryChannelConfig
 		if err := json.Unmarshal(raw, &chs); err != nil {
-			return nil, &auth.APIError{Status: 400, Message: "Format delivery_channels tidak valid"}
+			return "", nil, &auth.APIError{Status: 400, Message: "Format delivery_channels tidak valid"}
 		}
 		normalized = NormalizeDeliveryChannelsOrder(chs)
 	case "stages":
 		raw, _ := json.Marshal(value)
 		var stgs []PipelineStageConfig
 		if err := json.Unmarshal(raw, &stgs); err != nil {
-			return nil, &auth.APIError{Status: 400, Message: "Format stages tidak valid"}
+			return "", nil, &auth.APIError{Status: 400, Message: "Format stages tidak valid"}
 		}
 		for i := range stgs {
 			stgs[i].Order = i + 1
 		}
 		normalized = stgs
+	case "soc_feed_config":
+		raw, _ := json.Marshal(value)
+		var cfgMap map[string]any
+		if err := json.Unmarshal(raw, &cfgMap); err != nil {
+			return "", nil, &auth.APIError{Status: 400, Message: "Format soc_feed_config tidak valid"}
+		}
+		delete(cfgMap, "apiKey")
+		delete(cfgMap, "hasApiKey")
+		normalized = cfgMap
+	}
+	return k, normalized, nil
+}
+
+// UpdatePipelineConfig validates and updates runtime, stages, delivery_channels, wazuh_config, soc_feed_config, or queue_failsafe config.
+func (s *Service) UpdatePipelineConfig(ctx context.Context, key string, value any, actor string) (any, error) {
+	k, normalized, err := normalizePipelineConfigValue(key, value)
+	if err != nil {
+		return nil, err
 	}
 
 	b, err := json.Marshal(normalized)

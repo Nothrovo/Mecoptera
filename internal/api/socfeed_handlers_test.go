@@ -25,6 +25,7 @@ func TestSocFeedEndpointsRequireAuth(t *testing.T) {
 		{http.MethodPut, "/api/soc-feed/config"},
 		{http.MethodPost, "/api/soc-feed/test"},
 		{http.MethodPost, "/api/soc-feed/sync"},
+		{http.MethodPost, "/api/soc-feed/sync/stop"},
 		{http.MethodGet, "/api/soc-feed/overview"},
 		{http.MethodGet, "/api/soc-feed/clusters"},
 		{http.MethodGet, "/api/soc-feed/clusters/AGG-1/raw"},
@@ -41,7 +42,6 @@ func TestSocFeedEndpointsRequireAuth(t *testing.T) {
 }
 
 func TestSocFeedSaveConfigRequiresAdmin(t *testing.T) {
-	// RequireAdmin with nil user in context must reject with 403/401 (never allow).
 	handler := auth.RequireAdmin(handleSocFeedSaveConfig(Dependencies{}))
 	req := httptest.NewRequest(http.MethodPut, "/api/soc-feed/config", bytes.NewBufferString(`{"enabled":true}`))
 	rec := httptest.NewRecorder()
@@ -98,19 +98,19 @@ func TestSocFeedTestEndpoint(t *testing.T) {
 		t.Fatalf("expected 400 when SOC_FEED_BASE_URL is empty, got %d (%s)", recEmpty.Code, recEmpty.Body.String())
 	}
 
-	// 2. Mock upstream returning 200 with valid X-Export-API-Key, 401 otherwise
+	// 2. Mock upstream v2.1 returning 200 with valid X-API-Key on DEDUP-01?include_total=true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/export/summary" {
+		if r.URL.Path != "/api/v1/export/dedup" || r.URL.Query().Get("include_total") != "true" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if r.Header.Get("X-Export-API-Key") != "valid-key" {
+		if r.Header.Get("X-API-Key") != "valid-key" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"detail":"invalid key"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"1.0","dedup_closed":7,"verified_threat":2,"groundtruth":1,"total_triage_exportable":3}`))
+		_, _ = w.Write([]byte(`{"schema_version":"2.1","dedup_closed":7,"count":1,"items":[]}`))
 	}))
 	defer srv.Close()
 
@@ -154,9 +154,9 @@ func TestSocFeedTestRequiresAdminAndBlocksCrossOriginSecretForward(t *testing.T)
 	// 2. Stored API key must NOT be forwarded to a different origin override when apiKey is omitted
 	var gotHeader string
 	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHeader = r.Header.Get("X-Export-API-Key")
+		gotHeader = r.Header.Get("X-API-Key")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"1.0"}`))
+		_, _ = w.Write([]byte(`{"schema_version":"2.1","dedup_closed":0,"count":0,"items":[]}`))
 	}))
 	defer otherSrv.Close()
 
@@ -176,6 +176,31 @@ func TestSocFeedTestRequiresAdminAndBlocksCrossOriginSecretForward(t *testing.T)
 	recCross := httptest.NewRecorder()
 	handleSocFeedTest(deps).ServeHTTP(recCross, httptest.NewRequest(http.MethodPost, "/api/soc-feed/test", bytes.NewReader(overrideBody)))
 	if gotHeader != "" {
-		t.Fatalf("stored API key leaked to cross-origin override server: X-Export-API-Key=%q", gotHeader)
+		t.Fatalf("stored API key leaked to cross-origin override server: X-API-Key=%q", gotHeader)
+	}
+}
+
+func TestParseOptionalSocFeedTimeWIB(t *testing.T) {
+	cases := []struct {
+		raw   string
+		isEnd bool
+		want  string
+	}{
+		{"2026-12-29T17:00", false, "2026-12-29T10:00:00Z"},
+		{"2026-12-30T17:00", true, "2026-12-30T10:00:00Z"},
+		{"2026-12-30T23:59", true, "2026-12-30T16:59:59.999999999Z"},
+		{"2026-12-30T08:15:30Z", false, "2026-12-30T08:15:30Z"},
+	}
+	for _, tc := range cases {
+		got := parseOptionalSocFeedTime(tc.raw, tc.isEnd)
+		if got == nil {
+			t.Fatalf("parseOptionalSocFeedTime(%q, %v) returned nil", tc.raw, tc.isEnd)
+		}
+		if got.UTC().Format("2006-01-02T15:04:05.999999999Z") != tc.want {
+			t.Errorf("parseOptionalSocFeedTime(%q, %v) = %s, want %s", tc.raw, tc.isEnd, got.UTC().Format("2006-01-02T15:04:05.999999999Z"), tc.want)
+		}
+	}
+	if parseOptionalSocFeedTime("", false) != nil {
+		t.Errorf("expected nil for empty time")
 	}
 }

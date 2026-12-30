@@ -1,6 +1,6 @@
 # AGENTS.md — Mecoptera Project Context & Living Handover
 
-> **Last updated:** 2026-12-29 | **Branch:** `feat/soc-feed-integration` | **Baseline commit:** `dc3ed78` (+ pull-based SOC Feed backend integration & JSON control-char parser fix)
+> **Last updated:** 2026-12-30 | **Branch:** `release/v3.1.0-soc-feed` (`v3.1.0`) | **Baseline commit:** `b940b5f` (+ SOC Feed Export API v2.1 alignment, WIB range, Stop Sync & Drive filename template fix)
 
 This file is the **single source of truth** for any AI coding agent starting, continuing, or handing over a session in **Mecoptera**. Read it before inspecting large chunks of code, modifying schemas, editing routes, or running tests.
 
@@ -106,11 +106,11 @@ internal/
   pipeline/                     # Alert parser, classifier, 18 brute-force profiles, dossier/composer/markdown, worker, golden parity tests
   retention/                    # Background pruner for expired raw logs & step payloads
   secrets/                      # PostgreSQL AES-256-GCM secret vault
-  socfeed/                      # Pull-based upstream Export API v1 client, keyset syncer, taxonomy mapper, local cache store
+  socfeed/                      # Pull-based upstream Export API v2.1 (DEDUP-01 & DEDUP-02) client, keyset syncer, taxonomy mapper, local cache store
   sse/                          # Server-Sent Events hub
   studio/                       # Pipeline Studio service (GPUs, presets, prompts, configs)
   wazuh/                        # Wazuh Indexer client for Wazuh Hit view
-migrations/                     # 001..016 SQL migrations + embed.go
+migrations/                     # 001..017 SQL migrations + embed.go
 web/
   public/                       # Favicons, mecoptera-logo.png, theme-init.js, mascot/
   src/
@@ -201,6 +201,7 @@ SECURITY.md / THREAT-MODEL.md   # Hardening checklist & threat model
 | `014_session_expiry_policy.sql` | `sessions.keep_session` and `sessions.idle_timeout_sec` |
 | `015_case_execution_timing.sql` | `pipeline_runs.approval_ready_at` and `completed_at` + historical backfill (also executed in Multi-DB workspace migrations) |
 | `016_soc_feed_sync.sql` | Core tables for pull-based SOC Feed (`soc_feed_sync_cursors`, `soc_feed_clusters`, `soc_feed_triage`, `soc_feed_promotions`) |
+| `017_soc_feed_rule_level.sql` | Adds `rule_level INT NOT NULL DEFAULT 0` to `soc_feed_clusters` for Export API v2.1 (`DEDUP-01`) |
 
 ---
 
@@ -214,7 +215,7 @@ SECURITY.md / THREAT-MODEL.md   # Hardening checklist & threat model
   - AI/Runs/Delivery: `/api/gpus`, `/api/gpus/{id}/models`, `/api/presets`, `/api/runs/{id}`, `/steps`, `/steps/{stepId}`, `/retry-step`, `/delivery`, `/delivery/retry-all`, `/delivery/{channel}/retry`
   - Approvals & Reports: `/api/approvals` (`GET`, `/purge`, `/{id}` `GET/PATCH/DELETE`, `/classification`, `/decide`, `/cancel`, `/reopen`, `/check-deadlines`), `/api/reports/{source}/{id}/pdf|docx`
   - Email & Recommendations: `/api/email/recipients|preview|send|history`, `/api/email/history/{id}/retry`, `/api/recommendations` (`GET/POST/PUT/DELETE`, `/suggest`, `/use`)
-  - Actors/Studio/Health/Wazuh/SOC Feed: `/api/actors/search|search-batch`, `/api/studio/overview`, `/api/troubleshooting/health-matrix`, `/api/integrations/google/status`, `/api/wazuh/config` (`GET`), `/api/wazuh/hits`, `/api/wazuh/test`, `/api/soc-feed/config` (`GET`), `/api/soc-feed/sync`, `/api/soc-feed/overview`, `/api/soc-feed/clusters`, `/api/soc-feed/clusters/{id}/raw`, `/api/soc-feed/promote`
+  - Actors/Studio/Health/Wazuh/SOC Feed: `/api/actors/search|search-batch`, `/api/studio/overview`, `/api/troubleshooting/health-matrix`, `/api/integrations/google/status`, `/api/wazuh/config` (`GET`), `/api/wazuh/hits`, `/api/wazuh/test`, `/api/soc-feed/config` (`GET`), `/api/soc-feed/sync`, `/api/soc-feed/sync/stop`, `/api/soc-feed/overview`, `/api/soc-feed/clusters`, `/api/soc-feed/clusters/{id}/raw`, `/api/soc-feed/promote`
 - **Admin-only (`RequireAdmin`):**
   - Users CRUD (`/api/users`, `/api/users/{id}`)
   - Wazuh & SOC Feed config write/test (`PUT /api/wazuh/config`, `PUT /api/soc-feed/config`, `POST /api/soc-feed/test`), IRIS test (`/api/integrations/iris/test`), Google OAuth config/auth-url/disconnect
@@ -261,6 +262,8 @@ docker compose -f docker-compose.v3.yml up -d --build   # Cutover template (:878
 ---
 
 ## Recent Changes (Handover Log)
+
+- `v3.1.0` (2026-12-30) — `release(v3.1.0)`: Bumped app version to `3.1.0` on `release/v3.1.0-soc-feed`; fixed Google Drive filename template aliases (`{{ticket}}` and `{{workspace}}`) in `internal/delivery/orchestrator.go` (`renderDriveFilename`) with unit test `TestRenderDriveFilenameAliases`; aligned local SOC Feed strictly to read-only Export API v2.1 (`X-API-Key` header, only `DEDUP-01` `GET /api/v1/export/dedup` & `DEDUP-02` `GET /api/v1/export/clusters/{id}/alerts`, `initialLookbackHours` default 24h preventing full historical backfill, top-level `rule_level` column via `017_soc_feed_rule_level.sql` + `coreDDL`, removal of obsolete v1 `/summary`/`/triage`/`/raw`/`/incidents` & fallback calls, cursor reset on BaseURL change or `{"resetCursor":true}`, and matching Settings/Deduplication UI updates incl. `Export API v2.1` tab subtitle); whitelisted `soc_feed_config` (stripping `apiKey`/`hasApiKey`) in `Studio.UpdatePipelineConfig` (`internal/studio/service.go`) and refreshed `Syncer` status immediately on save (`RefreshConfigStatus`); replaced `DeduplicationView` time dropdown with shared WIB `DateTimeRangePicker` (presets incl. 17:00–17:00 + custom hours) and parsed WIB `from`/`to` via `db.ParseFlexibleWIBTime` in `socfeed_handlers.go`; switched `UpsertClusters` to `pgx.Batch`, bounded synchronous `SyncNow` passes (10 pages / 12s) with automatic background `TriggerCatchup()` + `HasMore`/`CursorSince` status, added a visible `lastError` banner in `DeduplicationView`, and added `POST /api/soc-feed/sync/stop` (`StopSync()`/`Resume()`) with **Stop Sync** buttons in `DeduplicationView` & `SocFeedSettingsSection`.
 
 - `uncommitted` (2026-12-29) — `fix(security,pipeline)`: Remediated pre-push security audit findings (`POST /api/soc-feed/test` moved to `RequireAdmin` with cross-origin Vault API key forwarding block and redirect blocking via `CheckRedirect`; `ValidateSafeUpstreamID` + cache/workspace checks on `GET /api/soc-feed/clusters/{id}/raw`; sanitized internal server IP/SMTP hostname in `docs/DOKUMENTASI.md` and `internal/netutil/dialer_test.go`), and relaxed AI recommendations to 1–5 relevant points without forced HTTP 200/300 log audits on pure HTTP 400/4xx errors (`internal/pipeline/dossier.go`, `internal/pipeline/worker.go`, `internal/db/seed.go`).
 - `uncommitted` (2026-12-29) — `fix(pipeline,repo)`: Added `docs/` to `.gitignore` and added `escapeControlCharsInJSONStrings` + UTF-8 BOM stripping fallback in `internal/pipeline/parser.go` (`extractRawObjects`) so OpenSearch/Wazuh JSON payloads with raw unescaped control chars (`< 0x20`, e.g., literal `\n` in HTTP logs) parse cleanly with syntax-error details preserved on failure (`internal/pipeline/parser_test.go`).

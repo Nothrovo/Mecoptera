@@ -26,6 +26,20 @@ func normalizeWS(ws string) string {
 	}
 }
 
+// ClampLookbackHours normalizes initial lookback hours into [MinInitialLookbackHours, MaxInitialLookbackHours].
+func ClampLookbackHours(hours int) int {
+	if hours <= 0 {
+		return DefaultInitialLookbackHours
+	}
+	if hours < MinInitialLookbackHours {
+		return MinInitialLookbackHours
+	}
+	if hours > MaxInitialLookbackHours {
+		return MaxInitialLookbackHours
+	}
+	return hours
+}
+
 // DefaultConfigFromEnv builds the baseline Config from environment variables.
 // BaseURL and APIKey remain empty when unset in env (never hardcoded).
 func DefaultConfigFromEnv(envCfg config.Config) Config {
@@ -38,15 +52,15 @@ func DefaultConfigFromEnv(envCfg config.Config) Config {
 		syncInterval = 15
 	}
 	return Config{
-		Enabled:                 envCfg.SocFeedEnabled,
-		BaseURL:                 strings.TrimRight(strings.TrimSpace(envCfg.SocFeedBaseURL), "/"),
-		VerifyTLS:               envCfg.SocFeedVerifyTLS,
-		TimeoutSeconds:          timeoutSec,
-		SyncIntervalSeconds:     syncInterval,
-		DefaultSampleLimit:      50,
-		DefaultGPUProfile:       "a30",
-		EnableRuleLevelFallback: false,
-		TenantMappings:          []TenantMapping{},
+		Enabled:              envCfg.SocFeedEnabled,
+		BaseURL:              strings.TrimRight(strings.TrimSpace(envCfg.SocFeedBaseURL), "/"),
+		VerifyTLS:            envCfg.SocFeedVerifyTLS,
+		TimeoutSeconds:       timeoutSec,
+		SyncIntervalSeconds:  syncInterval,
+		InitialLookbackHours: DefaultInitialLookbackHours,
+		DefaultSampleLimit:   50,
+		DefaultGPUProfile:    "a30",
+		TenantMappings:       []TenantMapping{},
 	}
 }
 
@@ -81,13 +95,15 @@ func LoadConfig(ctx context.Context, pool *pgxpool.Pool, secretStore *secrets.St
 				if saved.SyncIntervalSeconds > 0 {
 					cfg.SyncIntervalSeconds = saved.SyncIntervalSeconds
 				}
+				if saved.InitialLookbackHours > 0 {
+					cfg.InitialLookbackHours = ClampLookbackHours(saved.InitialLookbackHours)
+				}
 				if saved.DefaultSampleLimit > 0 {
 					cfg.DefaultSampleLimit = saved.DefaultSampleLimit
 				}
 				if strings.TrimSpace(saved.DefaultGPUProfile) != "" {
 					cfg.DefaultGPUProfile = strings.TrimSpace(saved.DefaultGPUProfile)
 				}
-				cfg.EnableRuleLevelFallback = saved.EnableRuleLevelFallback
 				if saved.TenantMappings != nil {
 					cfg.TenantMappings = saved.TenantMappings
 				}
@@ -97,6 +113,7 @@ func LoadConfig(ctx context.Context, pool *pgxpool.Pool, secretStore *secrets.St
 	if cfg.TenantMappings == nil {
 		cfg.TenantMappings = []TenantMapping{}
 	}
+	cfg.InitialLookbackHours = ClampLookbackHours(cfg.InitialLookbackHours)
 	secret := LoadAPIKey(ctx, secretStore, envCfg)
 	cfg.HasAPIKey = secret != ""
 	if includeSecret {
@@ -132,18 +149,19 @@ func MergeConfig(base Config, ov ConfigOverride) Config {
 	if ov.SyncIntervalSeconds != nil && *ov.SyncIntervalSeconds > 0 {
 		cfg.SyncIntervalSeconds = *ov.SyncIntervalSeconds
 	}
+	if ov.InitialLookbackHours != nil && *ov.InitialLookbackHours > 0 {
+		cfg.InitialLookbackHours = ClampLookbackHours(*ov.InitialLookbackHours)
+	}
 	if ov.DefaultSampleLimit != nil && *ov.DefaultSampleLimit > 0 {
 		cfg.DefaultSampleLimit = *ov.DefaultSampleLimit
 	}
 	if strings.TrimSpace(ov.DefaultGPUProfile) != "" {
 		cfg.DefaultGPUProfile = strings.TrimSpace(ov.DefaultGPUProfile)
 	}
-	if ov.EnableRuleLevelFallback != nil {
-		cfg.EnableRuleLevelFallback = *ov.EnableRuleLevelFallback
-	}
 	if len(ov.TenantMappings) > 0 {
 		cfg.TenantMappings = ov.TenantMappings
 	}
+	cfg.InitialLookbackHours = ClampLookbackHours(cfg.InitialLookbackHours)
 	return cfg
 }
 
@@ -173,7 +191,7 @@ func ResolveWorkspaceTenants(cfg Config, workspace string) (sourceTenants []stri
 	return sourceTenants, toMecoptera, len(sourceTenants) > 0
 }
 
-// GetCursor loads the saved sync cursor for streamName ('dedup' or 'triage').
+// GetCursor loads the saved sync cursor for streamName ('dedup').
 func GetCursor(ctx context.Context, pool *pgxpool.Pool, streamName string) (*SyncCursor, error) {
 	if pool == nil {
 		return nil, nil
@@ -214,7 +232,16 @@ func UpsertCursor(ctx context.Context, pool *pgxpool.Pool, c SyncCursor) error {
 	return err
 }
 
-// UpsertClusters upserts a batch of ClusterRecords into soc_feed_clusters.
+// ResetCursor clears the saved sync cursor so the next cycle restarts from InitialLookbackHours.
+func ResetCursor(ctx context.Context, pool *pgxpool.Pool, streamName string) error {
+	if pool == nil {
+		return nil
+	}
+	_, err := pool.Exec(ctx, `DELETE FROM soc_feed_sync_cursors WHERE stream_name = $1`, streamName)
+	return err
+}
+
+// UpsertClusters upserts a batch of ClusterRecords into soc_feed_clusters using pgx.Batch.
 func UpsertClusters(ctx context.Context, pool *pgxpool.Pool, items []ClusterRecord) error {
 	if pool == nil || len(items) == 0 {
 		return nil
@@ -225,89 +252,63 @@ func UpsertClusters(ctx context.Context, pool *pgxpool.Pool, items []ClusterReco
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	const upsertSQL = `
+		INSERT INTO soc_feed_clusters (
+			aggregation_id, tenant_id, status, domain, primary_category, category,
+			subcategory, action_ttp, block_key, rule_id, rule_level, rule_description, actor, target,
+			event_count, ocsf_severity_id, confidence_score, is_suppressed,
+			window_start, window_end, payload, synced_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,
+			$7,$8,$9,$10,$11,$12,$13,$14,
+			$15,$16,$17,$18,
+			$19,$20,$21,NOW()
+		)
+		ON CONFLICT (aggregation_id) DO UPDATE SET
+			tenant_id = EXCLUDED.tenant_id,
+			status = EXCLUDED.status,
+			domain = EXCLUDED.domain,
+			primary_category = EXCLUDED.primary_category,
+			category = EXCLUDED.category,
+			subcategory = EXCLUDED.subcategory,
+			action_ttp = EXCLUDED.action_ttp,
+			block_key = EXCLUDED.block_key,
+			rule_id = EXCLUDED.rule_id,
+			rule_level = EXCLUDED.rule_level,
+			rule_description = EXCLUDED.rule_description,
+			actor = EXCLUDED.actor,
+			target = EXCLUDED.target,
+			event_count = EXCLUDED.event_count,
+			ocsf_severity_id = EXCLUDED.ocsf_severity_id,
+			confidence_score = EXCLUDED.confidence_score,
+			is_suppressed = EXCLUDED.is_suppressed,
+			window_start = EXCLUDED.window_start,
+			window_end = EXCLUDED.window_end,
+			payload = EXCLUDED.payload,
+			synced_at = NOW()`
+
+	batch := &pgx.Batch{}
 	for _, it := range items {
 		payload := it.Payload
 		if len(payload) == 0 {
 			payload = []byte("{}")
 		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO soc_feed_clusters (
-				aggregation_id, tenant_id, status, domain, primary_category, category,
-				subcategory, action_ttp, block_key, rule_id, rule_description, actor, target,
-				event_count, ocsf_severity_id, confidence_score, is_suppressed,
-				window_start, window_end, payload, synced_at
-			) VALUES (
-				$1,$2,$3,$4,$5,$6,
-				$7,$8,$9,$10,$11,$12,$13,
-				$14,$15,$16,$17,
-				$18,$19,$20,NOW()
-			)
-			ON CONFLICT (aggregation_id) DO UPDATE SET
-				tenant_id = EXCLUDED.tenant_id,
-				status = EXCLUDED.status,
-				domain = EXCLUDED.domain,
-				primary_category = EXCLUDED.primary_category,
-				category = EXCLUDED.category,
-				subcategory = EXCLUDED.subcategory,
-				action_ttp = EXCLUDED.action_ttp,
-				block_key = EXCLUDED.block_key,
-				rule_id = EXCLUDED.rule_id,
-				rule_description = EXCLUDED.rule_description,
-				actor = EXCLUDED.actor,
-				target = EXCLUDED.target,
-				event_count = EXCLUDED.event_count,
-				ocsf_severity_id = EXCLUDED.ocsf_severity_id,
-				confidence_score = EXCLUDED.confidence_score,
-				is_suppressed = EXCLUDED.is_suppressed,
-				window_start = EXCLUDED.window_start,
-				window_end = EXCLUDED.window_end,
-				payload = EXCLUDED.payload,
-				synced_at = NOW()`,
+		batch.Queue(upsertSQL,
 			it.AggregationID, it.TenantID, it.Status, it.Domain, it.PrimaryCategory, it.Category,
-			it.Subcategory, it.ActionTTP, it.BlockKey, it.RuleID, it.RuleDescription, it.Actor, it.Target,
+			it.Subcategory, it.ActionTTP, it.BlockKey, it.RuleID, it.RuleLevel, it.RuleDescription, it.Actor, it.Target,
 			it.EventCount, it.OCSFSeverityID, it.ConfidenceScore, it.IsSuppressed,
 			it.WindowStart, it.WindowEnd, []byte(payload),
 		)
-		if err != nil {
+	}
+	br := tx.SendBatch(ctx, batch)
+	for range items {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
 			return err
 		}
 	}
-	return tx.Commit(ctx)
-}
-
-// UpsertTriage upserts a batch of TriageRecords into soc_feed_triage.
-func UpsertTriage(ctx context.Context, pool *pgxpool.Pool, items []TriageRecord) error {
-	if pool == nil || len(items) == 0 {
-		return nil
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
+	if err := br.Close(); err != nil {
 		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	for _, it := range items {
-		payload := it.Payload
-		if len(payload) == 0 {
-			payload = []byte("{}")
-		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO soc_feed_triage (
-				triage_id, incident_id, tenant_id, event_type, triage_status, payload, updated_at, synced_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
-			ON CONFLICT (triage_id) DO UPDATE SET
-				incident_id = EXCLUDED.incident_id,
-				tenant_id = EXCLUDED.tenant_id,
-				event_type = EXCLUDED.event_type,
-				triage_status = EXCLUDED.triage_status,
-				payload = EXCLUDED.payload,
-				updated_at = EXCLUDED.updated_at,
-				synced_at = NOW()`,
-			it.TriageID, it.IncidentID, it.TenantID, it.EventType, it.TriageStatus, []byte(payload), it.UpdatedAt,
-		)
-		if err != nil {
-			return err
-		}
 	}
 	return tx.Commit(ctx)
 }
@@ -321,14 +322,14 @@ func GetClusterByID(ctx context.Context, pool *pgxpool.Pool, aggregationID strin
 	err := pool.QueryRow(ctx, `
 		SELECT aggregation_id, tenant_id, status, COALESCE(domain,''), COALESCE(primary_category,''),
 		       COALESCE(category,''), COALESCE(subcategory,''), COALESCE(action_ttp,''), block_key,
-		       COALESCE(rule_id,''), COALESCE(rule_description,''), COALESCE(actor,''), COALESCE(target,''),
+		       COALESCE(rule_id,''), COALESCE(rule_level,0), COALESCE(rule_description,''), COALESCE(actor,''), COALESCE(target,''),
 		       event_count, COALESCE(ocsf_severity_id,0), COALESCE(confidence_score,0), is_suppressed,
 		       window_start, window_end, payload, synced_at
 		FROM soc_feed_clusters
 		WHERE aggregation_id = $1`, aggregationID).Scan(
 		&c.AggregationID, &c.TenantID, &c.Status, &c.Domain, &c.PrimaryCategory,
 		&c.Category, &c.Subcategory, &c.ActionTTP, &c.BlockKey,
-		&c.RuleID, &c.RuleDescription, &c.Actor, &c.Target,
+		&c.RuleID, &c.RuleLevel, &c.RuleDescription, &c.Actor, &c.Target,
 		&c.EventCount, &c.OCSFSeverityID, &c.ConfidenceScore, &c.IsSuppressed,
 		&c.WindowStart, &c.WindowEnd, &c.Payload, &c.SyncedAt,
 	)
@@ -498,9 +499,9 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	}
 	where, args, _ := buildClusterWhere(cfg, cf)
 	query := `
-		SELECT aggregation_id, tenant_id, block_key, COALESCE(category,''), COALESCE(subcategory,''),
+		SELECT aggregation_id, tenant_id, block_key, COALESCE(domain,''), COALESCE(category,''), COALESCE(subcategory,''),
 		       COALESCE(primary_category,''), COALESCE(rule_description,''), COALESCE(action_ttp,''),
-		       COALESCE(actor,''), COALESCE(target,''), event_count, COALESCE(ocsf_severity_id,0)
+		       COALESCE(actor,''), COALESCE(target,''), event_count, COALESCE(rule_level,0), COALESCE(ocsf_severity_id,0)
 		FROM soc_feed_clusters ` + where + `
 		ORDER BY COALESCE(window_end, synced_at) DESC, event_count DESC`
 
@@ -515,13 +516,13 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	var totalClusters, totalRaw int64
 
 	for rows.Next() {
-		var aggID, tenantID, blockKey, cat, subcat, primCat, ruleDesc, actionTTP, actor, target string
+		var aggID, tenantID, blockKey, domain, cat, subcat, primCat, ruleDesc, actionTTP, actor, target string
 		var eventCount int64
-		var ocsfSev int
-		if err := rows.Scan(&aggID, &tenantID, &blockKey, &cat, &subcat, &primCat, &ruleDesc, &actionTTP, &actor, &target, &eventCount, &ocsfSev); err != nil {
+		var ruleLevel, ocsfSev int
+		if err := rows.Scan(&aggID, &tenantID, &blockKey, &domain, &cat, &subcat, &primCat, &ruleDesc, &actionTTP, &actor, &target, &eventCount, &ruleLevel, &ocsfSev); err != nil {
 			return resp, err
 		}
-		prio := PriorityForCluster(blockKey, ocsfSev)
+		prio := PriorityForCluster(blockKey, ruleLevel, ocsfSev)
 		if filterPrio != "" && filterPrio != "ALL" && prio != filterPrio {
 			continue
 		}
@@ -537,7 +538,12 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 		if b.ClusterCount == 1 || priorityRank(prio) > priorityRank(b.MaxPriority) {
 			b.MaxPriority = prio
 		}
-		catLabel := firstNonEmpty(cat, subcat, primCat, "Other")
+		catLabel := "Other"
+		if sub := strings.TrimSpace(subcat); sub != "" && !strings.EqualFold(sub, "general") {
+			catLabel = sub
+		} else {
+			catLabel = firstNonEmpty(cat, primCat, domain, "Other")
+		}
 		b.CategoryCounts[catLabel]++
 		if b.TopPreview == nil {
 			b.TopPreview = &TopPreview{
@@ -603,7 +609,7 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 	query := `
 		SELECT c.aggregation_id, c.tenant_id, c.status, c.block_key, COALESCE(c.domain,''),
 		       COALESCE(c.primary_category,''), COALESCE(c.category,''), COALESCE(c.subcategory,''),
-		       COALESCE(c.action_ttp,''), COALESCE(c.rule_id,''), COALESCE(c.rule_description,''),
+		       COALESCE(c.action_ttp,''), COALESCE(c.rule_id,''), COALESCE(c.rule_level,0), COALESCE(c.rule_description,''),
 		       COALESCE(c.actor,''), COALESCE(c.target,''), c.event_count, COALESCE(c.ocsf_severity_id,0),
 		       COALESCE(c.confidence_score,0), c.is_suppressed, c.window_start, c.window_end,
 		       p.run_id, COALESCE(p.ticket_number,''), COALESCE(p.iris_case_id,''), COALESCE(p.promoted_by,''), p.created_at
@@ -629,14 +635,14 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 		if err := rows.Scan(
 			&it.AggregationID, &it.TenantID, &it.Status, &it.BlockKey, &it.Domain,
 			&it.PrimaryCategory, &it.Category, &it.Subcategory,
-			&it.ActionTTP, &it.RuleID, &it.RuleDescription,
+			&it.ActionTTP, &it.RuleID, &it.RuleLevel, &it.RuleDescription,
 			&it.Actor, &it.Target, &it.EventCount, &it.OCSFSeverityID,
 			&it.ConfidenceScore, &it.IsSuppressed, &it.WindowStart, &it.WindowEnd,
 			&promoRunID, &promoTicket, &promoIRIS, &promoBy, &promoAt,
 		); err != nil {
 			return resp, err
 		}
-		it.Priority = PriorityForCluster(it.BlockKey, it.OCSFSeverityID)
+		it.Priority = PriorityForCluster(it.BlockKey, it.RuleLevel, it.OCSFSeverityID)
 		if filterPrio != "" && filterPrio != "ALL" && it.Priority != filterPrio {
 			continue
 		}
@@ -674,7 +680,6 @@ func qualifyClusterWhere(where string) string {
 	if where == "" {
 		return ""
 	}
-	// Replace bare column names inside buildClusterWhere output with c.<col>.
 	replacer := strings.NewReplacer(
 		"tenant_id", "c.tenant_id",
 		"block_key", "c.block_key",
@@ -692,7 +697,6 @@ func qualifyClusterWhere(where string) string {
 		"aggregation_id", "c.aggregation_id",
 	)
 	out := replacer.Replace(where)
-	// Avoid double prefix if any replacement overlapped (e.g., primary_c.category).
 	out = strings.ReplaceAll(out, "primary_c.category", "c.primary_category")
 	out = strings.ReplaceAll(out, "subc.category", "c.subcategory")
 	out = strings.ReplaceAll(out, "c.c.", "c.")

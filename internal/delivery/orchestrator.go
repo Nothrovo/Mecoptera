@@ -1758,11 +1758,13 @@ func renderDriveFilename(tpl, fallbackTpl string, snap runSnapshot) string {
 	wib := stats.WIBLocation()
 	dateWIB := snap.CreatedAt.In(wib).Format("2006-01-02")
 	repls := map[string]string{
+		"ticket":        nonEmptyDelivery(snap.TicketNumber, snap.ID),
 		"ticket_number": nonEmptyDelivery(snap.TicketNumber, snap.ID),
 		"iris_case_id":  strings.TrimPrefix(nonEmptyDelivery(snap.IRISCaseID, "-"), "#"),
 		"case_name":     nonEmptyDelivery(snap.CaseName, "Incident Report"),
 		"tenant":        nonEmptyDelivery(snap.Tenant, "-"),
 		"severity":      nonEmptyDelivery(snap.Severity, "Medium"),
+		"workspace":     strings.ToUpper(nonEmptyDelivery(snap.Workspace, "ASOC")),
 		"date_wib":      dateWIB,
 	}
 	out := useTpl

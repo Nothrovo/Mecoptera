@@ -12,6 +12,7 @@ import {
   Send,
   Settings2,
   ShieldAlert,
+  Square,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -21,6 +22,7 @@ import {
   getSocFeedOverview,
   listGPUs,
   promoteSocFeedClusters,
+  stopSocFeedSync,
   syncSocFeed,
   type SocFeedBentoBlock,
   type SocFeedClusterItem,
@@ -30,6 +32,7 @@ import { copyToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import type { WorkspaceKey } from '../components/layout/Topbar';
+import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { NativeDialog, StatusPill } from '../components/ui/Primitives';
 
 interface DeduplicationViewProps {
@@ -154,7 +157,7 @@ export function DeduplicationView({
   const qc = useQueryClient();
 
   const [tenant, setTenant] = useState('all');
-  const [range, setRange] = useState<'24h' | '7d' | '30d' | 'all'>('24h');
+  const [dateRange, setDateRange] = useState<{ from: string; to: string }>({ from: '', to: '' });
   const [priority, setPriority] = useState('all');
   const [status, setStatus] = useState<'active_no_fp' | 'all'>('active_no_fp');
   const [searchInput, setSearchInput] = useState('');
@@ -179,7 +182,7 @@ export function DeduplicationView({
 
   useEffect(() => {
     setPage(0);
-  }, [workspace, tenant, range, priority, status, search, openBlock, openCategory]);
+  }, [workspace, tenant, dateRange.from, dateRange.to, priority, status, search, openBlock, openCategory]);
 
   useEffect(() => {
     setSelectedIds([]);
@@ -195,28 +198,35 @@ export function DeduplicationView({
   }, [gpusQ.data, gpuProfile]);
 
   const overviewQ = useQuery({
-    queryKey: ['soc-feed', 'overview', workspace, tenant, range, priority, status, search],
+    queryKey: ['soc-feed', 'overview', workspace, tenant, dateRange.from, dateRange.to, priority, status, search],
     queryFn: () =>
       getSocFeedOverview({
         workspace,
         tenant,
-        range,
+        range: dateRange.from || dateRange.to ? undefined : 'all',
+        from: dateRange.from || undefined,
+        to: dateRange.to || undefined,
         priority,
         status,
         search,
       }),
-    refetchInterval: 30_000,
+    refetchInterval: (q) => {
+      const s = q.state.data?.sync;
+      return !s?.stopped && (s?.syncing || s?.hasMore) ? 5_000 : 30_000;
+    },
   });
 
   const clustersQ = useQuery({
-    queryKey: ['soc-feed', 'clusters', workspace, openBlock, openCategory, tenant, range, priority, status, search, page],
+    queryKey: ['soc-feed', 'clusters', workspace, openBlock, openCategory, tenant, dateRange.from, dateRange.to, priority, status, search, page],
     queryFn: () =>
       getSocFeedClusters({
         workspace,
         block: openBlock ?? undefined,
         category: openCategory,
         tenant,
-        range,
+        range: dateRange.from || dateRange.to ? undefined : 'all',
+        from: dateRange.from || undefined,
+        to: dateRange.to || undefined,
         priority,
         status,
         search,
@@ -234,19 +244,39 @@ export function DeduplicationView({
   });
 
   const syncMut = useMutation({
-    mutationFn: syncSocFeed,
+    mutationFn: () => syncSocFeed(),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['soc-feed'] });
+      const cursorHint = res.sync.cursorSince ? ` · cursor ${formatWIB(res.sync.cursorSince)} WIB` : '';
       onToast(
-        'success',
-        tx(
-          `Sync selesai (${res.sync.lastDedupSynced} cluster, ${res.sync.lastTriageSynced} triage)`,
-          `Sync completed (${res.sync.lastDedupSynced} clusters, ${res.sync.lastTriageSynced} triage)`,
-        ),
+        res.sync.stopped ? 'info' : 'success',
+        res.sync.stopped
+          ? tx('Sync SOC Feed dihentikan', 'SOC Feed sync stopped')
+          : res.sync.hasMore
+            ? tx(
+                `+${res.sync.lastDedupSynced} cluster ditarik — sisa data terbaru dilanjutkan di background${cursorHint}`,
+                `+${res.sync.lastDedupSynced} clusters pulled — remaining data continuing in background${cursorHint}`,
+              )
+            : tx(
+                `Sync selesai (${res.sync.lastDedupSynced} cluster)`,
+                `Sync completed (${res.sync.lastDedupSynced} clusters)`,
+              ),
       );
     },
     onError: (err) => {
       onToast('error', err instanceof Error ? err.message : tx('Gagal sync SOC Feed', 'SOC Feed sync failed'));
+    },
+  });
+
+  const stopSyncMut = useMutation({
+    mutationFn: stopSocFeedSync,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['soc-feed'] });
+      void qc.invalidateQueries({ queryKey: ['soc-feed-config'] });
+      onToast('info', tx('Sync SOC Feed dihentikan', 'SOC Feed sync stopped'));
+    },
+    onError: (err) => {
+      onToast('error', err instanceof Error ? err.message : tx('Gagal menghentikan sync', 'Failed to stop sync'));
     },
   });
 
@@ -304,25 +334,36 @@ export function DeduplicationView({
     }
   };
 
+  const canStopSync = Boolean(
+    sync?.configured &&
+      (syncMut.isPending || sync.syncing || sync.hasMore || (sync.enabled && !sync.stopped)),
+  );
+
   const syncLabel = !sync
     ? tx('Memuat...', 'Loading...')
     : !sync.configured
       ? tx('Belum Dikonfigurasi', 'Unconfigured')
       : sync.syncing
         ? tx('Menyinkronkan...', 'Syncing...')
-        : sync.lastError
-          ? tx('Sync Error', 'Sync Error')
-          : sync.lastSuccessAt
-            ? `API Sync · ${relativeTime(sync.lastSuccessAt)} ${tx('lalu', 'ago')}`
-            : tx('Menunggu Sync', 'Waiting Sync');
+        : sync.stopped
+          ? tx('Sync Dihentikan', 'Sync Stopped')
+          : sync.lastError
+            ? tx('Sync Error', 'Sync Error')
+            : sync.hasMore
+              ? tx('Menarik data...', 'Catching up...')
+              : sync.lastSuccessAt
+                ? `API Sync · ${relativeTime(sync.lastSuccessAt)} ${tx('lalu', 'ago')}`
+                : tx('Menunggu Sync', 'Waiting Sync');
 
   const syncStatusKey = !sync?.configured
     ? 'unconfigured'
-    : sync.syncing
+    : sync.syncing || sync.hasMore
       ? 'running'
-      : sync.lastError
-        ? 'degraded'
-        : 'healthy';
+      : sync.stopped
+        ? 'skipped'
+        : sync.lastError
+          ? 'degraded'
+          : 'healthy';
 
   const rawJsonText = useMemo(() => {
     if (!rawQ.data) return '';
@@ -341,7 +382,14 @@ export function DeduplicationView({
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold uppercase bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
             {workspace.toUpperCase()} Scope
           </span>
-          <StatusPill status={syncStatusKey} label={syncLabel} tooltip={sync?.lastError || undefined} />
+          <StatusPill
+            status={syncStatusKey}
+            label={syncLabel}
+            tooltip={
+              sync?.lastError ||
+              (sync?.cursorSince ? `Cursor: ${formatWIB(sync.cursorSince)} WIB` : undefined)
+            }
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -366,6 +414,15 @@ export function DeduplicationView({
           </button>
           <button
             type="button"
+            disabled={stopSyncMut.isPending || !canStopSync}
+            onClick={() => stopSyncMut.mutate()}
+            className="h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-xs font-semibold hover:opacity-90 disabled:opacity-45"
+          >
+            <Square className="w-3 h-3 fill-current" />
+            {tx('Stop Sync', 'Stop Sync')}
+          </button>
+          <button
+            type="button"
             onClick={() => {
               void overviewQ.refetch();
               if (openBlock) void clustersQ.refetch();
@@ -377,6 +434,27 @@ export function DeduplicationView({
           </button>
         </div>
       </div>
+
+      {/* Visible sync error banner */}
+      {sync?.lastError && (
+        <div className="rounded-xl border border-[var(--rose-line)] bg-[var(--rose-bg)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--rose)]">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="font-mono-tabular break-words">
+              {tx('Error sync terakhir', 'Last sync error')}: {sync.lastError}
+              {sync.cursorSince ? ` (cursor ${formatWIB(sync.cursorSince)} WIB)` : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={syncMut.isPending || !sync.configured}
+            onClick={() => syncMut.mutate()}
+            className="h-[30px] px-2.5 rounded-lg border border-[var(--rose-line)] bg-[var(--surface)] text-[var(--rose)] text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+          >
+            {tx('Coba Sync Lagi', 'Retry Sync')}
+          </button>
+        </div>
+      )}
 
       {/* Onboarding banner when unconfigured */}
       {sync && !sync.configured && (
@@ -477,18 +555,6 @@ export function DeduplicationView({
         </select>
 
         <select
-          aria-label={tx('Rentang Waktu', 'Time Range')}
-          value={range}
-          onChange={(e) => setRange(e.target.value as '24h' | '7d' | '30d' | 'all')}
-          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-        >
-          <option value="24h">{tx('24 Jam Terakhir', 'Last 24 Hours')}</option>
-          <option value="7d">{tx('7 Hari Terakhir', 'Last 7 Days')}</option>
-          <option value="30d">{tx('30 Hari Terakhir', 'Last 30 Days')}</option>
-          <option value="all">{tx('Semua Waktu', 'All Time')}</option>
-        </select>
-
-        <select
           aria-label={tx('Prioritas', 'Priority')}
           value={priority}
           onChange={(e) => setPriority(e.target.value)}
@@ -521,6 +587,13 @@ export function DeduplicationView({
             className="w-full h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
           />
         </div>
+
+        <DateTimeRangePicker
+          from={dateRange.from}
+          to={dateRange.to}
+          onChange={setDateRange}
+          placeholder={tx('Semua Waktu (WIB)', 'All Time (WIB)')}
+        />
       </div>
 
       {/* KPI Strip */}
@@ -789,6 +862,11 @@ export function DeduplicationView({
                             <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono-tabular text-[var(--muted)]">
                               <span>{c.aggregationId}</span>
                               {c.ruleId && <span>· Rule {c.ruleId}</span>}
+                              {(c.ruleLevel ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
+                                  Lvl {c.ruleLevel}
+                                </span>
+                              )}
                               {c.category && (
                                 <span className="px-1.5 py-0.5 rounded bg-[var(--control)] text-[var(--text-2)]">
                                   {c.category}
@@ -1003,7 +1081,7 @@ export function DeduplicationView({
                   : 'border-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
               }`}
             >
-              Raw Upstream Items
+              DEDUP-02 Alerts (Normalized + Raw)
             </button>
           </div>
 

@@ -4,7 +4,7 @@ Dokumen ini merupakan panduan menyeluruh **cara kerja, arsitektur, fitur, alur o
 
 > - Untuk rangkuman optimasi performa detail, lihat [OPTIMIZATION_SUMMARY.md](OPTIMIZATION_SUMMARY.md).
 > - Untuk kontrak struktur JSON & panduan integrasi API intake eksternal, lihat [JSON_API_CONTRACT.md](JSON_API_CONTRACT.md).
-> - Untuk arsitektur & system design integrasi pull-based dari `dashboard-wazuh-alert-grouping` (`main` · Export API `/api/v1/export/*`) ke Mecoptera, lihat [SYSTEM_DESIGN_DASHBOARD_INTEGRATION.md](SYSTEM_DESIGN_DASHBOARD_INTEGRATION.md).
+> - Untuk arsitektur & system design integrasi 1-arah *read-only* dari `dashboard-wazuh-alert-grouping` (**`DEDUP-01` & `DEDUP-02`**) ke Mecoptera, lihat [SYSTEM_DESIGN_DASHBOARD_INTEGRATION.md](SYSTEM_DESIGN_DASHBOARD_INTEGRATION.md).
 > - Untuk rencana desain backend singkat & gambar diagram 6 Bento Blocks, lihat [BACKEND_DESIGN_PLAN_DEDUP.md](BACKEND_DESIGN_PLAN_DEDUP.md).
 > - Untuk dokumen formal SOC Lab 12-bab beserta output `.docx`, lihat [TECHNICAL.md](TECHNICAL.md) dan [TECHNICAL.docx](TECHNICAL.docx).
 > - Untuk prosedur cutover v3, lihat [V3_CUTOVER_RUNBOOK.md](V3_CUTOVER_RUNBOOK.md).

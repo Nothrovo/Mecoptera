@@ -260,6 +260,7 @@ func runCoreMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 			payload JSONB NOT NULL,
 			synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
+		ALTER TABLE soc_feed_clusters ADD COLUMN IF NOT EXISTS rule_level INT NOT NULL DEFAULT 0;
 		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_block_window ON soc_feed_clusters (block_key, window_end DESC);
 		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_tenant_window ON soc_feed_clusters (tenant_id, window_end DESC);
 		CREATE INDEX IF NOT EXISTS idx_soc_feed_clusters_window ON soc_feed_clusters (window_end DESC);

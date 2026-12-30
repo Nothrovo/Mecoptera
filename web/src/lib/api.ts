@@ -1577,9 +1577,9 @@ export interface SocFeedConfig {
   verifyTls: boolean;
   timeoutSeconds: number;
   syncIntervalSeconds: number;
+  initialLookbackHours: number;
   defaultSampleLimit: number;
   defaultGpuProfile: string;
-  enableRuleLevelFallback: boolean;
   tenantMappings: SocFeedTenantMapping[];
 }
 
@@ -1591,30 +1591,29 @@ export interface SocFeedConfigOverride {
   verifyTls?: boolean;
   timeoutSeconds?: number;
   syncIntervalSeconds?: number;
+  initialLookbackHours?: number;
   defaultSampleLimit?: number;
   defaultGpuProfile?: string;
-  enableRuleLevelFallback?: boolean;
   tenantMappings?: SocFeedTenantMapping[];
 }
 
 export interface SocFeedExportSummary {
   schema_version: string;
-  generated_at: string;
   dedup_closed: number;
-  verified_threat: number;
-  groundtruth: number;
-  total_triage_exportable: number;
+  count?: number;
 }
 
 export interface SocFeedSyncStatus {
   enabled: boolean;
   configured: boolean;
   syncing: boolean;
+  stopped?: boolean;
+  hasMore?: boolean;
+  cursorSince?: string;
   lastSyncAt?: string;
   lastSuccessAt?: string;
   lastError?: string;
   lastDedupSynced: number;
-  lastTriageSynced: number;
   summary?: SocFeedExportSummary;
 }
 
@@ -1671,6 +1670,7 @@ export interface SocFeedClusterItem {
   actionTtp: string;
   priority: string;
   ruleId: string;
+  ruleLevel?: number;
   ruleDescription: string;
   actor: string;
   target: string;
@@ -1698,7 +1698,8 @@ export interface SocFeedRawItem {
   timestamp: string;
   ingested_at: string;
   tenant_id: string;
-  raw_payload: unknown;
+  normalized?: Record<string, unknown>;
+  raw_payload?: unknown;
 }
 
 export interface SocFeedRawResponse {
@@ -1707,6 +1708,7 @@ export interface SocFeedRawResponse {
   total: number;
   count: number;
   hasMore: boolean;
+  includeRaw?: boolean;
   rawItems: SocFeedRawItem[];
   opensearchPayload: Record<string, unknown>;
 }
@@ -1756,11 +1758,17 @@ export const testSocFeed = (config?: SocFeedConfigOverride) =>
     timeoutMs: 45_000,
   });
 
-export const syncSocFeed = () =>
+export const syncSocFeed = (opts?: { resetCursor?: boolean }) =>
   request<{ ok: boolean; sync: SocFeedSyncStatus; error?: string }>('/api/soc-feed/sync', {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(opts ?? {}),
     timeoutMs: 60_000,
+  });
+
+export const stopSocFeedSync = () =>
+  request<{ ok: boolean; sync: SocFeedSyncStatus; error?: string }>('/api/soc-feed/sync/stop', {
+    method: 'POST',
+    body: JSON.stringify({}),
   });
 
 export const getSocFeedOverview = (

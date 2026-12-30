@@ -43,3 +43,29 @@ func TestConfigBundleValidationAndNoSecretsLeak(t *testing.T) {
 		t.Fatalf("expected error for wrong schemaVersion")
 	}
 }
+
+func TestNormalizePipelineConfigValueSocFeed(t *testing.T) {
+	k, val, err := normalizePipelineConfigValue("soc_feed_config", map[string]any{
+		"enabled":              true,
+		"baseUrl":              "http://upstream.example.invalid/api/v1/export",
+		"apiKey":               "must-be-stripped",
+		"hasApiKey":            true,
+		"initialLookbackHours": 24,
+	})
+	if err != nil || k != "soc_feed_config" {
+		t.Fatalf("expected soc_feed_config accepted, got key=%q err=%v", k, err)
+	}
+	m, ok := val.(map[string]any)
+	if !ok {
+		t.Fatalf("expected map payload, got %T", val)
+	}
+	if _, hasKey := m["apiKey"]; hasKey {
+		t.Fatalf("expected apiKey stripped from pipeline_configs payload")
+	}
+	if _, hasFlag := m["hasApiKey"]; hasFlag {
+		t.Fatalf("expected hasApiKey stripped from pipeline_configs payload")
+	}
+	if _, _, err := normalizePipelineConfigValue("unknown_key", map[string]any{}); err == nil {
+		t.Fatalf("expected error for unsupported pipeline_configs key")
+	}
+}

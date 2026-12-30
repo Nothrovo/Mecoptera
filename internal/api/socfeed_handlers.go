@@ -71,6 +71,7 @@ func handleSocFeedSaveConfig(deps Dependencies) http.HandlerFunc {
 		if in.SyncIntervalSeconds <= 0 {
 			in.SyncIntervalSeconds = 15
 		}
+		in.InitialLookbackHours = socfeed.ClampLookbackHours(in.InitialLookbackHours)
 		if in.DefaultSampleLimit <= 0 {
 			in.DefaultSampleLimit = 50
 		} else if in.DefaultSampleLimit > 200 {
@@ -84,6 +85,7 @@ func handleSocFeedSaveConfig(deps Dependencies) http.HandlerFunc {
 		}
 
 		user := auth.UserFromContext(r.Context())
+		prevCfg := socfeed.LoadConfig(r.Context(), deps.Pool, deps.Secrets, deps.Config, false)
 		apiKey := strings.TrimSpace(in.APIKey)
 		in.APIKey = ""
 		in.HasAPIKey = false
@@ -104,6 +106,9 @@ func handleSocFeedSaveConfig(deps Dependencies) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
+		if deps.Pool != nil && !strings.EqualFold(strings.TrimRight(strings.TrimSpace(prevCfg.BaseURL), "/"), strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")) {
+			_ = socfeed.ResetCursor(r.Context(), deps.Pool, "dedup")
+		}
 		if deps.Audit != nil {
 			_ = deps.Audit.Record(r.Context(), audit.Entry{
 				ActorID:      user.ID,
@@ -112,13 +117,14 @@ func handleSocFeedSaveConfig(deps Dependencies) http.HandlerFunc {
 				ResourceType: "pipeline_config",
 				ResourceID:   socfeed.ConfigKey,
 				After: map[string]any{
-					"enabled":             in.Enabled,
-					"baseUrl":             in.BaseURL,
-					"verifyTls":           in.VerifyTLS,
-					"timeoutSeconds":      in.TimeoutSeconds,
-					"syncIntervalSeconds": in.SyncIntervalSeconds,
-					"tenantMappings":      len(in.TenantMappings),
-					"clearApiKey":         rawIn.ClearAPIKey,
+					"enabled":              in.Enabled,
+					"baseUrl":              in.BaseURL,
+					"verifyTls":            in.VerifyTLS,
+					"timeoutSeconds":       in.TimeoutSeconds,
+					"syncIntervalSeconds":  in.SyncIntervalSeconds,
+					"initialLookbackHours": in.InitialLookbackHours,
+					"tenantMappings":       len(in.TenantMappings),
+					"clearApiKey":          rawIn.ClearAPIKey,
 				},
 				IPAddress: clientIP(r, deps.Config.TrustProxy),
 			})
@@ -129,6 +135,8 @@ func handleSocFeedSaveConfig(deps Dependencies) http.HandlerFunc {
 			in.HasAPIKey = apiKey != "" || strings.TrimSpace(deps.Config.SocFeedAPIKey) != ""
 		}
 		if deps.SocFeedSyncer != nil {
+			deps.SocFeedSyncer.Resume()
+			deps.SocFeedSyncer.RefreshConfigStatus(in)
 			deps.SocFeedSyncer.Kick()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -173,10 +181,13 @@ func handleSocFeedTest(deps Dependencies) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		summary, err := client.Summary(r.Context())
+		summary, err := client.TestConnection(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
+		}
+		if deps.SocFeedSyncer != nil && strings.TrimSpace(body.Config.BaseURL) == "" {
+			deps.SocFeedSyncer.SetSummary(summary)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "summary": summary})
 	}
@@ -191,32 +202,56 @@ func handleSocFeedSync(deps Dependencies) http.HandlerFunc {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SOC Feed syncer belum aktif"})
 			return
 		}
+		var req struct {
+			ResetCursor bool `json:"resetCursor"`
+		}
+		_ = decodeJSON(w, r, &req, defaultMaxBodyBytes)
 		cfg := socfeed.LoadConfig(r.Context(), deps.Pool, deps.Secrets, deps.Config, true)
 		if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "SOC_FEED_BASE_URL dan SOC_FEED_API_KEY wajib dikonfigurasi"})
 			return
 		}
+		if req.ResetCursor && deps.Pool != nil {
+			_ = socfeed.ResetCursor(r.Context(), deps.Pool, "dedup")
+		}
+		deps.SocFeedSyncer.Resume()
 		st, err := deps.SocFeedSyncer.SyncNow(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error(), "sync": st})
 			return
 		}
+		if st.HasMore && !st.Stopped {
+			deps.SocFeedSyncer.TriggerCatchup()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sync": st})
 	}
 }
 
-func parseOptionalRFC3339(raw string) *time.Time {
+func handleSocFeedStopSync(deps Dependencies) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deps.SocFeedSyncer == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "SOC Feed syncer belum aktif"})
+			return
+		}
+		st := deps.SocFeedSyncer.StopSync()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sync": st})
+	}
+}
+
+func parseOptionalSocFeedTime(raw string, isEnd bool) *time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, s); err == nil {
-			utc := t.UTC()
-			return &utc
-		}
+	t, ok := db.ParseFlexibleWIBTime(s)
+	if !ok {
+		return nil
 	}
-	return nil
+	if isEnd && len(s) == 16 && strings.HasSuffix(s, ":59") {
+		t = t.Add(59*time.Second + 999999999*time.Nanosecond)
+	}
+	utc := t.UTC()
+	return &utc
 }
 
 func handleSocFeedOverview(deps Dependencies) http.HandlerFunc {
@@ -232,8 +267,8 @@ func handleSocFeedOverview(deps Dependencies) http.HandlerFunc {
 			Priority:  q.Get("priority"),
 			Status:    q.Get("status"),
 			Range:     q.Get("range"),
-			From:      parseOptionalRFC3339(q.Get("from")),
-			To:        parseOptionalRFC3339(q.Get("to")),
+			From:      parseOptionalSocFeedTime(q.Get("from"), false),
+			To:        parseOptionalSocFeedTime(q.Get("to"), true),
 			Search:    q.Get("search"),
 		}, currentSocFeedStatus(r.Context(), deps))
 		if err != nil {
@@ -261,8 +296,8 @@ func handleSocFeedClusters(deps Dependencies) http.HandlerFunc {
 			Priority:  q.Get("priority"),
 			Status:    q.Get("status"),
 			Range:     q.Get("range"),
-			From:      parseOptionalRFC3339(q.Get("from")),
-			To:        parseOptionalRFC3339(q.Get("to")),
+			From:      parseOptionalSocFeedTime(q.Get("from"), false),
+			To:        parseOptionalSocFeedTime(q.Get("to"), true),
 			Search:    q.Get("search"),
 			Limit:     limit,
 			Offset:    offset,
@@ -323,21 +358,21 @@ func handleSocFeedClusterRaw(deps Dependencies) http.HandlerFunc {
 				}
 			}
 		}
-		rawResp, err := client.ClusterRaw(r.Context(), aggID, limit, offset)
+		includeRaw := true
+		if rawFlag := strings.TrimSpace(r.URL.Query().Get("includeRaw")); strings.EqualFold(rawFlag, "false") || rawFlag == "0" {
+			includeRaw = false
+		}
+		alertsResp, err := client.ClusterAlerts(r.Context(), aggID, limit, offset, includeRaw)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 
-		cRec := socfeed.ClusterRecord{AggregationID: aggID, EventCount: int64(rawResp.Total), BlockKey: socfeed.BlockSystemOps}
+		cRec := socfeed.ClusterRecord{AggregationID: aggID, EventCount: int64(alertsResp.Total), BlockKey: socfeed.BlockSystemOps}
 		if cluster != nil {
 			cRec = *cluster
 		}
-		fallbackLv := 0
-		if cfg.EnableRuleLevelFallback {
-			fallbackLv = client.FetchClusterRuleLevelFallback(r.Context(), aggID)
-		}
-		osPayload, _, err := socfeed.BuildOpenSearchPayload(cRec, rawResp, fallbackLv)
+		osPayload, _, err := socfeed.BuildOpenSearchPayload(cRec, alertsResp)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -345,10 +380,11 @@ func handleSocFeedClusterRaw(deps Dependencies) http.HandlerFunc {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":                true,
 			"aggregationId":     aggID,
-			"total":             rawResp.Total,
-			"count":             rawResp.Count,
-			"hasMore":           rawResp.HasMore,
-			"rawItems":          rawResp.Items,
+			"total":             alertsResp.Total,
+			"count":             alertsResp.Count,
+			"hasMore":           alertsResp.HasMore,
+			"includeRaw":        alertsResp.IncludeRaw,
+			"rawItems":          alertsResp.Items,
 			"opensearchPayload": osPayload,
 		})
 	}
@@ -437,17 +473,13 @@ func handleSocFeedPromote(deps Dependencies) http.HandlerFunc {
 				continue
 			}
 
-			rawResp, err := client.ClusterRaw(r.Context(), cid, sampleLimit, 0)
+			alertsResp, err := client.ClusterAlerts(r.Context(), cid, sampleLimit, 0, true)
 			if err != nil {
 				out.FailedCount++
 				out.Items = append(out.Items, socfeed.PromoteItemOutcome{ClusterID: cid, Status: "error", Error: err.Error()})
 				continue
 			}
-			fallbackLv := 0
-			if cfg.EnableRuleLevelFallback {
-				fallbackLv = client.FetchClusterRuleLevelFallback(r.Context(), cid)
-			}
-			_, rawAlertStr, err := socfeed.BuildOpenSearchPayload(*cluster, rawResp, fallbackLv)
+			_, rawAlertStr, err := socfeed.BuildOpenSearchPayload(*cluster, alertsResp)
 			if err != nil {
 				out.FailedCount++
 				out.Items = append(out.Items, socfeed.PromoteItemOutcome{ClusterID: cid, Status: "error", Error: "Gagal menyusun payload rawAlert"})

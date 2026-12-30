@@ -182,6 +182,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 		pr.Get("/api/soc-feed/config", handleSocFeedGetConfig(deps))
 		pr.Post("/api/soc-feed/sync", handleSocFeedSync(deps))
+		pr.Post("/api/soc-feed/sync/stop", handleSocFeedStopSync(deps))
 		pr.Get("/api/soc-feed/overview", handleSocFeedOverview(deps))
 		pr.Get("/api/soc-feed/clusters", handleSocFeedClusters(deps))
 		pr.Get("/api/soc-feed/clusters/{id}/raw", handleSocFeedClusterRaw(deps))
@@ -423,7 +424,7 @@ func handleMeta(deps Dependencies) http.HandlerFunc {
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"version":           "3.0.0",
+			"version":           "3.1.0",
 			"sandboxMode":       deps.IsSandbox(),
 			"neuropteraBaseUrl": neuropteraURL,
 			"ipIntelUrl":        ipIntelURL,

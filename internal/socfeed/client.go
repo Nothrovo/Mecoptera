@@ -81,7 +81,7 @@ func NormalizeBaseURL(raw string) (rootURL string, exportBaseURL string, err err
 	return clean, strings.TrimRight(exp.String(), "/"), nil
 }
 
-// Client calls the upstream dashboard Export API v1 (/api/v1/export/*).
+// Client calls the read-only upstream Export API v2.1 (DEDUP-01 & DEDUP-02).
 type Client struct {
 	rootURL       string
 	exportBaseURL string
@@ -127,7 +127,7 @@ func (c *Client) doGetJSON(ctx context.Context, fullURL string, dst any) error {
 	}
 	req.Header.Set("Accept", "application/json")
 	if c.apiKey != "" {
-		req.Header.Set("X-Export-API-Key", c.apiKey)
+		req.Header.Set("X-API-Key", c.apiKey)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -143,11 +143,11 @@ func (c *Client) doGetJSON(ctx context.Context, fullURL string, dst any) error {
 
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("autentikasi Export API ditolak (HTTP %d): periksa X-Export-API-Key", resp.StatusCode)
+		return fmt.Errorf("autentikasi Export API ditolak (HTTP %d): periksa X-API-Key", resp.StatusCode)
 	case http.StatusNotFound:
 		return fmt.Errorf("resource Export API tidak ditemukan (HTTP 404)")
 	case http.StatusTooManyRequests:
-		return errors.New("rate limit Export API tercapai (HTTP 429, batas 600 req/menit)")
+		return errors.New("rate limit Export API tercapai (HTTP 429)")
 	case http.StatusServiceUnavailable:
 		return fmt.Errorf("upstream Export API tidak siap (HTTP 503): %s", extractAPIDetail(body))
 	}
@@ -180,15 +180,9 @@ func extractAPIDetail(body []byte) string {
 	return ""
 }
 
-// Summary calls GET /api/v1/export/summary.
-func (c *Client) Summary(ctx context.Context) (ExportSummaryResponse, error) {
-	var out ExportSummaryResponse
-	err := c.doGetJSON(ctx, c.exportBaseURL+"/summary", &out)
-	return out, err
-}
-
-// Dedup calls GET /api/v1/export/dedup using url.Values so '+' in since is encoded as '%2B'.
-func (c *Client) Dedup(ctx context.Context, since, afterID, tenantID, category string, limit int) (ExportDedupResponse, error) {
+// Dedup calls DEDUP-01: GET /api/v1/export/dedup using url.Values so '+' in since is encoded as '%2B'.
+// Pass includeTotal=true only for connection tests or parity checks (never on incremental polling loops).
+func (c *Client) Dedup(ctx context.Context, since, afterID, tenantID, category, subcategory string, limit int, includeTotal bool) (ExportDedupResponse, error) {
 	if limit <= 0 {
 		limit = 50
 	} else if limit > 200 {
@@ -196,6 +190,9 @@ func (c *Client) Dedup(ctx context.Context, since, afterID, tenantID, category s
 	}
 	q := url.Values{}
 	q.Set("limit", strconv.Itoa(limit))
+	if includeTotal {
+		q.Set("include_total", "true")
+	}
 	if s := strings.TrimSpace(since); s != "" {
 		q.Set("since", s)
 	}
@@ -208,43 +205,36 @@ func (c *Client) Dedup(ctx context.Context, since, afterID, tenantID, category s
 	if cat := strings.TrimSpace(category); cat != "" {
 		q.Set("category", cat)
 	}
+	if sub := strings.TrimSpace(subcategory); sub != "" {
+		q.Set("subcategory", sub)
+	}
 	var out ExportDedupResponse
 	err := c.doGetJSON(ctx, c.exportBaseURL+"/dedup?"+q.Encode(), &out)
 	return out, err
 }
 
-// Triage calls GET /api/v1/export/triage using url.Values so '+' in since is encoded as '%2B'.
-func (c *Client) Triage(ctx context.Context, status, since, afterID, tenantID string, limit int, includeFull bool) (ExportTriageResponse, error) {
-	if limit <= 0 {
-		limit = 50
-	} else if limit > 100 {
-		limit = 100
+// TestConnection verifies Export API v2.1 connectivity and live dedup_closed parity via DEDUP-01.
+func (c *Client) TestConnection(ctx context.Context) (ExportSummaryResponse, error) {
+	resp, err := c.Dedup(ctx, "", "", "", "", "", 1, true)
+	if err != nil {
+		return ExportSummaryResponse{}, err
 	}
-	q := url.Values{}
-	q.Set("limit", strconv.Itoa(limit))
-	q.Set("include_full", strconv.FormatBool(includeFull))
-	if st := strings.TrimSpace(status); st != "" {
-		q.Set("status", st)
+	var closed int64
+	if resp.DedupClosed != nil {
+		closed = *resp.DedupClosed
 	}
-	if s := strings.TrimSpace(since); s != "" {
-		q.Set("since", s)
-	}
-	if a := strings.TrimSpace(afterID); a != "" {
-		q.Set("after_id", a)
-	}
-	if t := strings.TrimSpace(tenantID); t != "" {
-		q.Set("tenant_id", t)
-	}
-	var out ExportTriageResponse
-	err := c.doGetJSON(ctx, c.exportBaseURL+"/triage?"+q.Encode(), &out)
-	return out, err
+	return ExportSummaryResponse{
+		SchemaVersion: resp.SchemaVersion,
+		DedupClosed:   closed,
+		Count:         resp.Count,
+	}, nil
 }
 
-// ClusterRaw calls GET /api/v1/export/clusters/{aggregation_id}/raw.
-func (c *Client) ClusterRaw(ctx context.Context, aggregationID string, limit, offset int) (ExportRawResponse, error) {
+// ClusterAlerts calls DEDUP-02: GET /api/v1/export/clusters/{aggregation_id}/alerts.
+func (c *Client) ClusterAlerts(ctx context.Context, aggregationID string, limit, offset int, includeRaw bool) (ExportAlertsResponse, error) {
 	id, err := ValidateSafeUpstreamID(aggregationID)
 	if err != nil {
-		return ExportRawResponse{}, fmt.Errorf("aggregation_id tidak valid: %w", err)
+		return ExportAlertsResponse{}, fmt.Errorf("aggregation_id tidak valid: %w", err)
 	}
 	if limit <= 0 {
 		limit = 50
@@ -257,61 +247,9 @@ func (c *Client) ClusterRaw(ctx context.Context, aggregationID string, limit, of
 	q := url.Values{}
 	q.Set("limit", strconv.Itoa(limit))
 	q.Set("offset", strconv.Itoa(offset))
-	endpoint := c.exportBaseURL + "/clusters/" + url.PathEscape(id) + "/raw?" + q.Encode()
-	var out ExportRawResponse
+	q.Set("include_raw", strconv.FormatBool(includeRaw))
+	endpoint := c.exportBaseURL + "/clusters/" + url.PathEscape(id) + "/alerts?" + q.Encode()
+	var out ExportAlertsResponse
 	err = c.doGetJSON(ctx, endpoint, &out)
 	return out, err
-}
-
-// IncidentFull calls GET /api/v1/export/incidents/{incident_id}/full.
-func (c *Client) IncidentFull(ctx context.Context, incidentID string) (map[string]any, error) {
-	id, err := ValidateSafeUpstreamID(incidentID)
-	if err != nil {
-		return nil, fmt.Errorf("incident_id tidak valid: %w", err)
-	}
-	endpoint := c.exportBaseURL + "/incidents/" + url.PathEscape(id) + "/full"
-	var out map[string]any
-	err = c.doGetJSON(ctx, endpoint, &out)
-	return out, err
-}
-
-// FetchClusterRuleLevelFallback performs a best-effort lookup against internal
-// GET <rootURL>/api/aggregates/{id}/logs?limit=5 to recover rule_level when raw_payload is plain text.
-// Returns 0 if unavailable or not found.
-func (c *Client) FetchClusterRuleLevelFallback(ctx context.Context, aggregationID string) int {
-	id, err := ValidateSafeUpstreamID(aggregationID)
-	if err != nil || c.rootURL == "" {
-		return 0
-	}
-	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	endpoint := c.rootURL + "/api/aggregates/" + url.PathEscape(id) + "/logs?limit=5"
-	var resp map[string]any
-	if err := c.doGetJSON(callCtx, endpoint, &resp); err != nil {
-		return 0
-	}
-	maxLv := 0
-	for _, key := range []string{"logs", "items", "data"} {
-		arr, ok := resp[key].([]any)
-		if !ok {
-			continue
-		}
-		for _, el := range arr {
-			m, ok := el.(map[string]any)
-			if !ok {
-				continue
-			}
-			lv := asInt(m["rule_level"])
-			if lv == 0 {
-				if ruleObj, ok := m["rule"].(map[string]any); ok {
-					lv = asInt(ruleObj["level"])
-				}
-			}
-			if lv > maxLv {
-				maxLv = lv
-			}
-		}
-	}
-	return maxLv
 }

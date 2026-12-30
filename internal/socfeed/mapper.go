@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// ExtractClusterRecord converts a raw JSON row from /api/v1/export/dedup into a ClusterRecord.
+// ExtractClusterRecord converts a raw JSON row from DEDUP-01 (/api/v1/export/dedup) into a ClusterRecord.
 func ExtractClusterRecord(raw map[string]any) (ClusterRecord, bool) {
 	if raw == nil {
 		return ClusterRecord{}, false
@@ -30,6 +30,13 @@ func ExtractClusterRecord(raw map[string]any) (ClusterRecord, bool) {
 	}
 	blockKey := ResolveBlockKey(category, subcategory, primaryCat, domain)
 
+	ruleLevel := asInt(raw["rule_level"])
+	if ruleLevel <= 0 {
+		if metrics, ok := raw["cluster_metrics"].(map[string]any); ok {
+			ruleLevel = asInt(metrics["max_rule_level"])
+		}
+	}
+
 	payloadBytes, _ := json.Marshal(raw)
 	rec := ClusterRecord{
 		AggregationID:   aggID,
@@ -39,9 +46,10 @@ func ExtractClusterRecord(raw map[string]any) (ClusterRecord, bool) {
 		PrimaryCategory: primaryCat,
 		Category:        category,
 		Subcategory:     subcategory,
-		ActionTTP:       strings.TrimSpace(asString(raw["action_ttp"])),
+		ActionTTP:       firstNonEmpty(asString(raw["action_ttp"]), asString(raw["activity"])),
 		BlockKey:        blockKey,
 		RuleID:          strings.TrimSpace(asString(raw["rule_id"])),
+		RuleLevel:       ruleLevel,
 		RuleDescription: strings.TrimSpace(asString(raw["rule_description"])),
 		Actor:           strings.TrimSpace(asString(raw["actor"])),
 		Target:          strings.TrimSpace(asString(raw["target"])),
@@ -57,86 +65,39 @@ func ExtractClusterRecord(raw map[string]any) (ClusterRecord, bool) {
 	return rec, true
 }
 
-// ExtractTriageRecord converts a raw JSON row from /api/v1/export/triage into a TriageRecord.
-func ExtractTriageRecord(raw map[string]any) (TriageRecord, bool) {
-	if raw == nil {
-		return TriageRecord{}, false
-	}
-	ticket, _ := raw["ticket"].(map[string]any)
-	incident, _ := raw["incident"].(map[string]any)
-
-	triageID := firstNonEmpty(
-		asString(raw["triage_id"]),
-		mapStr(ticket, "triage_id"),
-	)
-	if triageID == "" {
-		return TriageRecord{}, false
-	}
-	incidentID := firstNonEmpty(
-		asString(raw["incident_id"]),
-		mapStr(ticket, "incident_id"),
-		mapStr(incident, "incident_id"),
-	)
-	tenantID := firstNonEmpty(
-		asString(raw["tenant_id"]),
-		mapStr(ticket, "tenant_id"),
-		mapStr(incident, "tenant_id"),
-		"DEFAULT",
-	)
-	eventType := firstNonEmpty(
-		strings.ToUpper(asString(raw["event_type"])),
-		strings.ToUpper(mapStr(ticket, "triage_status")),
-		"INCIDENT_FULL",
-	)
-	triageStatus := firstNonEmpty(
-		strings.ToUpper(asString(raw["triage_status"])),
-		strings.ToUpper(mapStr(ticket, "triage_status")),
-	)
-	updatedAt := parseTimePtr(raw["updated_at"])
-	if updatedAt == nil && ticket != nil {
-		updatedAt = parseTimePtr(ticket["updated_at"])
-	}
-	if updatedAt == nil && ticket != nil {
-		updatedAt = parseTimePtr(ticket["created_at"])
-	}
-	if updatedAt == nil {
-		updatedAt = parseTimePtr(raw["created_at"])
-	}
-	if updatedAt == nil {
-		updatedAt = parseTimePtr(raw["generated_at"])
-	}
-
-	payloadBytes, _ := json.Marshal(raw)
-	return TriageRecord{
-		TriageID:     triageID,
-		IncidentID:   incidentID,
-		TenantID:     tenantID,
-		EventType:    eventType,
-		TriageStatus: triageStatus,
-		Payload:      payloadBytes,
-		UpdatedAt:    updatedAt,
-		SyncedAt:     time.Now().UTC(),
-	}, true
-}
-
-// BuildOpenSearchPayload wraps raw cluster events into an OpenSearch hits.hits payload
+// BuildOpenSearchPayload wraps DEDUP-02 cluster alerts into an OpenSearch hits.hits payload
 // compatible with Mecoptera's pipeline.ParseRawAlerts and ClassifyBatch.
-// Never emits plain-text strings as rawAlert.
-func BuildOpenSearchPayload(cluster ClusterRecord, rawResp ExportRawResponse, fallbackRuleLevel int) (map[string]any, string, error) {
-	ruleLevel := fallbackRuleLevel
-	if ruleLevel <= 0 {
-		ruleLevel = RuleLevelFromOCSF(cluster.OCSFSeverityID, cluster.BlockKey)
-	}
-
+// When raw_payload is a JSON object (include_raw=true), it is preserved directly with missing
+// fields backfilled from normalized metadata and cluster record. When raw_payload is absent
+// (include_raw=false) or plain text, a rich Wazuh _source is synthesized from item.Normalized.
+func BuildOpenSearchPayload(cluster ClusterRecord, alertsResp ExportAlertsResponse) (map[string]any, string, error) {
 	var meta map[string]any
 	if len(cluster.Payload) > 0 {
 		_ = json.Unmarshal(cluster.Payload, &meta)
 	}
+	metrics, _ := meta["cluster_metrics"].(map[string]any)
+
+	fallbackRuleLevel := cluster.RuleLevel
+	if fallbackRuleLevel <= 0 && meta != nil {
+		fallbackRuleLevel = asInt(meta["rule_level"])
+	}
+	if fallbackRuleLevel <= 0 && metrics != nil {
+		fallbackRuleLevel = asInt(metrics["max_rule_level"])
+	}
+	if fallbackRuleLevel <= 0 {
+		fallbackRuleLevel = RuleLevelFromOCSF(cluster.OCSFSeverityID, cluster.BlockKey)
+	}
 
 	mitreTactics := extractStringSlice(meta, "mitre_tactics")
+	if len(mitreTactics) == 0 {
+		mitreTactics = extractStringSlice(metrics, "mitre_tactics")
+	}
 	mitreIDs := extractStringSlice(meta, "mitre_technique_id")
 	if len(mitreIDs) == 0 {
 		mitreIDs = extractStringSlice(meta, "mitre_attack_ids")
+	}
+	if len(mitreIDs) == 0 {
+		mitreIDs = extractStringSlice(metrics, "mitre_attack_ids")
 	}
 
 	clusterGroups := buildRuleGroups(cluster)
@@ -147,11 +108,11 @@ func BuildOpenSearchPayload(cluster ClusterRecord, rawResp ExportRawResponse, fa
 		defaultTS = cluster.WindowStart.UTC().Format(time.RFC3339)
 	}
 
-	hits := make([]map[string]any, 0, len(rawResp.Items)+1)
-	for i, item := range rawResp.Items {
+	hits := make([]map[string]any, 0, len(alertsResp.Items)+1)
+	for i, item := range alertsResp.Items {
 		eventID := nonEmpty(strings.TrimSpace(item.EventID), fmt.Sprintf("%s-evt-%d", cluster.AggregationID, i+1))
 		ts := nonEmpty(strings.TrimSpace(item.Timestamp), defaultTS)
-		source := buildSourceFromRawItem(cluster, item, ts, ruleLevel, clusterGroups, mitreIDs, mitreTactics)
+		source := buildSourceFromAlertItem(cluster, item, ts, fallbackRuleLevel, clusterGroups, mitreIDs, mitreTactics)
 		hits = append(hits, map[string]any{
 			"_id":     eventID,
 			"_source": source,
@@ -159,7 +120,7 @@ func BuildOpenSearchPayload(cluster ClusterRecord, rawResp ExportRawResponse, fa
 	}
 
 	if len(hits) == 0 {
-		source := buildBaseSource(cluster, defaultTS, ruleLevel, clusterGroups, mitreIDs, mitreTactics, "")
+		source := buildBaseSource(cluster, defaultTS, fallbackRuleLevel, clusterGroups, mitreIDs, mitreTactics, "")
 		hits = append(hits, map[string]any{
 			"_id":     cluster.AggregationID + "-summary",
 			"_source": source,
@@ -167,8 +128,8 @@ func BuildOpenSearchPayload(cluster ClusterRecord, rawResp ExportRawResponse, fa
 	}
 
 	total := cluster.EventCount
-	if int64(rawResp.Total) > total {
-		total = int64(rawResp.Total)
+	if int64(alertsResp.Total) > total {
+		total = int64(alertsResp.Total)
 	}
 	if int64(len(hits)) > total {
 		total = int64(len(hits))
@@ -190,13 +151,47 @@ func BuildOpenSearchPayload(cluster ClusterRecord, rawResp ExportRawResponse, fa
 	return wrapper, string(encoded), nil
 }
 
-func buildSourceFromRawItem(
+func buildSourceFromAlertItem(
 	cluster ClusterRecord,
-	item ExportRawItem,
+	item ExportAlertItem,
 	ts string,
 	fallbackRuleLevel int,
 	groups, mitreIDs, mitreTactics []string,
 ) map[string]any {
+	norm := item.Normalized
+	normRuleID := firstNonEmpty(mapStr(norm, "rule_id"), cluster.RuleID)
+	normRuleLevel := asInt(mapVal(norm, "rule_level"))
+	if normRuleLevel <= 0 {
+		normRuleLevel = fallbackRuleLevel
+	}
+	normRuleDesc := firstNonEmpty(mapStr(norm, "rule_description"), cluster.RuleDescription, cluster.ActionTTP, cluster.Category, "SOC Aggregated Alert")
+	normGroups := extractStringSlice(norm, "classification_groups")
+	if len(normGroups) == 0 {
+		normGroups = groups
+	}
+	normMitreIDs := extractStringSlice(norm, "mitre_attack_ids")
+	if len(normMitreIDs) == 0 {
+		normMitreIDs = mitreIDs
+	}
+	normMitreTactics := extractStringSlice(norm, "mitre_tactics")
+	if len(normMitreTactics) == 0 {
+		normMitreTactics = mitreTactics
+	}
+	normMitreTechniques := extractStringSlice(norm, "mitre_techniques")
+
+	svo, _ := mapVal(norm, "svo_data").(map[string]any)
+	svoAgent, _ := mapVal(svo, "agent").(map[string]any)
+	svoHost, _ := mapVal(svo, "host").(map[string]any)
+	svoSrc, _ := mapVal(svo, "source").(map[string]any)
+	svoDst, _ := mapVal(svo, "destination").(map[string]any)
+	svoURL, _ := mapVal(svo, "url").(map[string]any)
+
+	agentName := firstNonEmpty(mapStr(svoAgent, "name"), mapStr(svoHost, "name"), cluster.Target, "unknown-host")
+	srcIP := firstNonEmpty(mapStr(svoSrc, "ip"))
+	dstIP := firstNonEmpty(mapStr(svoDst, "ip"))
+	urlPath := firstNonEmpty(mapStr(svoURL, "path"), mapStr(svoURL, "full"))
+	svoMessage := mapStr(svo, "message")
+
 	if obj, ok := parseRawPayloadObject(item.RawPayload); ok {
 		src := obj
 		if inner, hasSrc := obj["_source"].(map[string]any); hasSrc {
@@ -211,7 +206,7 @@ func buildSourceFromRawItem(
 			agent = map[string]any{}
 		}
 		if strings.TrimSpace(asString(agent["name"])) == "" {
-			agent["name"] = nonEmpty(cluster.Target, "unknown-host")
+			agent["name"] = agentName
 		}
 		if strings.TrimSpace(asString(agent["ip"])) == "" && isValidIP(cluster.Target) {
 			agent["ip"] = strings.TrimSpace(cluster.Target)
@@ -222,27 +217,66 @@ func buildSourceFromRawItem(
 		if rule == nil {
 			rule = map[string]any{}
 		}
-		if strings.TrimSpace(asString(rule["id"])) == "" && cluster.RuleID != "" {
-			rule["id"] = cluster.RuleID
+		if strings.TrimSpace(asString(rule["id"])) == "" && normRuleID != "" {
+			rule["id"] = normRuleID
 		}
 		if asInt(rule["level"]) <= 0 {
-			rule["level"] = fallbackRuleLevel
+			rule["level"] = normRuleLevel
 		}
 		if strings.TrimSpace(asString(rule["description"])) == "" {
-			rule["description"] = nonEmpty(cluster.RuleDescription, cluster.ActionTTP, cluster.Category, "SOC Aggregated Alert")
+			rule["description"] = normRuleDesc
 		}
-		if _, hasGroups := rule["groups"]; !hasGroups && len(groups) > 0 {
-			rule["groups"] = groups
+		if _, hasGroups := rule["groups"]; !hasGroups && len(normGroups) > 0 {
+			rule["groups"] = normGroups
 		}
-		if _, hasMitre := rule["mitre"]; !hasMitre && (len(mitreIDs) > 0 || len(mitreTactics) > 0) {
-			rule["mitre"] = map[string]any{"id": mitreIDs, "tactic": mitreTactics}
+		if _, hasMitre := rule["mitre"]; !hasMitre && (len(normMitreIDs) > 0 || len(normMitreTactics) > 0 || len(normMitreTechniques) > 0) {
+			rule["mitre"] = buildMitreMap(normMitreIDs, normMitreTactics, normMitreTechniques)
 		}
 		src["rule"] = rule
 		return src
 	}
 
-	fullLog := strings.TrimSpace(asString(item.RawPayload))
-	return buildBaseSource(cluster, ts, fallbackRuleLevel, groups, mitreIDs, mitreTactics, fullLog)
+	fullLog := firstNonEmpty(strings.TrimSpace(asString(item.RawPayload)), svoMessage)
+	src := buildBaseSource(cluster, ts, normRuleLevel, normGroups, normMitreIDs, normMitreTactics, fullLog)
+
+	// Enrich synthesized source from DEDUP-02 normalized & svo_data ECS fields.
+	agent := src["agent"].(map[string]any)
+	agent["name"] = agentName
+
+	rule := src["rule"].(map[string]any)
+	if normRuleID != "" {
+		rule["id"] = normRuleID
+	}
+	rule["description"] = normRuleDesc
+	if len(normMitreIDs) > 0 || len(normMitreTactics) > 0 || len(normMitreTechniques) > 0 {
+		rule["mitre"] = buildMitreMap(normMitreIDs, normMitreTactics, normMitreTechniques)
+	}
+
+	data := src["data"].(map[string]any)
+	if isValidIP(srcIP) {
+		data["srcip"] = srcIP
+	}
+	if isValidIP(dstIP) {
+		data["dstip"] = dstIP
+	}
+	if urlPath != "" {
+		data["url"] = urlPath
+	}
+	return src
+}
+
+func buildMitreMap(ids, tactics, techniques []string) map[string]any {
+	m := map[string]any{}
+	if len(ids) > 0 {
+		m["id"] = ids
+	}
+	if len(tactics) > 0 {
+		m["tactic"] = tactics
+	}
+	if len(techniques) > 0 {
+		m["technique"] = techniques
+	}
+	return m
 }
 
 func buildBaseSource(
@@ -280,19 +314,21 @@ func buildBaseSource(
 		data["dstip"] = strings.TrimSpace(cluster.Target)
 	}
 
-	src := map[string]any{
+	return map[string]any{
 		"timestamp": ts,
 		"agent":     agent,
 		"rule":      rule,
 		"data":      data,
 		"full_log":  fullLog,
 	}
-	return src
 }
 
 func parseRawPayloadObject(raw any) (map[string]any, bool) {
 	switch v := raw.(type) {
 	case map[string]any:
+		if len(v) == 0 {
+			return nil, false
+		}
 		return v, true
 	case string:
 		trimmed := strings.TrimSpace(v)
@@ -387,6 +423,13 @@ func parseTimePtr(raw any) *time.Time {
 		}
 	}
 	return nil
+}
+
+func mapVal(m map[string]any, key string) any {
+	if m == nil {
+		return nil
+	}
+	return m[key]
 }
 
 func mapStr(m map[string]any, key string) string {
