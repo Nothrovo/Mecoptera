@@ -254,6 +254,30 @@ func parseOptionalSocFeedTime(raw string, isEnd bool) *time.Time {
 	return &utc
 }
 
+func parseOptionalInt(raw string) *int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+func parseOptionalInt64(raw string) *int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
 func handleSocFeedOverview(deps Dependencies) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireDB(deps, w) {
@@ -270,6 +294,14 @@ func handleSocFeedOverview(deps Dependencies) http.HandlerFunc {
 			From:      parseOptionalSocFeedTime(q.Get("from"), false),
 			To:        parseOptionalSocFeedTime(q.Get("to"), true),
 			Search:    q.Get("search"),
+			MinLevel:  parseOptionalInt(q.Get("minLevel")),
+			MaxLevel:  parseOptionalInt(q.Get("maxLevel")),
+			RuleID:    q.Get("ruleId"),
+			RuleDesc:  q.Get("ruleDesc"),
+			Actor:     q.Get("actor"),
+			Target:    q.Get("target"),
+			Activity:  q.Get("activity"),
+			MinEvents: parseOptionalInt64(q.Get("minEvents")),
 		}, currentSocFeedStatus(r.Context(), deps))
 		if err != nil {
 			writeError(w, err)
@@ -299,6 +331,16 @@ func handleSocFeedClusters(deps Dependencies) http.HandlerFunc {
 			From:      parseOptionalSocFeedTime(q.Get("from"), false),
 			To:        parseOptionalSocFeedTime(q.Get("to"), true),
 			Search:    q.Get("search"),
+			MinLevel:  parseOptionalInt(q.Get("minLevel")),
+			MaxLevel:  parseOptionalInt(q.Get("maxLevel")),
+			RuleID:    q.Get("ruleId"),
+			RuleDesc:  q.Get("ruleDesc"),
+			Actor:     q.Get("actor"),
+			Target:    q.Get("target"),
+			Activity:  q.Get("activity"),
+			MinEvents: parseOptionalInt64(q.Get("minEvents")),
+			SortBy:    q.Get("sortBy"),
+			SortDir:   q.Get("sortDir"),
 			Limit:     limit,
 			Offset:    offset,
 		})

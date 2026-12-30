@@ -220,14 +220,21 @@ export function QueueView({
 
   useEffect(() => {
     const onExternalDrafts = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ draftId?: string; mode?: 'reporting' | 'repeating' }>).detail;
+      const detail = (ev as CustomEvent<{ draftId?: string; draftIds?: string[]; mode?: 'reporting' | 'repeating' }>).detail;
       void loadDrafts().then(({ drafts: stored }) => {
         if (stored.length === 0) return;
         setDrafts(stored);
         if (detail?.mode && workspace !== 'soc') {
           setBatchMode(detail.mode);
         }
-        if (detail?.draftId) {
+        if (detail?.draftIds && detail.draftIds.length > 0) {
+          const expandSet = new Set(detail.draftIds.slice(0, 3));
+          const nextCollapsed: Record<string, boolean> = {};
+          for (const d of stored) {
+            nextCollapsed[d.id] = !expandSet.has(d.id);
+          }
+          setCollapsedMap(nextCollapsed);
+        } else if (detail?.draftId) {
           const nextCollapsed: Record<string, boolean> = {};
           for (const d of stored) {
             nextCollapsed[d.id] = d.id !== detail.draftId;

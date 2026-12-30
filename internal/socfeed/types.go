@@ -201,6 +201,14 @@ type OverviewFilter struct {
 	From      *time.Time
 	To        *time.Time
 	Search    string
+	MinLevel  *int
+	MaxLevel  *int
+	RuleID    string
+	RuleDesc  string
+	Actor     string
+	Target    string
+	Activity  string
+	MinEvents *int64
 }
 
 // OverviewResponse is returned by GET /api/soc-feed/overview.
@@ -228,6 +236,16 @@ type ClusterFilter struct {
 	From      *time.Time
 	To        *time.Time
 	Search    string
+	MinLevel  *int
+	MaxLevel  *int
+	RuleID    string
+	RuleDesc  string
+	Actor     string
+	Target    string
+	Activity  string
+	MinEvents *int64
+	SortBy    string // window | level | events | tenant | rule_id
+	SortDir   string // asc | desc
 	Limit     int
 	Offset    int
 }

@@ -14,6 +14,7 @@ import {
   fetchHealthz,
   fetchMeta,
   getAuthMe,
+  getStudioOverview,
   getUIPreferences,
   listRejections,
   logout,
@@ -481,6 +482,88 @@ export function App() {
     navigate('approvals', { approvalStatus: 'rejected' });
   }, [currentUserId, navigate]);
 
+  const handleLoadDedupDrafts = useCallback(
+    async (
+      items: Array<{ clusterId: string; tenant: string; ruleDescription?: string; eventCount?: number; rawAlert: string }>,
+      targetWs: WorkspaceKey,
+    ) => {
+      if (items.length === 0) return;
+
+      let canonicalTenants: Array<{ key: string; label: string }> = [];
+      try {
+        const overview = await qc.fetchQuery({
+          queryKey: ['studio-overview'],
+          queryFn: getStudioOverview,
+          staleTime: 60_000,
+        });
+        const wp = overview.workspaceProfiles.find((w) => w.workspace === targetWs);
+        canonicalTenants = (wp?.tenants ?? []).map((t) => ({ key: t.key, label: t.label }));
+      } catch {
+        canonicalTenants = [];
+      }
+
+      const resolveTenant = (rawTenant: string): string => {
+        const t = rawTenant.trim();
+        if (!t) return '';
+        const lower = t.toLowerCase();
+        const match = canonicalTenants.find(
+          (c) => c.key.trim().toLowerCase() === lower || c.label.trim().toLowerCase() === lower,
+        );
+        return match ? match.key : '';
+      };
+
+      const newCards = items.map((item) => {
+        const matchedTenant = resolveTenant(item.tenant);
+        const card = createEmptyDraft(targetWs, matchedTenant);
+        card.mode = 'reporting';
+        card.rawAlert = item.rawAlert;
+        card.ticketAuto = true;
+        card.autoNumber = true;
+        card.statusType = 'idle';
+        const parts = [`Dedup ${item.clusterId}`];
+        if (item.eventCount && item.eventCount > 0) {
+          parts.push(`${item.eventCount.toLocaleString('id-ID')} events`);
+        }
+        if (!matchedTenant && item.tenant.trim()) {
+          parts.push(
+            tx(
+              `tenant upstream: ${item.tenant.trim()} (pilih tenant)`,
+              `upstream tenant: ${item.tenant.trim()} (select tenant)`,
+            ),
+          );
+        }
+        card.statusNote = parts.join(' · ');
+        return card;
+      });
+
+      const { drafts: existing } = await loadDrafts();
+      const nonEmptyExisting = existing.filter(
+        (d) => d.rawAlert.trim() || d.tenant.trim() || d.ticketNumber.trim(),
+      );
+      await saveDrafts([...newCards, ...nonEmptyExisting]);
+
+      setWorkspace(targetWs);
+      navigate('queue');
+      window.dispatchEvent(
+        new CustomEvent('diptera:drafts-updated', {
+          detail: {
+            draftId: newCards[0]?.id,
+            draftIds: newCards.map((c) => c.id),
+            mode: 'reporting',
+          },
+        }),
+      );
+      pushToast(
+        'success',
+        tx(
+          `${newCards.length} cluster dimasukkan ke Form Antrian — silakan periksa lalu klik Kirim`,
+          `${newCards.length} cluster(s) loaded into Queue Form — review and click Send`,
+        ),
+      );
+    },
+    [navigate, pushToast, qc, tx],
+  );
+
   const handleRepeatFromMeta = useCallback(
     async (meta: { workspace?: string; tenant?: string; ticketNumber?: string; irisCaseId?: string }) => {
       const wsRaw = (meta.workspace || '').toLowerCase();
@@ -651,9 +734,8 @@ export function App() {
                   <DeduplicationView
                     workspace={workspace}
                     isAdmin={isAdmin}
-                    sandboxMode={sandboxMode}
                     onNavigateSettings={isAdmin ? () => navigate('settings', { tab: 'socfeed' }) : undefined}
-                    onNavigateQueue={() => navigate('queue')}
+                    onLoadToQueueForm={(items) => handleLoadDedupDrafts(items, workspace)}
                     onInspectRun={setInspectRunId}
                     onInspectIP={setInspectIP}
                     onToast={pushToast}

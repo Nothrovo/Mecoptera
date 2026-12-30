@@ -1781,6 +1781,14 @@ export const getSocFeedOverview = (
     from?: string;
     to?: string;
     search?: string;
+    minLevel?: string | number;
+    maxLevel?: string | number;
+    ruleId?: string;
+    ruleDesc?: string;
+    actor?: string;
+    target?: string;
+    activity?: string;
+    minEvents?: string | number;
   } = {},
 ) => {
   const sp = new URLSearchParams();
@@ -1792,6 +1800,14 @@ export const getSocFeedOverview = (
   if (params.from) sp.set('from', params.from);
   if (params.to) sp.set('to', params.to);
   if (params.search) sp.set('search', params.search);
+  if (params.minLevel !== undefined && String(params.minLevel).trim() !== '') sp.set('minLevel', String(params.minLevel));
+  if (params.maxLevel !== undefined && String(params.maxLevel).trim() !== '') sp.set('maxLevel', String(params.maxLevel));
+  if (params.ruleId) sp.set('ruleId', params.ruleId);
+  if (params.ruleDesc) sp.set('ruleDesc', params.ruleDesc);
+  if (params.actor) sp.set('actor', params.actor);
+  if (params.target) sp.set('target', params.target);
+  if (params.activity) sp.set('activity', params.activity);
+  if (params.minEvents !== undefined && String(params.minEvents).trim() !== '') sp.set('minEvents', String(params.minEvents));
   const qs = sp.toString();
   return request<SocFeedOverviewResponse>(`/api/soc-feed/overview${qs ? `?${qs}` : ''}`);
 };
@@ -1808,6 +1824,16 @@ export const getSocFeedClusters = (
     from?: string;
     to?: string;
     search?: string;
+    minLevel?: string | number;
+    maxLevel?: string | number;
+    ruleId?: string;
+    ruleDesc?: string;
+    actor?: string;
+    target?: string;
+    activity?: string;
+    minEvents?: string | number;
+    sortBy?: string;
+    sortDir?: string;
     limit?: number;
     offset?: number;
   } = {},
@@ -1823,6 +1849,16 @@ export const getSocFeedClusters = (
   if (params.from) sp.set('from', params.from);
   if (params.to) sp.set('to', params.to);
   if (params.search) sp.set('search', params.search);
+  if (params.minLevel !== undefined && String(params.minLevel).trim() !== '') sp.set('minLevel', String(params.minLevel));
+  if (params.maxLevel !== undefined && String(params.maxLevel).trim() !== '') sp.set('maxLevel', String(params.maxLevel));
+  if (params.ruleId) sp.set('ruleId', params.ruleId);
+  if (params.ruleDesc) sp.set('ruleDesc', params.ruleDesc);
+  if (params.actor) sp.set('actor', params.actor);
+  if (params.target) sp.set('target', params.target);
+  if (params.activity) sp.set('activity', params.activity);
+  if (params.minEvents !== undefined && String(params.minEvents).trim() !== '') sp.set('minEvents', String(params.minEvents));
+  if (params.sortBy) sp.set('sortBy', params.sortBy);
+  if (params.sortDir) sp.set('sortDir', params.sortDir);
   sp.set('limit', String(params.limit ?? 50));
   sp.set('offset', String(params.offset ?? 0));
   return request<SocFeedClusterListResponse>(`/api/soc-feed/clusters?${sp.toString()}`);

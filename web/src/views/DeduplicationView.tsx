@@ -3,30 +3,30 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
   Code2,
+  Columns3,
   Copy,
+  FileInput,
+  Filter,
   Layers,
   RefreshCw,
+  RotateCcw,
   Search,
-  Send,
   Settings2,
   ShieldAlert,
   Square,
+  Table2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   getSocFeedClusterRaw,
   getSocFeedClusters,
   getSocFeedOverview,
-  listGPUs,
-  promoteSocFeedClusters,
   stopSocFeedSync,
   syncSocFeed,
   type SocFeedBentoBlock,
   type SocFeedClusterItem,
-  type SocFeedPromoteResponse,
 } from '../lib/api';
 import { copyToClipboard } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
@@ -35,12 +35,19 @@ import type { WorkspaceKey } from '../components/layout/Topbar';
 import { DateTimeRangePicker } from '../components/ui/DateTimeRangePicker';
 import { NativeDialog, StatusPill } from '../components/ui/Primitives';
 
+export interface DedupDraftPayload {
+  clusterId: string;
+  tenant: string;
+  ruleDescription?: string;
+  eventCount?: number;
+  rawAlert: string;
+}
+
 interface DeduplicationViewProps {
   workspace: WorkspaceKey;
   isAdmin: boolean;
-  sandboxMode: boolean;
   onNavigateSettings?: () => void;
-  onNavigateQueue: () => void;
+  onLoadToQueueForm: (items: DedupDraftPayload[]) => Promise<void>;
   onInspectRun: (runId: string) => void;
   onInspectIP: (ip: string) => void;
   onToast: (tone: 'success' | 'error' | 'info', text: string) => void;
@@ -143,12 +150,83 @@ function looksLikeIP(val?: string): boolean {
   return /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || s.includes(':');
 }
 
+type DedupColumnKey =
+  | 'priority'
+  | 'ruleLevel'
+  | 'ruleDescription'
+  | 'ruleId'
+  | 'category'
+  | 'activity'
+  | 'actor'
+  | 'target'
+  | 'tenant'
+  | 'events'
+  | 'window'
+  | 'confidence'
+  | 'aggregationId';
+
+interface DedupColumnDef {
+  key: DedupColumnKey;
+  labelId: string;
+  labelEn: string;
+  align?: 'left' | 'right';
+}
+
+const DEDUP_COLUMNS: DedupColumnDef[] = [
+  { key: 'priority', labelId: 'Prioritas', labelEn: 'Priority' },
+  { key: 'ruleLevel', labelId: 'Level', labelEn: 'Level' },
+  { key: 'ruleDescription', labelId: 'Rule Deskripsi', labelEn: 'Rule Description' },
+  { key: 'ruleId', labelId: 'Rule ID', labelEn: 'Rule ID' },
+  { key: 'category', labelId: 'Kategori', labelEn: 'Category' },
+  { key: 'activity', labelId: 'Activity', labelEn: 'Activity' },
+  { key: 'actor', labelId: 'Actor / Src IP', labelEn: 'Actor / Src IP' },
+  { key: 'target', labelId: 'Target / Host', labelEn: 'Target / Host' },
+  { key: 'tenant', labelId: 'Tenant', labelEn: 'Tenant' },
+  { key: 'events', labelId: 'Events', labelEn: 'Events', align: 'right' },
+  { key: 'window', labelId: 'Waktu', labelEn: 'Window' },
+  { key: 'confidence', labelId: 'Confidence', labelEn: 'Confidence', align: 'right' },
+  { key: 'aggregationId', labelId: 'Aggregation ID', labelEn: 'Aggregation ID' },
+];
+
+const DEFAULT_VISIBLE_COLUMNS: DedupColumnKey[] = [
+  'priority',
+  'ruleLevel',
+  'ruleDescription',
+  'actor',
+  'target',
+  'tenant',
+  'events',
+  'window',
+];
+
+const COLUMN_STORAGE_KEY = 'mecoptera:dedup:visible-columns:v1';
+
+function loadVisibleColumns(): DedupColumnKey[] {
+  try {
+    const raw = localStorage.getItem(COLUMN_STORAGE_KEY);
+    if (!raw) return DEFAULT_VISIBLE_COLUMNS;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return DEFAULT_VISIBLE_COLUMNS;
+    const valid = new Set<DedupColumnKey>(DEDUP_COLUMNS.map((c) => c.key));
+    const filtered = parsed.filter((k): k is DedupColumnKey => typeof k === 'string' && valid.has(k as DedupColumnKey));
+    return filtered.length > 0 ? filtered : DEFAULT_VISIBLE_COLUMNS;
+  } catch {
+    return DEFAULT_VISIBLE_COLUMNS;
+  }
+}
+
+const LEVEL_PRESETS = [
+  { key: 'low', label: 'Low (0–6)', min: '0', max: '6', activeCls: 'bg-sky-600 text-white border-sky-600' },
+  { key: 'med', label: 'Med (7–11)', min: '7', max: '11', activeCls: 'bg-amber-600 text-white border-amber-600' },
+  { key: 'high', label: 'High (12–14)', min: '12', max: '14', activeCls: 'bg-orange-600 text-white border-orange-600' },
+  { key: 'crit', label: 'Crit (15+)', min: '15', max: '', activeCls: 'bg-rose-600 text-white border-rose-600' },
+] as const;
+
 export function DeduplicationView({
   workspace,
   isAdmin,
-  sandboxMode,
   onNavigateSettings,
-  onNavigateQueue,
+  onLoadToQueueForm,
   onInspectRun,
   onInspectIP,
   onToast,
@@ -163,42 +241,123 @@ export function DeduplicationView({
   const [searchInput, setSearchInput] = useState('');
   const search = useDebouncedValue(searchInput, 250);
 
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [minLevel, setMinLevel] = useState('');
+  const [maxLevel, setMaxLevel] = useState('');
+  const [ruleIdInput, setRuleIdInput] = useState('');
+  const [ruleDescInput, setRuleDescInput] = useState('');
+  const [actorInput, setActorInput] = useState('');
+  const [targetInput, setTargetInput] = useState('');
+  const [activityInput, setActivityInput] = useState('');
+  const [minEvents, setMinEvents] = useState('');
+
+  const ruleIdFilter = useDebouncedValue(ruleIdInput, 250);
+  const ruleDescFilter = useDebouncedValue(ruleDescInput, 250);
+  const actorFilter = useDebouncedValue(actorInput, 250);
+  const targetFilter = useDebouncedValue(targetInput, 250);
+  const activityFilter = useDebouncedValue(activityInput, 250);
+
+  const [sortOption, setSortOption] = useState<'window_desc' | 'level_desc' | 'events_desc' | 'tenant_asc'>('window_desc');
+  const [visibleColumns, setVisibleColumns] = useState<DedupColumnKey[]>(loadVisibleColumns);
+  const [colMenuOpen, setColMenuOpen] = useState(false);
+  const colMenuRef = useRef<HTMLDivElement>(null);
+
   const [openBlock, setOpenBlock] = useState<string | null>(null);
   const [openCategory, setOpenCategory] = useState('all');
   const [page, setPage] = useState(0);
   const pageSize = 25;
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [gpuProfile, setGpuProfile] = useState('');
-  const [isDryRun, setIsDryRun] = useState<boolean>(sandboxMode);
-  const [promoteBanner, setPromoteBanner] = useState<SocFeedPromoteResponse | null>(null);
+  const [selectedClusters, setSelectedClusters] = useState<Record<string, SocFeedClusterItem>>({});
 
   const [rawTarget, setRawTarget] = useState<SocFeedClusterItem | null>(null);
   const [rawTab, setRawTab] = useState<'opensearch' | 'upstream'>('opensearch');
 
+  const advancedFilterCount = useMemo(() => {
+    let n = 0;
+    if (minLevel.trim() !== '' || maxLevel.trim() !== '') n++;
+    if (ruleIdInput.trim() !== '') n++;
+    if (ruleDescInput.trim() !== '') n++;
+    if (actorInput.trim() !== '') n++;
+    if (targetInput.trim() !== '') n++;
+    if (activityInput.trim() !== '') n++;
+    if (minEvents.trim() !== '') n++;
+    return n;
+  }, [minLevel, maxLevel, ruleIdInput, ruleDescInput, actorInput, targetInput, activityInput, minEvents]);
+
+  const sortBy = sortOption === 'level_desc' ? 'level' : sortOption === 'events_desc' ? 'events' : sortOption === 'tenant_asc' ? 'tenant' : 'window';
+  const sortDir = sortOption === 'tenant_asc' ? 'asc' : 'desc';
+
+  const activeColumnDefs = useMemo(
+    () => DEDUP_COLUMNS.filter((c) => visibleColumns.includes(c.key)),
+    [visibleColumns],
+  );
+
   useEffect(() => {
-    setIsDryRun(sandboxMode);
-  }, [sandboxMode]);
+    try {
+      localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(visibleColumns));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [visibleColumns]);
+
+  useEffect(() => {
+    if (!colMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (colMenuRef.current && !colMenuRef.current.contains(e.target as Node)) setColMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [colMenuOpen]);
 
   useEffect(() => {
     setPage(0);
-  }, [workspace, tenant, dateRange.from, dateRange.to, priority, status, search, openBlock, openCategory]);
+  }, [
+    workspace,
+    tenant,
+    dateRange.from,
+    dateRange.to,
+    priority,
+    status,
+    search,
+    minLevel,
+    maxLevel,
+    ruleIdFilter,
+    ruleDescFilter,
+    actorFilter,
+    targetFilter,
+    activityFilter,
+    minEvents,
+    sortOption,
+    openBlock,
+    openCategory,
+  ]);
 
   useEffect(() => {
     setSelectedIds([]);
+    setSelectedClusters({});
   }, [workspace]);
 
-  const gpusQ = useQuery({ queryKey: ['gpus'], queryFn: listGPUs });
-  useEffect(() => {
-    const items = gpusQ.data?.items ?? [];
-    if (items.length > 0 && !gpuProfile) {
-      const def = items.find((g) => g.isDefault) ?? items[0];
-      setGpuProfile(def.id);
-    }
-  }, [gpusQ.data, gpuProfile]);
-
   const overviewQ = useQuery({
-    queryKey: ['soc-feed', 'overview', workspace, tenant, dateRange.from, dateRange.to, priority, status, search],
+    queryKey: [
+      'soc-feed',
+      'overview',
+      workspace,
+      tenant,
+      dateRange.from,
+      dateRange.to,
+      priority,
+      status,
+      search,
+      minLevel,
+      maxLevel,
+      ruleIdFilter,
+      ruleDescFilter,
+      actorFilter,
+      targetFilter,
+      activityFilter,
+      minEvents,
+    ],
     queryFn: () =>
       getSocFeedOverview({
         workspace,
@@ -209,6 +368,14 @@ export function DeduplicationView({
         priority,
         status,
         search,
+        minLevel,
+        maxLevel,
+        ruleId: ruleIdFilter,
+        ruleDesc: ruleDescFilter,
+        actor: actorFilter,
+        target: targetFilter,
+        activity: activityFilter,
+        minEvents,
       }),
     refetchInterval: (q) => {
       const s = q.state.data?.sync;
@@ -217,11 +384,34 @@ export function DeduplicationView({
   });
 
   const clustersQ = useQuery({
-    queryKey: ['soc-feed', 'clusters', workspace, openBlock, openCategory, tenant, dateRange.from, dateRange.to, priority, status, search, page],
+    queryKey: [
+      'soc-feed',
+      'clusters',
+      workspace,
+      openBlock,
+      openCategory,
+      tenant,
+      dateRange.from,
+      dateRange.to,
+      priority,
+      status,
+      search,
+      minLevel,
+      maxLevel,
+      ruleIdFilter,
+      ruleDescFilter,
+      actorFilter,
+      targetFilter,
+      activityFilter,
+      minEvents,
+      sortBy,
+      sortDir,
+      page,
+    ],
     queryFn: () =>
       getSocFeedClusters({
         workspace,
-        block: openBlock ?? undefined,
+        block: openBlock && openBlock !== 'all' ? openBlock : undefined,
         category: openCategory,
         tenant,
         range: dateRange.from || dateRange.to ? undefined : 'all',
@@ -230,6 +420,16 @@ export function DeduplicationView({
         priority,
         status,
         search,
+        minLevel,
+        maxLevel,
+        ruleId: ruleIdFilter,
+        ruleDesc: ruleDescFilter,
+        actor: actorFilter,
+        target: targetFilter,
+        activity: activityFilter,
+        minEvents,
+        sortBy,
+        sortDir,
         limit: pageSize,
         offset: page * pageSize,
       }),
@@ -280,30 +480,55 @@ export function DeduplicationView({
     },
   });
 
-  const promoteMut = useMutation({
-    mutationFn: (ids: string[]) =>
-      promoteSocFeedClusters({
-        workspace,
-        gpuProfile: gpuProfile || undefined,
-        isDryRun,
-        sampleLimit: 50,
-        clusterIds: ids,
-      }),
+  const loadToFormMut = useMutation({
+    mutationFn: async (clusters: SocFeedClusterItem[]) => {
+      const prepared: DedupDraftPayload[] = [];
+      const failed: string[] = [];
+      for (const c of clusters) {
+        try {
+          const cached =
+            rawTarget?.aggregationId === c.aggregationId && rawQ.data
+              ? rawQ.data
+              : await getSocFeedClusterRaw(c.aggregationId, 50, 0);
+          prepared.push({
+            clusterId: c.aggregationId,
+            tenant: c.mecopteraTenant || c.tenantId,
+            ruleDescription: c.ruleDescription || c.actionTtp || c.category,
+            eventCount: c.eventCount,
+            rawAlert: JSON.stringify(cached.opensearchPayload, null, 2),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          failed.push(`${c.aggregationId}: ${msg}`);
+        }
+      }
+      if (prepared.length === 0) {
+        throw new Error(failed[0] || tx('Gagal mengambil alert DEDUP-02', 'Failed to fetch DEDUP-02 alerts'));
+      }
+      await onLoadToQueueForm(prepared);
+      return { loaded: prepared.length, failed };
+    },
     onSuccess: (res) => {
-      setPromoteBanner(res);
       setSelectedIds([]);
-      void qc.invalidateQueries({ queryKey: ['soc-feed'] });
-      void qc.invalidateQueries({ queryKey: ['queue'] });
-      onToast(
-        res.enqueuedCount > 0 ? 'success' : 'info',
-        tx(
-          `${res.enqueuedCount} dikirim ke antrean, ${res.alreadyPromotedCount} sudah pernah, ${res.failedCount} gagal`,
-          `${res.enqueuedCount} queued, ${res.alreadyPromotedCount} already promoted, ${res.failedCount} failed`,
-        ),
-      );
+      setSelectedClusters({});
+      if (rawTarget) setRawTarget(null);
+      if (res.failed.length > 0) {
+        onToast(
+          'error',
+          tx(
+            `${res.failed.length} cluster gagal diambil: ${res.failed[0]}`,
+            `${res.failed.length} cluster(s) failed to fetch: ${res.failed[0]}`,
+          ),
+        );
+      }
     },
     onError: (err) => {
-      onToast('error', err instanceof Error ? err.message : tx('Gagal mempromosikan cluster', 'Failed to promote clusters'));
+      onToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : tx('Gagal memuat alert ke Form Antrian', 'Failed to load alert into Queue Form'),
+      );
     },
   });
 
@@ -321,16 +546,39 @@ export function DeduplicationView({
     clusterItems.length > 0 && clusterItems.every((c) => selectedIds.includes(c.aggregationId));
 
   const toggleSelect = (id: string) => {
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    const found = clusterItems.find((c) => c.aggregationId === id);
+    setSelectedIds((prev) => {
+      const exists = prev.includes(id);
+      setSelectedClusters((prevMap) => {
+        const nextMap = { ...prevMap };
+        if (exists) {
+          delete nextMap[id];
+        } else if (found) {
+          nextMap[id] = found;
+        }
+        return nextMap;
+      });
+      return exists ? prev.filter((x) => x !== id) : [...prev, id];
+    });
   };
 
   const toggleSelectAllPage = () => {
     if (allPageSelected) {
       const pageSet = new Set(clusterItems.map((c) => c.aggregationId));
       setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
+      setSelectedClusters((prevMap) => {
+        const nextMap = { ...prevMap };
+        for (const id of pageSet) delete nextMap[id];
+        return nextMap;
+      });
     } else {
       const merged = new Set([...selectedIds, ...clusterItems.map((c) => c.aggregationId)]);
       setSelectedIds(Array.from(merged));
+      setSelectedClusters((prevMap) => {
+        const nextMap = { ...prevMap };
+        for (const c of clusterItems) nextMap[c.aggregationId] = c;
+        return nextMap;
+      });
     }
   };
 
@@ -490,110 +738,233 @@ export function DeduplicationView({
         </div>
       )}
 
-      {/* Promote confirmation banner */}
-      {promoteBanner && (
-        <div className="rounded-xl border border-[var(--green-line)] bg-[var(--green-bg)] px-4 py-3 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-[var(--green)]">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>
-                {tx(
-                  `Batch selesai: ${promoteBanner.enqueuedCount} masuk antrean, ${promoteBanner.alreadyPromotedCount} sudah pernah dipromosikan, ${promoteBanner.failedCount} gagal`,
-                  `Batch complete: ${promoteBanner.enqueuedCount} queued, ${promoteBanner.alreadyPromotedCount} already promoted, ${promoteBanner.failedCount} failed`,
-                )}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onNavigateQueue}
-                className="h-[30px] px-2.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] text-xs font-semibold inline-flex items-center gap-1"
-              >
-                {tx('Lihat Antrian', 'Open Queue')}
-                <ArrowRight className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPromoteBanner(null)}
-                aria-label={tx('Tutup notifikasi', 'Dismiss notification')}
-                className="p-1 rounded hover:bg-black/10 text-[var(--green)]"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {promoteBanner.items.map((it) => (
-              <button
-                key={`${it.clusterId}-${it.runId || it.status}`}
-                type="button"
-                onClick={() => it.runId && onInspectRun(it.runId)}
-                disabled={!it.runId}
-                className="px-2 py-0.5 rounded-md text-[11px] font-mono-tabular border border-[var(--line-strong)] bg-[var(--surface)] text-[var(--text)] disabled:opacity-60"
-              >
-                {it.clusterId}: {it.ticketNumber || it.status}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Filter Bar */}
-      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 flex flex-wrap items-center gap-2.5 shadow-[var(--shadow)]">
-        <select
-          aria-label={tx('Filter Tenant', 'Filter Tenant')}
-          value={tenant}
-          onChange={(e) => setTenant(e.target.value)}
-          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-        >
-          <option value="all">{tx(`Semua Tenant (${workspace.toUpperCase()})`, `All Tenants (${workspace.toUpperCase()})`)}</option>
-          {(overview?.tenants ?? []).map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3 space-y-2.5 shadow-[var(--shadow)]">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setOpenBlock(null);
+                setOpenCategory('all');
+              }}
+              className={`h-[30px] px-2.5 rounded-md inline-flex items-center gap-1 transition-colors ${
+                openBlock === null
+                  ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]'
+                  : 'text-[var(--text-2)] hover:text-[var(--text)] border border-transparent'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Bento
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpenBlock('all');
+                setOpenCategory('all');
+              }}
+              className={`h-[30px] px-2.5 rounded-md inline-flex items-center gap-1 transition-colors ${
+                openBlock !== null
+                  ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]'
+                  : 'text-[var(--text-2)] hover:text-[var(--text)] border border-transparent'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              {tx('Tabel', 'Table')}
+            </button>
+          </div>
 
-        <select
-          aria-label={tx('Prioritas', 'Priority')}
-          value={priority}
-          onChange={(e) => setPriority(e.target.value)}
-          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-        >
-          <option value="all">{tx('Prioritas: Semua', 'Priority: All')}</option>
-          <option value="P0">P0</option>
-          <option value="P1">P1</option>
-          <option value="P2">P2</option>
-          <option value="P3">P3</option>
-        </select>
+          <select
+            aria-label={tx('Filter Tenant', 'Filter Tenant')}
+            value={tenant}
+            onChange={(e) => setTenant(e.target.value)}
+            className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          >
+            <option value="all">{tx(`Semua Tenant (${workspace.toUpperCase()})`, `All Tenants (${workspace.toUpperCase()})`)}</option>
+            {(overview?.tenants ?? []).map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
 
-        <select
-          aria-label={tx('Status', 'Status')}
-          value={status}
-          onChange={(e) => setStatus(e.target.value as 'active_no_fp' | 'all')}
-          className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
-        >
-          <option value="active_no_fp">{tx('Status: Aktif (Tanpa FP)', 'Status: Active (No FP)')}</option>
-          <option value="all">{tx('Status: Semua Cluster', 'Status: All Clusters')}</option>
-        </select>
+          <select
+            aria-label={tx('Prioritas', 'Priority')}
+            value={priority}
+            onChange={(e) => setPriority(e.target.value)}
+            className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          >
+            <option value="all">{tx('Prioritas: Semua', 'Priority: All')}</option>
+            <option value="P0">P0</option>
+            <option value="P1">P1</option>
+            <option value="P2">P2</option>
+            <option value="P3">P3</option>
+          </select>
 
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder={tx('Cari rule, IP, host, ID...', 'Search rule, IP, host, ID...')}
-            className="w-full h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          <select
+            aria-label={tx('Status', 'Status')}
+            value={status}
+            onChange={(e) => setStatus(e.target.value as 'active_no_fp' | 'all')}
+            className="h-[36px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+          >
+            <option value="active_no_fp">{tx('Status: Aktif (Tanpa FP)', 'Status: Active (No FP)')}</option>
+            <option value="all">{tx('Status: Semua Cluster', 'Status: All Clusters')}</option>
+          </select>
+
+          <div className="relative flex-1 min-w-[180px]">
+            <Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={tx('Cari cepat (rule, IP, host, ID)...', 'Quick search (rule, IP, host, ID)...')}
+              className="w-full h-[36px] pl-8 pr-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-xs text-[var(--text)]"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFilters((v) => !v)}
+            className={`h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              showAdvancedFilters || advancedFilterCount > 0
+                ? 'border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)]'
+                : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <Filter className="w-3.5 h-3.5" />
+            <span>{tx('Filter Field', 'Field Filters')}</span>
+            {advancedFilterCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[var(--primary-bg)] text-[var(--primary-ink)] font-mono-tabular">
+                {advancedFilterCount}
+              </span>
+            )}
+          </button>
+
+          <DateTimeRangePicker
+            from={dateRange.from}
+            to={dateRange.to}
+            onChange={setDateRange}
+            placeholder={tx('Semua Waktu (WIB)', 'All Time (WIB)')}
           />
         </div>
 
-        <DateTimeRangePicker
-          from={dateRange.from}
-          to={dateRange.to}
-          onChange={setDateRange}
-          placeholder={tx('Semua Waktu (WIB)', 'All Time (WIB)')}
-        />
+        {(showAdvancedFilters || advancedFilterCount > 0) && (
+          <div className="pt-2.5 border-t border-[var(--line)] space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-[var(--muted)] mr-1">Rule Level:</span>
+                {LEVEL_PRESETS.map((p) => {
+                  const active = minLevel === p.min && maxLevel === p.max;
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      onClick={() => {
+                        if (active) {
+                          setMinLevel('');
+                          setMaxLevel('');
+                        } else {
+                          setMinLevel(p.min);
+                          setMaxLevel(p.max);
+                        }
+                      }}
+                      className={`h-[28px] px-2.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                        active
+                          ? p.activeCls
+                          : 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {advancedFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMinLevel('');
+                    setMaxLevel('');
+                    setRuleIdInput('');
+                    setRuleDescInput('');
+                    setActorInput('');
+                    setTargetInput('');
+                    setActivityInput('');
+                    setMinEvents('');
+                  }}
+                  className="h-[28px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] font-semibold inline-flex items-center gap-1 text-[var(--text-2)] hover:text-[var(--text)]"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  {tx('Reset Filter Field', 'Reset Field Filters')}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2">
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={minLevel}
+                onChange={(e) => setMinLevel(e.target.value)}
+                placeholder="Min Lvl"
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+              />
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={maxLevel}
+                onChange={(e) => setMaxLevel(e.target.value)}
+                placeholder="Max Lvl"
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={ruleIdInput}
+                onChange={(e) => setRuleIdInput(e.target.value)}
+                placeholder="Rule ID"
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={ruleDescInput}
+                onChange={(e) => setRuleDescInput(e.target.value)}
+                placeholder={tx('Rule Deskripsi', 'Rule Description')}
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)] xl:col-span-2"
+              />
+              <input
+                type="text"
+                value={actorInput}
+                onChange={(e) => setActorInput(e.target.value)}
+                placeholder="Actor / Src IP"
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+                placeholder="Target / Host"
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)]"
+              />
+              <input
+                type="text"
+                value={activityInput}
+                onChange={(e) => setActivityInput(e.target.value)}
+                placeholder={tx('Kategori / Activity', 'Category / Activity')}
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--text)]"
+              />
+              <input
+                type="number"
+                min={1}
+                value={minEvents}
+                onChange={(e) => setMinEvents(e.target.value)}
+                placeholder="Min Events"
+                className="h-[34px] px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[var(--text)] sm:col-span-1"
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* KPI Strip */}
@@ -738,11 +1109,25 @@ export function DeduplicationView({
               </button>
               <span className="text-sm font-bold text-[var(--text)] flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-[var(--ws-accent)]" />
-                {activeBlockMeta?.title ?? openBlock}
+                {openBlock === 'all' ? tx('Semua Blok', 'All Blocks') : activeBlockMeta?.title ?? openBlock}
               </span>
             </div>
 
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenBlock('all');
+                  setOpenCategory('all');
+                }}
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                  openBlock === 'all'
+                    ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border-[var(--ws-accent-line)]'
+                    : 'bg-[var(--surface-2)] text-[var(--text-2)] border-[var(--line)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                {tx('Semua', 'All')} ({overview?.totalClusters ?? 0})
+              </button>
               {blocks.map((b) => (
                 <button
                   key={b.blockKey}
@@ -760,6 +1145,78 @@ export function DeduplicationView({
                   {b.title.split('&')[0].trim()} ({b.clusterCount})
                 </button>
               ))}
+
+              <select
+                aria-label={tx('Urutkan', 'Sort by')}
+                value={sortOption}
+                onChange={(e) => setSortOption(e.target.value as 'window_desc' | 'level_desc' | 'events_desc' | 'tenant_asc')}
+                className="h-[28px] px-2 rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] text-[var(--text)]"
+              >
+                <option value="window_desc">{tx('Urut: Terbaru', 'Sort: Latest')}</option>
+                <option value="level_desc">{tx('Urut: Level Tertinggi', 'Sort: Highest Level')}</option>
+                <option value="events_desc">{tx('Urut: Events Terbanyak', 'Sort: Most Events')}</option>
+                <option value="tenant_asc">{tx('Urut: Tenant A–Z', 'Sort: Tenant A–Z')}</option>
+              </select>
+
+              <div ref={colMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setColMenuOpen((v) => !v)}
+                  className="h-[28px] px-2.5 rounded-md border border-[var(--line-strong)] bg-[var(--surface-2)] text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-[var(--surface-hover)]"
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                  {tx('Kolom', 'Columns')} ({visibleColumns.length})
+                </button>
+                {colMenuOpen && (
+                  <div className="absolute right-0 mt-1.5 z-40 w-[230px] rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl p-2.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between pb-1.5 border-b border-[var(--line)]">
+                      <span className="font-bold text-[var(--text)]">{tx('Pilih Field / Kolom', 'Toggle Fields / Columns')}</span>
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleColumns(DEDUP_COLUMNS.map((c) => c.key))}
+                          className="text-[var(--ws-accent-text)] hover:underline font-semibold"
+                        >
+                          {tx('Semua', 'All')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVisibleColumns(DEFAULT_VISIBLE_COLUMNS)}
+                          className="text-[var(--muted)] hover:text-[var(--text)] underline"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-[260px] overflow-auto space-y-1">
+                      {DEDUP_COLUMNS.map((col) => {
+                        const checked = visibleColumns.includes(col.key);
+                        return (
+                          <label
+                            key={col.key}
+                            className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[var(--surface-hover)] cursor-pointer text-[var(--text-2)]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setVisibleColumns((prev) => {
+                                  if (prev.includes(col.key)) {
+                                    return prev.length > 1 ? prev.filter((k) => k !== col.key) : prev;
+                                  }
+                                  return [...prev, col.key];
+                                });
+                              }}
+                              className="accent-[var(--ws-accent)]"
+                            />
+                            <span>{tx(col.labelId, col.labelEn)}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -809,31 +1266,102 @@ export function DeduplicationView({
                         className="accent-[var(--ws-accent)]"
                       />
                     </th>
-                    <th className="py-2.5 px-3">{tx('Prioritas', 'Priority')}</th>
-                    <th className="py-2.5 px-3">{tx('Cluster / Rule', 'Cluster / Rule')}</th>
-                    <th className="py-2.5 px-3">Actor → Target</th>
-                    <th className="py-2.5 px-3">Tenant</th>
-                    <th className="py-2.5 px-3 text-right">Events</th>
-                    <th className="py-2.5 px-3">{tx('Waktu', 'Window')}</th>
+                    {activeColumnDefs.map((col) => (
+                      <th
+                        key={col.key}
+                        className={`py-2.5 px-3 whitespace-nowrap ${col.align === 'right' ? 'text-right' : ''}`}
+                      >
+                        {tx(col.labelId, col.labelEn)}
+                      </th>
+                    ))}
                     <th className="py-2.5 px-3 text-right">{tx('Aksi', 'Actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--line)]">
                   {clustersQ.isLoading ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-[var(--muted)] font-mono-tabular">
+                      <td colSpan={activeColumnDefs.length + 2} className="py-10 text-center text-[var(--muted)] font-mono-tabular">
                         {tx('Memuat cluster...', 'Loading clusters...')}
                       </td>
                     </tr>
                   ) : clusterItems.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-[var(--muted)]">
+                      <td colSpan={activeColumnDefs.length + 2} className="py-10 text-center text-[var(--muted)]">
                         {tx('Tidak ada cluster dedup pada filter ini.', 'No dedup clusters match this filter.')}
                       </td>
                     </tr>
                   ) : (
                     clusterItems.map((c) => {
                       const selected = selectedIds.includes(c.aggregationId);
+                      const renderCell = (key: DedupColumnKey) => {
+                        switch (key) {
+                          case 'priority':
+                            return (
+                              <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-tabular border ${priorityBadgeCls(c.priority)}`}>
+                                {c.priority}
+                              </span>
+                            );
+                          case 'ruleLevel':
+                            return (c.ruleLevel ?? 0) > 0 ? (
+                              <span className="inline-flex px-1.5 py-0.5 rounded bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)] font-mono-tabular font-bold text-[11px]">
+                                Lvl {c.ruleLevel}
+                              </span>
+                            ) : (
+                              <span className="text-[var(--muted)] font-mono-tabular">-</span>
+                            );
+                          case 'ruleDescription':
+                            return (
+                              <div className="max-w-[340px]">
+                                <div className="font-semibold text-[var(--text)] leading-snug">
+                                  {c.ruleDescription || c.actionTtp || c.category || c.aggregationId}
+                                </div>
+                                {c.alreadyPromoted && (
+                                  <button
+                                    type="button"
+                                    onClick={() => c.promotion?.runId && onInspectRun(c.promotion.runId)}
+                                    className="mt-1 px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)] font-mono-tabular text-[10px] font-semibold hover:opacity-85"
+                                  >
+                                    {c.promotion?.ticketNumber || tx('Sudah Jadi Case', 'Promoted')}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          case 'ruleId':
+                            return <span className="font-mono-tabular text-[var(--text-2)]">{c.ruleId || '-'}</span>;
+                          case 'category':
+                            return (
+                              <span className="inline-flex px-1.5 py-0.5 rounded bg-[var(--control)] text-[var(--text-2)] text-[10px] font-semibold">
+                                {c.subcategory && c.subcategory.toLowerCase() !== 'general' ? c.subcategory : c.category || c.domain || '-'}
+                              </span>
+                            );
+                          case 'activity':
+                            return <span className="font-mono-tabular text-[11px] text-[var(--text-2)] break-words max-w-[220px] inline-block">{c.actionTtp || '-'}</span>;
+                          case 'actor':
+                            return looksLikeIP(c.actor) ? (
+                              <button
+                                type="button"
+                                onClick={() => onInspectIP(c.actor)}
+                                className="font-mono-tabular text-[var(--ws-accent-text)] hover:underline"
+                              >
+                                {c.actor}
+                              </button>
+                            ) : (
+                              <span className="font-mono-tabular text-[var(--text-2)]">{c.actor || '-'}</span>
+                            );
+                          case 'target':
+                            return <span className="font-mono-tabular text-[var(--text)]">{c.target || '-'}</span>;
+                          case 'tenant':
+                            return <span className="font-mono-tabular text-[var(--text-2)]">{c.mecopteraTenant || c.tenantId}</span>;
+                          case 'events':
+                            return <span className="font-mono-tabular font-bold text-[var(--text)]">{c.eventCount.toLocaleString('id-ID')}</span>;
+                          case 'window':
+                            return <span className="font-mono-tabular text-[var(--muted)] whitespace-nowrap">{formatWIB(c.windowEnd || c.windowStart)}</span>;
+                          case 'confidence':
+                            return <span className="font-mono-tabular text-[var(--text-2)]">{c.confidenceScore > 0 ? `${Math.round(c.confidenceScore * 100)}%` : '-'}</span>;
+                          case 'aggregationId':
+                            return <span className="font-mono-tabular text-[10px] text-[var(--muted)]">{c.aggregationId}</span>;
+                        }
+                      };
                       return (
                         <tr
                           key={c.aggregationId}
@@ -850,65 +1378,14 @@ export function DeduplicationView({
                               className="accent-[var(--ws-accent)] mt-0.5"
                             />
                           </td>
-                          <td className="py-2.5 px-3 align-top">
-                            <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-tabular border ${priorityBadgeCls(c.priority)}`}>
-                              {c.priority}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 align-top max-w-[360px]">
-                            <div className="font-semibold text-[var(--text)] leading-snug">
-                              {c.ruleDescription || c.actionTtp || c.category || c.aggregationId}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono-tabular text-[var(--muted)]">
-                              <span>{c.aggregationId}</span>
-                              {c.ruleId && <span>· Rule {c.ruleId}</span>}
-                              {(c.ruleLevel ?? 0) > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
-                                  Lvl {c.ruleLevel}
-                                </span>
-                              )}
-                              {c.category && (
-                                <span className="px-1.5 py-0.5 rounded bg-[var(--control)] text-[var(--text-2)]">
-                                  {c.category}
-                                </span>
-                              )}
-                              {c.alreadyPromoted && (
-                                <button
-                                  type="button"
-                                  onClick={() => c.promotion?.runId && onInspectRun(c.promotion.runId)}
-                                  className="px-1.5 py-0.5 rounded bg-[var(--green-bg)] text-[var(--green)] border border-[var(--green-line)] font-semibold hover:opacity-85"
-                                >
-                                  {c.promotion?.ticketNumber || tx('Sudah Jadi Case', 'Promoted')}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 align-top font-mono-tabular">
-                            <div className="flex items-center gap-1 flex-wrap">
-                              {looksLikeIP(c.actor) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onInspectIP(c.actor)}
-                                  className="text-[var(--ws-accent-text)] hover:underline"
-                                >
-                                  {c.actor}
-                                </button>
-                              ) : (
-                                <span className="text-[var(--text-2)]">{c.actor || '-'}</span>
-                              )}
-                              <span className="text-[var(--muted)]">→</span>
-                              <span className="text-[var(--text)]">{c.target || '-'}</span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 align-top font-mono-tabular text-[var(--text-2)]">
-                            {c.mecopteraTenant || c.tenantId}
-                          </td>
-                          <td className="py-2.5 px-3 align-top text-right font-mono-tabular font-bold text-[var(--text)]">
-                            {c.eventCount.toLocaleString('id-ID')}
-                          </td>
-                          <td className="py-2.5 px-3 align-top font-mono-tabular text-[var(--muted)] whitespace-nowrap">
-                            {formatWIB(c.windowEnd || c.windowStart)}
-                          </td>
+                          {activeColumnDefs.map((col) => (
+                            <td
+                              key={col.key}
+                              className={`py-2.5 px-3 align-top ${col.align === 'right' ? 'text-right' : ''}`}
+                            >
+                              {renderCell(col.key)}
+                            </td>
+                          ))}
                           <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
                               <button
@@ -924,12 +1401,12 @@ export function DeduplicationView({
                               </button>
                               <button
                                 type="button"
-                                disabled={promoteMut.isPending}
-                                onClick={() => promoteMut.mutate([c.aggregationId])}
+                                disabled={loadToFormMut.isPending}
+                                onClick={() => loadToFormMut.mutate([c])}
                                 className="h-[28px] px-2.5 rounded-md bg-[var(--primary-bg)] text-[var(--primary-ink)] text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-95 disabled:opacity-60"
                               >
-                                <Send className="w-3 h-3" />
-                                {tx('Jadikan Case', 'Create Case')}
+                                <FileInput className="w-3 h-3" />
+                                {tx('Masuk Form', 'Load to Form')}
                               </button>
                             </div>
                           </td>
@@ -983,7 +1460,10 @@ export function DeduplicationView({
             </span>
             <button
               type="button"
-              onClick={() => setSelectedIds([])}
+              onClick={() => {
+                setSelectedIds([]);
+                setSelectedClusters({});
+              }}
               className="text-[var(--muted)] hover:text-[var(--text)] underline"
             >
               {tx('Batal', 'Clear')}
@@ -991,40 +1471,24 @@ export function DeduplicationView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            {(gpusQ.data?.items ?? []).length > 0 && (
-              <select
-                aria-label="GPU Profile"
-                value={gpuProfile}
-                onChange={(e) => setGpuProfile(e.target.value)}
-                className="h-[32px] px-2 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-              >
-                {(gpusQ.data?.items ?? []).map((g) => (
-                  <option key={g.id} value={g.id}>
-                    GPU: {g.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-2)]">
-              <input
-                type="checkbox"
-                checked={isDryRun}
-                disabled={sandboxMode}
-                onChange={(e) => setIsDryRun(e.target.checked)}
-                className="accent-[var(--ws-accent)]"
-              />
-              <span>Dry-Run</span>
-            </label>
+            <span className="text-[var(--muted)] hidden sm:inline">
+              {tx('Akan dibuka di Form Antrian untuk dicek sebelum dikirim', 'Opens in Queue Form for review before submit')}
+            </span>
             <button
               type="button"
-              disabled={promoteMut.isPending}
-              onClick={() => promoteMut.mutate(selectedIds)}
+              disabled={loadToFormMut.isPending}
+              onClick={() => {
+                const targets = selectedIds
+                  .map((id) => selectedClusters[id] ?? clusterItems.find((c) => c.aggregationId === id))
+                  .filter((c): c is SocFeedClusterItem => Boolean(c));
+                if (targets.length > 0) loadToFormMut.mutate(targets);
+              }}
               className="h-[34px] px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold inline-flex items-center gap-1.5 hover:opacity-95 disabled:opacity-60"
             >
-              <Send className="w-3.5 h-3.5" />
-              {promoteMut.isPending
-                ? tx('Mengirim...', 'Sending...')
-                : tx(`Kirim ke Antrian (${selectedIds.length})`, `Send to Queue (${selectedIds.length})`)}
+              <FileInput className="w-3.5 h-3.5" />
+              {loadToFormMut.isPending
+                ? tx('Memuat ke Form...', 'Loading to Form...')
+                : tx(`Masukkan ke Form (${selectedIds.length})`, `Load to Form (${selectedIds.length})`)}
             </button>
           </div>
         </div>
@@ -1101,15 +1565,12 @@ export function DeduplicationView({
             {rawTarget && (
               <button
                 type="button"
-                disabled={promoteMut.isPending}
-                onClick={() => {
-                  promoteMut.mutate([rawTarget.aggregationId]);
-                  setRawTarget(null);
-                }}
+                disabled={loadToFormMut.isPending}
+                onClick={() => loadToFormMut.mutate([rawTarget])}
                 className="h-[30px] px-3 rounded-md bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
               >
-                <Send className="w-3 h-3" />
-                {tx('Jadikan Case', 'Create Case')}
+                <FileInput className="w-3 h-3" />
+                {loadToFormMut.isPending ? tx('Memuat...', 'Loading...') : tx('Masuk Form', 'Load to Form')}
               </button>
             )}
           </div>

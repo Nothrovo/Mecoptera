@@ -429,6 +429,32 @@ func buildClusterWhere(cfg Config, f ClusterFilter) (string, []any, map[string]s
 		n := len(args)
 		conds = append(conds, fmt.Sprintf("(COALESCE(rule_description,'') ILIKE $%d OR COALESCE(actor,'') ILIKE $%d OR COALESCE(target,'') ILIKE $%d OR COALESCE(rule_id,'') ILIKE $%d OR aggregation_id ILIKE $%d)", n, n, n, n, n))
 	}
+	if f.MinLevel != nil {
+		add("COALESCE(rule_level, 0) >= $%d", *f.MinLevel)
+	}
+	if f.MaxLevel != nil {
+		add("COALESCE(rule_level, 0) <= $%d", *f.MaxLevel)
+	}
+	if v := strings.TrimSpace(f.RuleID); v != "" {
+		add("COALESCE(rule_id, '') ILIKE $%d", "%"+v+"%")
+	}
+	if v := strings.TrimSpace(f.RuleDesc); v != "" {
+		add("COALESCE(rule_description, '') ILIKE $%d", "%"+v+"%")
+	}
+	if v := strings.TrimSpace(f.Actor); v != "" {
+		add("COALESCE(actor, '') ILIKE $%d", "%"+v+"%")
+	}
+	if v := strings.TrimSpace(f.Target); v != "" {
+		add("COALESCE(target, '') ILIKE $%d", "%"+v+"%")
+	}
+	if v := strings.TrimSpace(f.Activity); v != "" {
+		args = append(args, "%"+v+"%")
+		n := len(args)
+		conds = append(conds, fmt.Sprintf("(COALESCE(action_ttp,'') ILIKE $%d OR COALESCE(category,'') ILIKE $%d OR COALESCE(subcategory,'') ILIKE $%d OR COALESCE(domain,'') ILIKE $%d)", n, n, n, n))
+	}
+	if f.MinEvents != nil && *f.MinEvents > 0 {
+		add("event_count >= $%d", *f.MinEvents)
+	}
 
 	where := ""
 	if len(conds) > 0 {
@@ -496,6 +522,14 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 		From:      f.From,
 		To:        f.To,
 		Search:    f.Search,
+		MinLevel:  f.MinLevel,
+		MaxLevel:  f.MaxLevel,
+		RuleID:    f.RuleID,
+		RuleDesc:  f.RuleDesc,
+		Actor:     f.Actor,
+		Target:    f.Target,
+		Activity:  f.Activity,
+		MinEvents: f.MinEvents,
 	}
 	where, args, _ := buildClusterWhere(cfg, cf)
 	query := `
@@ -617,7 +651,7 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 		LEFT JOIN soc_feed_promotions p
 		       ON p.source_item_id = c.aggregation_id AND p.workspace = $` + fmt.Sprintf("%d", len(args)+1) + ` ` +
 		qualifyClusterWhere(where) + `
-		ORDER BY COALESCE(c.window_end, c.synced_at) DESC, c.aggregation_id DESC`
+		ORDER BY ` + clusterOrderBySQL(f.SortBy, f.SortDir)
 
 	qArgs := append(append([]any(nil), args...), ws)
 	rows, err := pool.Query(ctx, query, qArgs...)
@@ -676,6 +710,25 @@ func QueryClusters(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Cluste
 	return resp, nil
 }
 
+func clusterOrderBySQL(sortBy, sortDir string) string {
+	dir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(sortDir), "asc") {
+		dir = "ASC"
+	}
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "level":
+		return fmt.Sprintf("COALESCE(c.rule_level, 0) %s, COALESCE(c.window_end, c.synced_at) DESC, c.aggregation_id DESC", dir)
+	case "events":
+		return fmt.Sprintf("c.event_count %s, COALESCE(c.window_end, c.synced_at) DESC, c.aggregation_id DESC", dir)
+	case "tenant":
+		return fmt.Sprintf("LOWER(c.tenant_id) %s, COALESCE(c.window_end, c.synced_at) DESC, c.aggregation_id DESC", dir)
+	case "rule_id":
+		return fmt.Sprintf("COALESCE(c.rule_id, '') %s, COALESCE(c.window_end, c.synced_at) DESC, c.aggregation_id DESC", dir)
+	default:
+		return fmt.Sprintf("COALESCE(c.window_end, c.synced_at) %s, c.aggregation_id %s", dir, dir)
+	}
+}
+
 func qualifyClusterWhere(where string) string {
 	if where == "" {
 		return ""
@@ -686,12 +739,16 @@ func qualifyClusterWhere(where string) string {
 		"primary_category", "c.primary_category",
 		"subcategory", "c.subcategory",
 		"category", "c.category",
+		"action_ttp", "c.action_ttp",
+		"domain", "c.domain",
 		"is_suppressed", "c.is_suppressed",
 		"window_end", "c.window_end",
 		"window_start", "c.window_start",
 		"synced_at", "c.synced_at",
 		"rule_description", "c.rule_description",
+		"rule_level", "c.rule_level",
 		"rule_id", "c.rule_id",
+		"event_count", "c.event_count",
 		"actor", "c.actor",
 		"target", "c.target",
 		"aggregation_id", "c.aggregation_id",

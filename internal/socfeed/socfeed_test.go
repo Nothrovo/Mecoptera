@@ -471,3 +471,41 @@ func TestSyncerStopCancelsInFlightPass(t *testing.T) {
 		t.Fatal("SyncNow did not abort promptly after StopSync()")
 	}
 }
+
+func TestBuildClusterWhereQualifyAndOrderBy(t *testing.T) {
+	minLv := 7
+	maxLv := 14
+	minEvt := int64(50)
+	where, args, _ := buildClusterWhere(Config{}, ClusterFilter{
+		Workspace: "asoc",
+		MinLevel:  &minLv,
+		MaxLevel:  &maxLv,
+		RuleID:    "311",
+		RuleDesc:  "sql",
+		Actor:     "198.51.100",
+		Target:    "web-01",
+		Activity:  "Attack",
+		MinEvents: &minEvt,
+	})
+	if len(args) != 8 {
+		t.Fatalf("expected 8 bound args, got %d (%v)", len(args), args)
+	}
+	qWhere := qualifyClusterWhere(where)
+	for _, want := range []string{"c.rule_level", "c.rule_id", "c.rule_description", "c.actor", "c.target", "c.action_ttp", "c.category", "c.subcategory", "c.domain", "c.event_count"} {
+		if !strings.Contains(qWhere, want) {
+			t.Errorf("expected qualified column %q in %q", want, qWhere)
+		}
+	}
+	if strings.Contains(qWhere, "c.c.") {
+		t.Errorf("unexpected double alias c.c. in %q", qWhere)
+	}
+	if got := clusterOrderBySQL("level", "desc"); !strings.HasPrefix(got, "COALESCE(c.rule_level, 0) DESC") {
+		t.Errorf("unexpected level order SQL: %q", got)
+	}
+	if got := clusterOrderBySQL("events", "asc"); !strings.HasPrefix(got, "c.event_count ASC") {
+		t.Errorf("unexpected events order SQL: %q", got)
+	}
+	if got := clusterOrderBySQL("DROP TABLE x; --", "sideways"); !strings.HasPrefix(got, "COALESCE(c.window_end, c.synced_at) DESC") {
+		t.Errorf("expected safe default order SQL for invalid input, got %q", got)
+	}
+}
