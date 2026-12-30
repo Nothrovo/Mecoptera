@@ -224,7 +224,14 @@ export function useDipteraSSE(
     es.addEventListener('rejection.updated', refreshRejections);
     es.addEventListener('delivery.updated', refreshDelivery);
     es.addEventListener('manual_email.updated', () => scheduleInvalidate(['manual-emails']));
-    es.addEventListener('soc_feed.updated', () => scheduleInvalidate(['soc-feed']));
+    es.addEventListener('soc_feed.updated', (ev: MessageEvent<string>) => {
+      const payload = parseEventPayload<{ excludesUpdated?: boolean }>(ev);
+      scheduleInvalidate(['soc-feed', 'overview']);
+      scheduleInvalidate(['soc-feed', 'clusters']);
+      if (payload?.excludesUpdated) {
+        scheduleInvalidate(['soc-feed', 'excludes']);
+      }
+    });
 
     es.addEventListener('console.log', (ev: MessageEvent<string>) => {
       const entry = parseEventPayload<SSEConsoleLogEvent>(ev as unknown as MessageEvent<string>);

@@ -12,7 +12,35 @@ export interface RouteState {
   query?: string;
   emailSource?: 'history' | 'approval' | 'run';
   emailId?: string;
+  dedupBlock?: string;
+  dedupCategory?: string;
 }
+
+const VALID_DEDUP_BLOCKS: Record<string, string> = {
+  all: 'Semua Blok',
+  malware_c2: 'Malware, Ransomware & C2',
+  web_attack: 'Web Attack & Intrusion',
+  auth_credential: 'Auth & Credential',
+  recon_discovery: 'Recon & Discovery',
+  cve_vuln: 'CVE & Vulnerability',
+  system_ops: 'System, Cloud & Ops',
+};
+
+const NAV_TITLES: Record<NavKey, string> = {
+  dedup: 'Deduplication',
+  queue: 'Antrian',
+  history: 'Riwayat',
+  approvals: 'Approval',
+  email: 'Kirim Email',
+  recommendations: 'Library Saran',
+  stats: 'Statistik',
+  wazuh: 'Wazuh Hit',
+  actors: 'Cari Actor',
+  studio: 'Pipeline Studio',
+  console: 'Konsol & Health',
+  settings: 'Pengaturan',
+  about: 'Tentang',
+};
 
 const NAV_TO_PATH: Record<NavKey, string> = {
   dedup: '/deduplication',
@@ -71,6 +99,8 @@ export interface NavOptions {
   query?: string;
   emailSource?: 'history' | 'approval' | 'run';
   emailId?: string;
+  dedupBlock?: string;
+  dedupCategory?: string;
   replace?: boolean;
 }
 
@@ -79,7 +109,13 @@ export function navPath(nav: NavKey, opts?: NavOptions): string {
   const sp = new URLSearchParams();
   const pageNum = opts?.page && opts.page > 1 ? Math.floor(opts.page) : undefined;
 
-  if (nav === 'history') {
+  if (nav === 'dedup' && opts?.dedupBlock && VALID_DEDUP_BLOCKS[opts.dedupBlock]) {
+    base = `/deduplication/${encodeURIComponent(opts.dedupBlock)}`;
+    if (opts.dedupCategory && opts.dedupCategory !== 'all') {
+      sp.set('category', opts.dedupCategory);
+    }
+    if (pageNum) sp.set('page', String(pageNum));
+  } else if (nav === 'history') {
     if (opts?.reportId) {
       base = `/riwayat/laporan-${encodeURIComponent(opts.reportId)}`;
       if (pageNum) sp.set('page', String(pageNum));
@@ -124,6 +160,8 @@ function parsePositiveInt(raw: string | null): number | undefined {
 function isKnownRoutePath(lower: string): boolean {
   if (PATH_TO_NAV[lower] !== undefined) return true;
   return (
+    lower.startsWith('/deduplication/') ||
+    lower.startsWith('/dedup/') ||
     lower.startsWith('/riwayat/') ||
     lower.startsWith('/history/') ||
     lower.startsWith('/approval/') ||
@@ -137,6 +175,23 @@ export function parseLocation(pathname: string, search: string): RouteState {
   const sp = new URLSearchParams(search || '');
   const queryPage = parsePositiveInt(sp.get('page'));
   const approvalStatus = sp.get('status') || undefined;
+
+  for (const prefix of ['/deduplication/', '/dedup/']) {
+    if (lower.startsWith(prefix)) {
+      const rest = rawPath.slice(prefix.length);
+      const blockSlug = decodeURIComponent(rest.split('/')[0] || '').toLowerCase();
+      if (VALID_DEDUP_BLOCKS[blockSlug]) {
+        const catRaw = sp.get('category');
+        return {
+          nav: 'dedup',
+          dedupBlock: blockSlug,
+          dedupCategory: catRaw && catRaw !== 'all' ? catRaw : undefined,
+          page: queryPage,
+        };
+      }
+      return { nav: 'dedup' };
+    }
+  }
 
   for (const prefix of ['/riwayat/', '/history/']) {
     if (lower.startsWith(prefix)) {
@@ -193,10 +248,16 @@ export function useAppRouter() {
   );
 
   useEffect(() => {
-    if (document.title !== 'Mecoptera') {
+    const label = NAV_TITLES[route.nav];
+    if (route.nav === 'dedup' && route.dedupBlock && VALID_DEDUP_BLOCKS[route.dedupBlock]) {
+      const blockLabel = VALID_DEDUP_BLOCKS[route.dedupBlock];
+      document.title = `${blockLabel} · Deduplication · Mecoptera`;
+    } else if (label) {
+      document.title = `${label} · Mecoptera`;
+    } else {
       document.title = 'Mecoptera';
     }
-  }, [route.nav]);
+  }, [route.nav, route.dedupBlock]);
 
   useEffect(() => {
     // Canonicalize `/` or unknown paths to `/antrian` on initial load without adding history entry.
@@ -213,6 +274,8 @@ export function useAppRouter() {
       query: parsed.query,
       emailSource: parsed.emailSource,
       emailId: parsed.emailId,
+      dedupBlock: parsed.dedupBlock,
+      dedupCategory: parsed.dedupCategory,
     });
     if (window.location.pathname === '/' || !isKnownRoutePath(lower)) {
       window.history.replaceState(null, '', canonical);
@@ -247,6 +310,8 @@ export function useAppRouter() {
       query: opts?.query,
       emailSource: opts?.emailSource,
       emailId: opts?.emailId,
+      dedupBlock: opts?.dedupBlock,
+      dedupCategory: opts?.dedupCategory,
     });
   }, []);
 

@@ -459,6 +459,7 @@ func handleSocFeedOverview(deps Dependencies) http.HandlerFunc {
 			Activity:        q.Get("activity"),
 			MinEvents:       parseOptionalInt64(q.Get("minEvents")),
 			IncludeExcluded: parseOptionalBool(q.Get("includeExcluded")),
+			SkipPreviews:    parseOptionalBool(q.Get("lite")),
 		}
 		excludeRules, _ := socfeed.LoadExcludeRules(r.Context(), deps.Pool)
 		syncStatus := currentSocFeedStatus(r.Context(), deps)

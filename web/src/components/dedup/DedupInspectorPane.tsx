@@ -190,7 +190,7 @@ export const DedupInspectorPane = memo(function DedupInspectorPane({
 
   if (!cluster) {
     return (
-      <div className="glass-card rounded-xl p-8 text-center flex flex-col items-center justify-center gap-2 lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
+      <div className="glass-card rounded-xl [contain:layout_style_paint] p-8 text-center flex flex-col items-center justify-center gap-2 lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
         <ShieldAlert className="w-7 h-7 text-[var(--muted)]" aria-hidden="true" />
         <div className="text-sm font-semibold text-[var(--text)]">
           {tx('Pilih cluster di sebelah kiri', 'Select a cluster on the left')}
@@ -224,7 +224,7 @@ export const DedupInspectorPane = memo(function DedupInspectorPane({
   };
 
   return (
-    <section className="glass-card rounded-xl overflow-hidden flex flex-col lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
+    <section className="glass-card rounded-xl [contain:layout_style_paint] overflow-hidden flex flex-col lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
       {/* Inspector Header (fixed) */}
       <div className="shrink-0 bg-[var(--surface-2)] border-b border-[var(--line)] px-4 sm:px-5 pt-3.5 pb-3 space-y-2.5">
         <div className="space-y-1 min-w-0">

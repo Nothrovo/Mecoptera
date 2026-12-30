@@ -78,7 +78,7 @@ export const DedupBentoCard = memo(function DedupBentoCard({
 
   return (
     <article
-      className="glass-card h-[296px] rounded-xl hover:border-[var(--ws-accent-line)] p-5 flex flex-col gap-3 transition-colors cursor-pointer"
+      className="glass-card h-[296px] rounded-xl [contain:layout_style_paint] hover:border-[var(--ws-accent-line)] p-5 flex flex-col gap-3 transition-colors cursor-pointer"
       onClick={() => onOpenBlock(block.blockKey, 'all')}
     >
       {/* Band 1: Header (h-6 locked) */}

@@ -1818,6 +1818,7 @@ export const getSocFeedOverview = (
     activity?: string;
     minEvents?: string | number;
     includeExcluded?: boolean;
+    lite?: boolean;
   } = {},
 ) => {
   const sp = new URLSearchParams();
@@ -1838,6 +1839,7 @@ export const getSocFeedOverview = (
   if (params.activity) sp.set('activity', params.activity);
   if (params.minEvents !== undefined && String(params.minEvents).trim() !== '') sp.set('minEvents', String(params.minEvents));
   if (params.includeExcluded) sp.set('includeExcluded', '1');
+  if (params.lite) sp.set('lite', '1');
   const qs = sp.toString();
   return request<SocFeedOverviewResponse>(`/api/soc-feed/overview${qs ? `?${qs}` : ''}`);
 };

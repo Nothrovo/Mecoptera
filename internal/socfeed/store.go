@@ -732,8 +732,9 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 	}
 	aggRows.Close()
 
-	// 2. Top preview per block (at most 6 rows).
-	previewQuery := `
+	// 2. Top preview per block (at most 6 rows) — skipped when lite=1 (e.g. Split-View inside a category).
+	if !f.SkipPreviews {
+		previewQuery := `
 		SELECT DISTINCT ON (block_key)
 		       block_key, aggregation_id, tenant_id,
 		       COALESCE(rule_description,''), COALESCE(action_ttp,''),
@@ -742,42 +743,43 @@ func QueryOverview(ctx context.Context, pool *pgxpool.Pool, cfg Config, f Overvi
 		FROM soc_feed_clusters ` + where + `
 		ORDER BY block_key, COALESCE(window_end, synced_at) DESC, event_count DESC`
 
-	pRows, err := pool.Query(ctx, previewQuery, args...)
-	if err != nil {
-		return resp, err
-	}
-	for pRows.Next() {
-		var blockKey, aggID, tenantID, ruleDesc, actionTTP, subcat, cat, primCat, domain, actor, target string
-		if err := pRows.Scan(&blockKey, &aggID, &tenantID, &ruleDesc, &actionTTP, &subcat, &cat, &primCat, &domain, &actor, &target); err != nil {
+		pRows, err := pool.Query(ctx, previewQuery, args...)
+		if err != nil {
+			return resp, err
+		}
+		for pRows.Next() {
+			var blockKey, aggID, tenantID, ruleDesc, actionTTP, subcat, cat, primCat, domain, actor, target string
+			if err := pRows.Scan(&blockKey, &aggID, &tenantID, &ruleDesc, &actionTTP, &subcat, &cat, &primCat, &domain, &actor, &target); err != nil {
+				pRows.Close()
+				return resp, err
+			}
+			b, ok := blockMap[blockKey]
+			if !ok {
+				b = blockMap[BlockSystemOps]
+			}
+			if b.TopPreview != nil {
+				continue
+			}
+			catLabel := "Other"
+			if sub := strings.TrimSpace(subcat); sub != "" && !strings.EqualFold(sub, "general") {
+				catLabel = sub
+			} else {
+				catLabel = firstNonEmpty(cat, primCat, domain, "Other")
+			}
+			b.TopPreview = &TopPreview{
+				AggregationID: aggID,
+				Title:         firstNonEmpty(ruleDesc, actionTTP, catLabel),
+				Actor:         actor,
+				Target:        target,
+				TenantID:      tenantID,
+			}
+		}
+		if err := pRows.Err(); err != nil {
 			pRows.Close()
 			return resp, err
 		}
-		b, ok := blockMap[blockKey]
-		if !ok {
-			b = blockMap[BlockSystemOps]
-		}
-		if b.TopPreview != nil {
-			continue
-		}
-		catLabel := "Other"
-		if sub := strings.TrimSpace(subcat); sub != "" && !strings.EqualFold(sub, "general") {
-			catLabel = sub
-		} else {
-			catLabel = firstNonEmpty(cat, primCat, domain, "Other")
-		}
-		b.TopPreview = &TopPreview{
-			AggregationID: aggID,
-			Title:         firstNonEmpty(ruleDesc, actionTTP, catLabel),
-			Actor:         actor,
-			Target:        target,
-			TenantID:      tenantID,
-		}
-	}
-	if err := pRows.Err(); err != nil {
 		pRows.Close()
-		return resp, err
 	}
-	pRows.Close()
 
 	// 3. Distinct tenant list sorted in SQL (keep all tenants visible so users can manage exclude rules per tenant).
 	tenantCond := appendAndExpr(preExcludeWhere, "tenant_id <> ''")

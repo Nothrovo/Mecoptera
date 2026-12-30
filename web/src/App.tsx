@@ -1,10 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { AccountModal } from './components/auth/AccountModal';
-import { LoginView } from './components/auth/LoginView';
-import { ActorQuickDrawer } from './components/drawers/ActorQuickDrawer';
-import { RunInspectorDrawer } from './components/drawers/RunInspectorDrawer';
-import { CommandPalette } from './components/layout/CommandPalette';
 import { RejectionBanner, rejectionDismissToken } from './components/layout/RejectionBanner';
 import { Sidebar, type NavKey } from './components/layout/Sidebar';
 import { Topbar, type ThemeMode, type WorkspaceKey } from './components/layout/Topbar';
@@ -40,6 +35,21 @@ import {
 
 const DeduplicationView = lazy(() =>
   import('./views/DeduplicationView').then((m) => ({ default: m.DeduplicationView })),
+);
+const LoginView = lazy(() =>
+  import('./components/auth/LoginView').then((m) => ({ default: m.LoginView })),
+);
+const AccountModal = lazy(() =>
+  import('./components/auth/AccountModal').then((m) => ({ default: m.AccountModal })),
+);
+const ActorQuickDrawer = lazy(() =>
+  import('./components/drawers/ActorQuickDrawer').then((m) => ({ default: m.ActorQuickDrawer })),
+);
+const RunInspectorDrawer = lazy(() =>
+  import('./components/drawers/RunInspectorDrawer').then((m) => ({ default: m.RunInspectorDrawer })),
+);
+const LazyCommandPalette = lazy(() =>
+  import('./components/layout/CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
 const QueueView = lazy(() => import('./views/QueueView').then((m) => ({ default: m.QueueView })));
 const HistoryView = lazy(() => import('./views/HistoryView').then((m) => ({ default: m.HistoryView })));
@@ -209,6 +219,11 @@ export function App() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [inspectRunId, setInspectRunId] = useState<string | null>(() => route.inspectRunId ?? null);
   const [inspectIP, setInspectIP] = useState<string | null>(null);
+  const everOpenedRef = useRef({ quick: false, account: false, actor: false, run: false });
+  if (quickSearchOpen) everOpenedRef.current.quick = true;
+  if (accountModalOpen) everOpenedRef.current.account = true;
+  if (inspectIP !== null) everOpenedRef.current.actor = true;
+  if (inspectRunId !== null) everOpenedRef.current.run = true;
   const [actorInitialQuery, setActorInitialQuery] = useState<string>(() => route.query ?? '');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
@@ -718,21 +733,39 @@ export function App() {
 
   if (!user) {
     return (
-      <LoginView
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        sessionNotice={sessionNotice}
-        onDismissSessionNotice={() => setSessionNotice(null)}
-        healthStatus={{
-          status: healthQ.isError ? 'offline' : healthQ.isLoading ? 'checking' : 'online',
-          sandboxMode: healthQ.data?.sandboxMode ?? false,
-          stats: healthQ.data?.stats,
-        }}
-        onSuccess={() => {
-          setSessionNotice(null);
-          void qc.invalidateQueries({ queryKey: ['auth-me'] });
-        }}
-      />
+      <Suspense
+        fallback={
+          <>
+            <GlacierSnowCanvas enabled={!reducedEffects} />
+            <div className="min-h-dvh bg-transparent flex flex-col items-center justify-center gap-3 text-xs font-mono-tabular text-[var(--muted)]">
+              <img
+                src="/mecoptera-logo.png"
+                alt="Mecoptera"
+                width={44}
+                height={44}
+                className="w-11 h-11 object-contain"
+              />
+              <span>{tx('Memuat halaman masuk...', 'Loading sign-in...')}</span>
+            </div>
+          </>
+        }
+      >
+        <LoginView
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          sessionNotice={sessionNotice}
+          onDismissSessionNotice={() => setSessionNotice(null)}
+          healthStatus={{
+            status: healthQ.isError ? 'offline' : healthQ.isLoading ? 'checking' : 'online',
+            sandboxMode: healthQ.data?.sandboxMode ?? false,
+            stats: healthQ.data?.stats,
+          }}
+          onSuccess={() => {
+            setSessionNotice(null);
+            void qc.invalidateQueries({ queryKey: ['auth-me'] });
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -807,6 +840,18 @@ export function App() {
                   <DeduplicationView
                     workspace={workspace}
                     isAdmin={isAdmin}
+                    sseConnected={sseConnected}
+                    activeBlock={route.dedupBlock ?? null}
+                    activeCategory={route.dedupCategory}
+                    initialPage={route.page}
+                    onChangeRoute={({ block, category, page, replace }) =>
+                      navigate('dedup', {
+                        dedupBlock: block || undefined,
+                        dedupCategory: block && category && category !== 'all' ? category : undefined,
+                        page: block && page && page > 1 ? page : undefined,
+                        replace,
+                      })
+                    }
                     onNavigateSettings={isAdmin ? () => navigate('settings', { tab: 'socfeed' }) : undefined}
                     onLoadToQueueForm={(items) => handleLoadDedupDrafts(items, workspace)}
                     onInspectRun={setInspectRunId}
@@ -945,31 +990,39 @@ export function App() {
         </main>
       </div>
 
-      <AccountModal
-        open={accountModalOpen}
-        onClose={() => setAccountModalOpen(false)}
-        user={user}
-        activeWorkspace={workspace}
-        isDark={theme === 'dark'}
-        reducedEffects={reducedEffects}
-        onToggleReducedEffects={handleToggleReducedEffects}
-        onSwitchWorkspace={setWorkspace}
-        onUserRefreshed={() => void qc.invalidateQueries({ queryKey: ['auth-me'] })}
-        onToast={pushToast}
-      />
+      <Suspense fallback={null}>
+        {everOpenedRef.current.account && (
+          <AccountModal
+            open={accountModalOpen}
+            onClose={() => setAccountModalOpen(false)}
+            user={user}
+            activeWorkspace={workspace}
+            isDark={theme === 'dark'}
+            reducedEffects={reducedEffects}
+            onToggleReducedEffects={handleToggleReducedEffects}
+            onSwitchWorkspace={setWorkspace}
+            onUserRefreshed={() => void qc.invalidateQueries({ queryKey: ['auth-me'] })}
+            onToast={pushToast}
+          />
+        )}
 
-      <CommandPalette
-        open={quickSearchOpen}
-        onClose={() => setQuickSearchOpen(false)}
-        isAdmin={isAdmin}
-        onNavigate={setActiveNav}
-        onLookupActor={(q) => {
-          setActorInitialQuery(q);
-          navigate('actors', { query: q });
-        }}
-      />
+        {everOpenedRef.current.quick && (
+          <LazyCommandPalette
+            open={quickSearchOpen}
+            onClose={() => setQuickSearchOpen(false)}
+            isAdmin={isAdmin}
+            onNavigate={setActiveNav}
+            onLookupActor={(q) => {
+              setActorInitialQuery(q);
+              navigate('actors', { query: q });
+            }}
+          />
+        )}
 
-      <ActorQuickDrawer ipQuery={inspectIP} onClose={() => setInspectIP(null)} />
+        {everOpenedRef.current.actor && (
+          <ActorQuickDrawer ipQuery={inspectIP} onClose={() => setInspectIP(null)} />
+        )}
+      </Suspense>
       <Suspense fallback={null}>
         {isAuthenticated && prefsQ.isFetched && !onboardingState && !tutorialOpen && (
           <FirstTimeOnboardingModal
@@ -1026,19 +1079,23 @@ export function App() {
           />
         )}
       </Suspense>
-      <RunInspectorDrawer
-        runId={inspectRunId}
-        onClose={() => {
-          setInspectRunId(null);
-          if (route.nav === 'history' && route.inspectRunId) {
-            navigate('history', {
-              page: route.page && route.page > 1 ? route.page : undefined,
-              replace: true,
-            });
-          }
-        }}
-        onToast={pushToast}
-      />
+      <Suspense fallback={null}>
+        {everOpenedRef.current.run && (
+          <RunInspectorDrawer
+            runId={inspectRunId}
+            onClose={() => {
+              setInspectRunId(null);
+              if (route.nav === 'history' && route.inspectRunId) {
+                navigate('history', {
+                  page: route.page && route.page > 1 ? route.page : undefined,
+                  replace: true,
+                });
+              }
+            }}
+            onToast={pushToast}
+          />
+        )}
+      </Suspense>
       <div className="fixed bottom-4 right-4 z-50 w-[390px] max-w-[calc(100vw-2rem)] flex flex-col gap-2.5 pointer-events-none">
         <RejectionBanner
           items={openRejections}

@@ -434,15 +434,17 @@ func QueryOverviewLive(
 		catLabel := clusterCategoryLabel(rec)
 		b.CategoryCounts[catLabel]++
 
-		eff := recordEffectiveTime(rec)
-		if b.TopPreview == nil || eff.After(previewTime[b.BlockKey]) {
-			previewTime[b.BlockKey] = eff
-			b.TopPreview = &TopPreview{
-				AggregationID: rec.AggregationID,
-				Title:         firstNonEmpty(rec.RuleDescription, rec.ActionTTP, catLabel),
-				Actor:         rec.Actor,
-				Target:        rec.Target,
-				TenantID:      rec.TenantID,
+		if !f.SkipPreviews {
+			eff := recordEffectiveTime(rec)
+			if b.TopPreview == nil || eff.After(previewTime[b.BlockKey]) {
+				previewTime[b.BlockKey] = eff
+				b.TopPreview = &TopPreview{
+					AggregationID: rec.AggregationID,
+					Title:         firstNonEmpty(rec.RuleDescription, rec.ActionTTP, catLabel),
+					Actor:         rec.Actor,
+					Target:        rec.Target,
+					TenantID:      rec.TenantID,
+				}
 			}
 		}
 		if rec.TenantID != "" {

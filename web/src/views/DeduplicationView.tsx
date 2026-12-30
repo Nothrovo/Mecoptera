@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -50,6 +51,11 @@ export interface DedupDraftPayload {
 interface DeduplicationViewProps {
   workspace: WorkspaceKey;
   isAdmin: boolean;
+  sseConnected: boolean;
+  activeBlock?: string | null;
+  activeCategory?: string;
+  initialPage?: number;
+  onChangeRoute: (next: { block?: string | null; category?: string; page?: number; replace?: boolean }) => void;
   onNavigateSettings?: () => void;
   onLoadToQueueForm: (items: DedupDraftPayload[]) => Promise<void>;
   onInspectRun: (runId: string) => void;
@@ -127,6 +133,11 @@ const LEVEL_PRESETS = [
 export function DeduplicationView({
   workspace,
   isAdmin,
+  sseConnected,
+  activeBlock = null,
+  activeCategory = 'all',
+  initialPage = 1,
+  onChangeRoute,
   onNavigateSettings,
   onLoadToQueueForm,
   onInspectRun,
@@ -162,10 +173,11 @@ export function DeduplicationView({
   const activityFilter = useDebouncedValue(activityInput, 250);
 
   const [sortOption, setSortOption] = useState<'window_desc' | 'level_desc' | 'events_desc' | 'tenant_asc'>('window_desc');
-  const [openBlock, setOpenBlock] = useState<string | null>(null);
-  const [openCategory, setOpenCategory] = useState('all');
-  const [page, setPage] = useState(0);
+  const openBlock = activeBlock ?? null;
+  const openCategory = activeCategory || 'all';
+  const page = Math.max(0, (initialPage ?? 1) - 1);
   const pageSize = 10;
+  const isLiteOverview = openBlock !== null;
 
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -218,9 +230,7 @@ export function DeduplicationView({
           : 'window';
   const sortDir = sortOption === 'tenant_asc' ? 'asc' : 'desc';
 
-  useEffect(() => {
-    setPage(0);
-  }, [
+  const filterResetKey = [
     workspace,
     tenant,
     dateRange.from,
@@ -238,9 +248,19 @@ export function DeduplicationView({
     activityFilter,
     minEvents,
     sortOption,
-    openBlock,
+    openBlock ?? '',
     openCategory,
-  ]);
+  ].join('|');
+  const prevFilterResetKeyRef = useRef(filterResetKey);
+
+  useEffect(() => {
+    if (prevFilterResetKeyRef.current !== filterResetKey) {
+      prevFilterResetKeyRef.current = filterResetKey;
+      if (openBlock !== null && page > 0) {
+        onChangeRoute({ block: openBlock, category: openCategory, page: 1, replace: true });
+      }
+    }
+  }, [filterResetKey, openBlock, openCategory, page, onChangeRoute]);
 
   useEffect(() => {
     setSelectedIds([]);
@@ -295,6 +315,7 @@ export function DeduplicationView({
       targetFilter,
       activityFilter,
       minEvents,
+      isLiteOverview,
     ],
     queryFn: () =>
       getSocFeedOverview({
@@ -315,11 +336,15 @@ export function DeduplicationView({
         target: targetFilter,
         activity: activityFilter,
         minEvents,
+        lite: isLiteOverview,
       }),
     placeholderData: keepPreviousData,
+    staleTime: 25_000,
+    refetchIntervalInBackground: false,
     refetchInterval: (q) => {
       const s = q.state.data?.sync;
-      return !s?.stopped && (s?.syncing || s?.hasMore) ? 5_000 : 30_000;
+      if (!s?.stopped && (s?.syncing || s?.hasMore)) return 5_000;
+      return sseConnected ? 60_000 : 30_000;
     },
   });
 
@@ -558,11 +583,18 @@ export function DeduplicationView({
   const allPageSelected =
     clusterItems.length > 0 && clusterItems.every((c) => selectedIds.includes(c.aggregationId));
 
-  const handleOpenBlock = useCallback((blockKey: string, category = 'all') => {
-    setOpenBlock(blockKey);
-    setOpenCategory(category);
+  const handleOpenBlock = useCallback(
+    (blockKey: string, category = 'all') => {
+      setCatMenuOpen(false);
+      onChangeRoute({ block: blockKey, category, page: 1 });
+    },
+    [onChangeRoute],
+  );
+
+  const handleBackToBento = useCallback(() => {
     setCatMenuOpen(false);
-  }, []);
+    onChangeRoute({ block: null, category: 'all', page: 1 });
+  }, [onChangeRoute]);
 
   const toggleSelect = useCallback((item: SocFeedClusterItem) => {
     const id = item.aggregationId;
@@ -844,9 +876,24 @@ export function DeduplicationView({
           </button>
         </div>
 
-        {/* ROW 3: Priority Pills | Unified Block/Category Dropdown + Exclude Chip | Sort + Batch Select */}
+        {/* ROW 3: [Back to Bento] | Priority Pills | Unified Block/Category Dropdown + Exclude Chip | Sort + Batch Select */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--line)]">
           <div className="flex flex-wrap items-center gap-1.5">
+            {openBlock !== null && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleBackToBento}
+                  aria-label={tx('Kembali ke Ringkasan Bento', 'Back to Bento Overview')}
+                  className="h-[28px] px-2.5 rounded-lg border border-[var(--ws-accent-line)] bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 hover:bg-[var(--control-hover)] transition-colors shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{tx('Bento', 'Bento')}</span>
+                </button>
+                <span className="hidden sm:block w-px h-5 bg-[var(--line-strong)] mx-0.5" aria-hidden="true" />
+              </>
+            )}
+
             {(['P0', 'P1', 'P2', 'P3'] as const).map((p) => {
               const active = priority === p;
               return (
@@ -889,11 +936,7 @@ export function DeduplicationView({
                 <div className="mecoptera-pop-in absolute left-0 mt-1.5 z-50 w-[290px] max-h-[400px] overflow-y-auto rounded-xl border border-[var(--line-strong)] bg-[var(--surface-solid)] shadow-2xl p-1.5 space-y-0.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setOpenBlock(null);
-                      setOpenCategory('all');
-                      setCatMenuOpen(false);
-                    }}
+                    onClick={handleBackToBento}
                     className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 ${
                       openBlock === null
                         ? 'bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] font-semibold'
@@ -1025,7 +1068,7 @@ export function DeduplicationView({
                   setSelectedClusters({});
                 } else {
                   setBatchMode(true);
-                  if (openBlock === null) setOpenBlock('all');
+                  if (openBlock === null) onChangeRoute({ block: 'all', category: 'all', page: 1 });
                 }
               }}
               className={`h-[28px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
@@ -1266,7 +1309,7 @@ export function DeduplicationView({
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
             {/* Left Pane: Fixed Equal-Height Dedup Cluster List */}
-            <div className="lg:col-span-5 glass-card rounded-xl overflow-hidden flex flex-col lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
+            <div className="lg:col-span-5 glass-card rounded-xl [contain:layout_style_paint] overflow-hidden flex flex-col lg:h-[clamp(560px,calc(100dvh-235px),720px)]">
               <div className="shrink-0 h-10 px-3.5 bg-[var(--surface-2)] border-b border-[var(--line)] flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   {(batchMode || selectedIds.length > 0) && (
@@ -1423,7 +1466,13 @@ export function DeduplicationView({
                   <button
                     type="button"
                     disabled={page === 0}
-                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    onClick={() =>
+                      onChangeRoute({
+                        block: openBlock,
+                        category: openCategory,
+                        page: Math.max(1, page),
+                      })
+                    }
                     className="h-[26px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-semibold disabled:opacity-40"
                   >
                     {tx('Sebelumnya', 'Prev')}
@@ -1431,7 +1480,13 @@ export function DeduplicationView({
                   <button
                     type="button"
                     disabled={page + 1 >= totalPages}
-                    onClick={() => setPage((p) => p + 1)}
+                    onClick={() =>
+                      onChangeRoute({
+                        block: openBlock,
+                        category: openCategory,
+                        page: page + 2,
+                      })
+                    }
                     className="h-[26px] px-2.5 rounded border border-[var(--line-strong)] bg-[var(--surface)] font-semibold disabled:opacity-40"
                   >
                     {tx('Berikutnya', 'Next')}

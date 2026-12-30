@@ -176,12 +176,15 @@ func TestGzipAndSPAFallback(t *testing.T) {
 		}
 	}
 
-	for _, spaRoute := range []string{"/antrian", "/approval/appr_123", "/tentang", "/about"} {
+	for _, spaRoute := range []string{"/antrian", "/approval/appr_123", "/deduplication", "/deduplication/web_attack", "/tentang", "/about"} {
 		sReq := httptest.NewRequest(http.MethodGet, spaRoute, nil)
 		sRec := httptest.NewRecorder()
 		router.ServeHTTP(sRec, sReq)
 		if sRec.Code != http.StatusOK || !strings.Contains(sRec.Body.String(), "Mecoptera") {
 			t.Fatalf("expected 200 index.html for SPA route %s, got %d", spaRoute, sRec.Code)
+		}
+		if sRec.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("expected Cache-Control: no-cache for SPA route %s, got %q", spaRoute, sRec.Header().Get("Cache-Control"))
 		}
 	}
 }

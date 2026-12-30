@@ -228,6 +228,7 @@ type OverviewFilter struct {
 	Activity        string
 	MinEvents       *int64
 	IncludeExcluded bool
+	SkipPreviews    bool
 }
 
 // OverviewResponse is returned by GET /api/soc-feed/overview.
