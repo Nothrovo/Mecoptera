@@ -251,6 +251,26 @@ func CleanAndValidateMarkdown(raw string, ctx CaseContext, workspaceHeader strin
 		out = strings.TrimRight(out, "\n") + fmt.Sprintf("\n\n## 8. Kesimpulan\nKlasifikasi Final: **%s**\n", ctx.Classification)
 	}
 
+	// 4b. Replace em-dashes and spaced en-dashes in non-footer body lines
+	if strings.ContainsRune(out, '—') || strings.ContainsRune(out, '–') {
+		lines := strings.Split(out, "\n")
+		for i, line := range lines {
+			trimmedLine := strings.TrimSpace(line)
+			if trimmedLine == EndOfDocumentMarker || endOfDocLineRe.MatchString(trimmedLine) {
+				continue
+			}
+			if !strings.ContainsRune(line, '—') && !strings.ContainsRune(line, '–') {
+				continue
+			}
+			if strings.HasPrefix(trimmedLine, "#") {
+				lines[i] = sanitizeTitleDashes(line)
+			} else {
+				lines[i] = SanitizeReportProseDashes(line)
+			}
+		}
+		out = strings.Join(lines, "\n")
+	}
+
 	// 5. Ensure boundary marker
 	if !strings.Contains(out, EndOfDocumentMarker) {
 		out = strings.TrimRight(out, "\n") + "\n\n" + EndOfDocumentMarker + "\n"

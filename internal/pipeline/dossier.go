@@ -3,6 +3,7 @@ package pipeline
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -438,6 +439,22 @@ func BuildCompactEvidenceDossier(
 	cveIntel map[string]enrich.CVEIntel,
 	phase1Intent string,
 ) (map[string]any, string) {
+	return BuildCompactEvidenceDossierWithHistory(orgName, ctx, batch, origin, ipIntel, hashIntel, cveIntel, phase1Intent, nil)
+}
+
+// BuildCompactEvidenceDossierWithHistory constructs the compact JSON evidence dossier (<= 15KB)
+// enriched with Plecoptera CTI metadata and anonymized 7-day cross-workspace attacker history.
+func BuildCompactEvidenceDossierWithHistory(
+	orgName string,
+	ctx CaseContext,
+	batch BatchParseResult,
+	origin SourceOriginInfo,
+	ipIntel map[string]enrich.IPIntel,
+	hashIntel map[string]enrich.HashIntel,
+	cveIntel map[string]enrich.CVEIntel,
+	phase1Intent string,
+	priorHistory7d map[string][]string,
+) (map[string]any, string) {
 	firstTS := FormatWIB(batch.FirstTimestamp)
 	lastTS := FormatWIB(batch.LastTimestamp)
 	if batch.FirstTimestamp == "" {
@@ -501,7 +518,35 @@ func BuildCompactEvidenceDossier(
 			if src := strings.TrimSpace(intel.ReputationSource); src != "" {
 				entry["source"] = src
 			}
-			isMalicious = intel.Score >= 50 || (intel.ReputationSource == "virustotal" && intel.Score > 0)
+			if v := strings.TrimSpace(intel.Verdict); v != "" && !strings.EqualFold(v, "unknown") {
+				entry["verdict"] = strings.ToLower(v)
+			}
+			if intel.Confidence > 0 {
+				confPct := intel.Confidence
+				if confPct <= 1.0 {
+					confPct *= 100
+				}
+				entry["confidence_pct"] = int(math.Round(confPct))
+			}
+			if intel.IsTor {
+				entry["is_tor"] = true
+			}
+			if intel.IsScanner {
+				entry["is_scanner"] = true
+			}
+			if intel.IsAllowlisted {
+				entry["is_allowlisted"] = true
+			}
+			if vtDet := extractVTDetections(intel); vtDet != "" {
+				entry["vt_detections"] = vtDet
+			}
+			if abuseRep := extractAbuseReports(intel); abuseRep > 0 {
+				entry["abuse_reports"] = abuseRep
+			}
+			if len(intel.Tags) > 0 {
+				entry["tags"] = sliceCap(intel.Tags, 4)
+			}
+			isMalicious = intel.Score >= 50 || strings.EqualFold(intel.Verdict, "malicious") || (intel.ReputationSource == "virustotal" && intel.Score > 0)
 		}
 		allCandidates = append(allCandidates, scoredIP{
 			score:       intel.Score,
@@ -549,6 +594,15 @@ func BuildCompactEvidenceDossier(
 	}
 	if strings.TrimSpace(origin.Notes) != "" {
 		ipIntelSummary["origin_notes"] = truncateStr(origin.Notes, 400)
+	}
+
+	var rankedPriorIPs []string
+	for _, c := range allCandidates {
+		rankedPriorIPs = append(rankedPriorIPs, c.ip)
+	}
+	priorHistMap, priorRepIPs := buildPriorHistory7dSummary(rankedPriorIPs, origin, priorHistory7d)
+	if priorHistMap != nil {
+		ipIntelSummary["prior_7d_history"] = priorHistMap
 	}
 
 	selectedSamples := selectPriorityAlertSamples(batch.Alerts, 8)
@@ -853,6 +907,16 @@ func BuildCompactEvidenceDossier(
 			ipIntelSummary["malicious_ips"] = maliciousCapped
 			ipIntelSummary["additional_malicious_ips_in_ioc_table"] = len(maliciousOnly) - len(maliciousCapped)
 		}
+		for _, m := range maliciousCapped {
+			delete(m, "tags")
+			delete(m, "abuse_reports")
+			delete(m, "vt_detections")
+		}
+		if priorHistMap != nil && len(priorRepIPs) > 3 {
+			priorRepIPs = priorRepIPs[:3]
+			priorHistMap["representative_ips"] = priorRepIPs
+			priorHistMap["more_ips_with_history"] = true
+		}
 		if httpPatterns != nil {
 			httpPatterns["endpoints_sample"] = capTruncatedList(rankedEndpointStrings(batch), 6, 140)
 		}
@@ -871,6 +935,285 @@ func BuildCompactEvidenceDossier(
 	}
 
 	return dossier, serialized
+}
+
+var (
+	vtSummaryRe      = regexp.MustCompile(`(?i)malicious=(\d+)(?:[^\d]+\d+)?[^\d]+of\s+(\d+)`)
+	abuseReportsRe   = regexp.MustCompile(`(?i)reports=(\d+)`)
+)
+
+func extractVTDetections(intel enrich.IPIntel) string {
+	feed, ok := intel.ProviderFeeds["virustotal"]
+	if !ok {
+		return ""
+	}
+	mal := asIntSimple(feed.Fields["detections_malicious"])
+	total := asIntSimple(feed.Fields["detections_total"])
+	if mal > 0 && total > 0 {
+		return fmt.Sprintf("%d/%d", mal, total)
+	}
+	if m := vtSummaryRe.FindStringSubmatch(feed.Summary); len(m) == 3 {
+		if mMal, err1 := strconv.Atoi(m[1]); err1 == nil && mMal > 0 {
+			return m[1] + "/" + m[2]
+		}
+	}
+	return ""
+}
+
+func extractAbuseReports(intel enrich.IPIntel) int {
+	feed, ok := intel.ProviderFeeds["abuseipdb"]
+	if !ok {
+		return 0
+	}
+	if rep := asIntSimple(feed.Fields["total_reports"]); rep > 0 {
+		return rep
+	}
+	if m := abuseReportsRe.FindStringSubmatch(feed.Summary); len(m) == 2 {
+		if rep, err := strconv.Atoi(m[1]); err == nil && rep > 0 {
+			return rep
+		}
+	}
+	return 0
+}
+
+func asIntSimple(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case string:
+		if i, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
+			return i
+		}
+	}
+	return 0
+}
+
+// buildPriorHistory7dSummary constructs an anonymized 7-day history summary strictly omitting
+// internal/private IPs, prior case/hit counts, tenant names, agents, hosts, and target IPs.
+func buildPriorHistory7dSummary(rankedIPs []string, origin SourceOriginInfo, priorHistory7d map[string][]string) (map[string]any, []map[string]any) {
+	if len(priorHistory7d) == 0 || len(rankedIPs) == 0 {
+		return nil, nil
+	}
+
+	type matchedEntry struct {
+		ip   string
+		acts []string
+	}
+	var matched []matchedEntry
+	activityIPFreq := map[string]int{}
+	seenIP := map[string]struct{}{}
+
+	for _, ip := range rankedIPs {
+		if _, dup := seenIP[ip]; dup {
+			continue
+		}
+		seenIP[ip] = struct{}{}
+		if meta, ok := origin.PerIP[ip]; ok && meta.IsInternal {
+			continue
+		}
+		if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil {
+			un := addr.Unmap()
+			if un.IsLoopback() || un.IsPrivate() || un.IsLinkLocalUnicast() || un.IsLinkLocalMulticast() || un.IsMulticast() || un.IsUnspecified() {
+				continue
+			}
+		} else {
+			continue
+		}
+		rawActs := priorHistory7d[ip]
+		if len(rawActs) == 0 {
+			continue
+		}
+		var cleanActs []string
+		seenAct := map[string]struct{}{}
+		for _, a := range rawActs {
+			t := strings.TrimSpace(a)
+			if t == "" {
+				continue
+			}
+			if _, d := seenAct[t]; d {
+				continue
+			}
+			seenAct[t] = struct{}{}
+			cleanActs = append(cleanActs, t)
+			activityIPFreq[t]++
+			if len(cleanActs) >= 4 {
+				break
+			}
+		}
+		if len(cleanActs) == 0 {
+			continue
+		}
+		matched = append(matched, matchedEntry{ip: ip, acts: cleanActs})
+	}
+
+	if len(matched) == 0 {
+		return nil, nil
+	}
+
+	type actRank struct {
+		label string
+		freq  int
+	}
+	ranks := make([]actRank, 0, len(activityIPFreq))
+	for lbl, f := range activityIPFreq {
+		ranks = append(ranks, actRank{label: lbl, freq: f})
+	}
+	sort.Slice(ranks, func(i, j int) bool {
+		if ranks[i].freq != ranks[j].freq {
+			return ranks[i].freq > ranks[j].freq
+		}
+		return ranks[i].label < ranks[j].label
+	})
+	overviewCap := min(len(ranks), 6)
+	overview := make([]string, 0, overviewCap)
+	for i := 0; i < overviewCap; i++ {
+		overview = append(overview, ranks[i].label)
+	}
+
+	repCap := min(len(matched), 5)
+	repIPs := make([]map[string]any, 0, repCap)
+	for i := 0; i < repCap; i++ {
+		repIPs = append(repIPs, map[string]any{
+			"ip":         matched[i].ip,
+			"activities": matched[i].acts,
+		})
+	}
+
+	scope := "distributed"
+	switch {
+	case len(matched) == 1:
+		scope = "single"
+	case len(matched) <= 5:
+		scope = "few"
+	}
+
+	summary := map[string]any{
+		"window_days":         7,
+		"scope":               scope,
+		"activities_overview": overview,
+		"representative_ips":  repIPs,
+		"reporting_rule":      "Sebutkan HANYA jenis aktivitas sebelumnya (tanpa jumlah kasus/hit, nama tenant, agent, hostname, atau IP target). Untuk scope 'distributed', rangkum secara kolektif dan sebutkan maksimal 3-5 IP representatif berisiko tertinggi.",
+	}
+	if len(matched) > len(repIPs) {
+		summary["more_ips_with_history"] = true
+	}
+	return summary, repIPs
+}
+
+func buildStage1IntelAndHistoryBlock(origin SourceOriginInfo, ipIntel map[string]enrich.IPIntel, priorHistory7d map[string][]string) string {
+	type ipRank struct {
+		ip      string
+		score   int
+		hasHist bool
+		intel   enrich.IPIntel
+	}
+	var ranked []ipRank
+	for _, ip := range origin.All {
+		intel := ipIntel[ip]
+		isInternal := false
+		if meta, ok := origin.PerIP[ip]; ok && meta.IsInternal {
+			isInternal = true
+		}
+		hasHist := !isInternal && len(priorHistory7d[ip]) > 0
+		ranked = append(ranked, ipRank{
+			ip:      ip,
+			score:   intel.Score,
+			hasHist: hasHist,
+			intel:   intel,
+		})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		if ranked[i].hasHist != ranked[j].hasHist {
+			return ranked[i].hasHist
+		}
+		return ranked[i].ip < ranked[j].ip
+	})
+
+	var lines []string
+	var rankedIPs []string
+	for _, r := range ranked {
+		rankedIPs = append(rankedIPs, r.ip)
+	}
+	priorHistMap, _ := buildPriorHistory7dSummary(rankedIPs, origin, priorHistory7d)
+	if priorHistMap != nil {
+		scope, _ := priorHistMap["scope"].(string)
+		overview, _ := priorHistMap["activities_overview"].([]string)
+		repIPs, _ := priorHistMap["representative_ips"].([]map[string]any)
+		if scope == "distributed" {
+			var ipsOnly []string
+			for _, rep := range repIPs {
+				if ip, ok := rep["ip"].(string); ok && ip != "" {
+					ipsOnly = append(ipsOnly, ip)
+				}
+			}
+			lines = append(lines, fmt.Sprintf("- Pola terdistribusi: beberapa IP sumber (termasuk %s) memiliki riwayat 7 hari melakukan %s",
+				strings.Join(ipsOnly, ", "), strings.Join(overview, ", ")))
+		} else {
+			for _, rep := range repIPs {
+				ip, _ := rep["ip"].(string)
+				acts, _ := rep["activities"].([]string)
+				if ip != "" && len(acts) > 0 {
+					lines = append(lines, fmt.Sprintf("- %s: riwayat 7 hari melakukan %s", ip, strings.Join(acts, ", ")))
+				}
+			}
+		}
+	}
+
+	ctiCount := 0
+	for _, r := range ranked {
+		if ctiCount >= 5 {
+			break
+		}
+		if meta, ok := origin.PerIP[r.ip]; ok && meta.IsInternal {
+			continue
+		}
+		vtDet := extractVTDetections(r.intel)
+		v := strings.ToLower(strings.TrimSpace(r.intel.Verdict))
+		if !strings.EqualFold(v, "malicious") && !r.intel.IsTor && !r.intel.IsScanner && vtDet == "" && r.intel.Score < 50 {
+			continue
+		}
+		var tags []string
+		if v != "" && v != "unknown" {
+			tags = append(tags, v)
+		}
+		if r.intel.Score > 0 {
+			tags = append(tags, fmt.Sprintf("score=%d", r.intel.Score))
+		}
+		if vtDet != "" {
+			tags = append(tags, "vt="+vtDet)
+		}
+		if r.intel.IsTor {
+			tags = append(tags, "tor")
+		}
+		if r.intel.IsScanner {
+			tags = append(tags, "scanner")
+		}
+		if len(tags) > 0 {
+			lines = append(lines, fmt.Sprintf("- CTI %s: %s", r.ip, strings.Join(tags, ", ")))
+			ctiCount++
+		}
+	}
+
+	if len(lines) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("\n=== THREAT INTEL & RIWAYAT 7 HARI (ANONIM) ===\n")
+	for _, ln := range lines {
+		if out.Len()+len(ln)+1 > 700 {
+			break
+		}
+		out.WriteString(ln)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
 func buildActorActivityMatrix(ctx CaseContext, batch BatchParseResult, maxActors int) []map[string]any {
@@ -1124,6 +1467,12 @@ func selectPriorityAlertSamples(alerts []ParsedAlert, maxCount int) []ParsedAler
 // evaluating the full parsed batch and prioritizing high-risk anomalies (HTTP 200/500 with payloads, high rule levels)
 // before frequency so late-arriving attacks are never dropped.
 func BuildStage1BatchDigest(orgName string, ctx CaseContext, batch BatchParseResult, origin SourceOriginInfo) string {
+	return BuildStage1BatchDigestWithHistory(orgName, ctx, batch, origin, nil, nil)
+}
+
+// BuildStage1BatchDigestWithHistory builds a compact (<9KB) batch-wide summary for AI Stage 1,
+// optionally appending a concise anonymized Plecoptera CTI and 7-day prior activity section.
+func BuildStage1BatchDigestWithHistory(orgName string, ctx CaseContext, batch BatchParseResult, origin SourceOriginInfo, ipIntel map[string]enrich.IPIntel, priorHistory7d map[string][]string) string {
 	type patternGroup struct {
 		key          string
 		count        int
@@ -1220,6 +1569,9 @@ func BuildStage1BatchDigest(orgName string, ctx CaseContext, batch BatchParseRes
 	}
 	if len(batch.Payloads) > 0 {
 		b.WriteString(fmt.Sprintf("Payload Unik (%d): %s\n", len(batch.Payloads), strings.Join(capTruncatedList(batch.Payloads, 5, 110), "; ")))
+	}
+	if intelHistBlock := buildStage1IntelAndHistoryBlock(origin, ipIntel, priorHistory7d); intelHistBlock != "" {
+		b.WriteString(intelHistBlock)
 	}
 	if len(highRiskAlerts) > 0 {
 		b.WriteString("\n=== HIGH-RISK RESPONSE ANOMALIES (HTTP 200/302/500) ===\n")
@@ -1950,19 +2302,19 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 				ruleSuffix = "; Rule " + strings.Join(st.sshRuleIDs, ", ")
 			}
 			if st.isSSH {
-				detail = fmt.Sprintf("%d event percobaan autentikasi SSH (sshd) — akun: %s (%s%s).", st.count, userStr, evLabel, ruleSuffix)
+				detail = fmt.Sprintf("%d event percobaan autentikasi SSH (sshd), akun: %s (%s%s).", st.count, userStr, evLabel, ruleSuffix)
 			} else if len(userParts) > 0 {
 				sp := st.serviceProf
 				if sp.Key == "" {
 					sp = batchBFProf
 				}
-				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s) — akun: %s (%s%s).", st.count, sp.Name, sp.ShortTag, userStr, evLabel, ruleSuffix)
+				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s), akun: %s (%s%s).", st.count, sp.Name, sp.ShortTag, userStr, evLabel, ruleSuffix)
 			} else {
 				sp := st.serviceProf
 				if sp.Key == "" {
 					sp = batchBFProf
 				}
-				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s) — %s%s.", st.count, sp.Name, sp.ShortTag, evLabel, ruleSuffix)
+				detail = fmt.Sprintf("%d event percobaan autentikasi %s (%s), %s%s.", st.count, sp.Name, sp.ShortTag, evLabel, ruleSuffix)
 			}
 		} else if ctx.AlertCategory == "cve" {
 			var pkgs []string
@@ -2000,12 +2352,12 @@ func BuildChronologyRows(ctx CaseContext, batch BatchParseResult) string {
 				if len(pcs) > maxShow {
 					extra = fmt.Sprintf(" (+%d lainnya)", len(pcs)-maxShow)
 				}
-				detail = fmt.Sprintf("%d event — %s%s. Detail: %s%s.", st.count, desc, ruleTag, strings.Join(shown, ", "), extra)
+				detail = fmt.Sprintf("%d event: %s%s. Detail: %s%s.", st.count, desc, ruleTag, strings.Join(shown, ", "), extra)
 			} else if st.sampleLog != "" && !strings.EqualFold(st.sampleLog, desc) {
 				cleanSample := strings.ReplaceAll(st.sampleLog, "`", "'")
-				detail = fmt.Sprintf("%d event — %s%s. Log: `%s`.", st.count, desc, ruleTag, cleanSample)
+				detail = fmt.Sprintf("%d event: %s%s. Log: `%s`.", st.count, desc, ruleTag, cleanSample)
 			} else {
-				detail = fmt.Sprintf("%d event — %s%s.", st.count, desc, ruleTag)
+				detail = fmt.Sprintf("%d event: %s%s.", st.count, desc, ruleTag)
 			}
 		} else {
 			pcs := make([]pathCount, 0, len(st.pathOrder))
@@ -2389,7 +2741,7 @@ func BuildIOARows(ctx CaseContext, batch BatchParseResult, classification string
 		}
 		return strings.Join([]string{
 			fmt.Sprintf("| Vulnerable Package | %s | %s |", pkg, escapeTableCellMD(pkgNote)),
-			fmt.Sprintf("| Payload / Pattern | %s | N/A (Internal Vulnerability Audit — tidak ditemukan payload eksploitasi aktif pada sistem) |", noIndicatorText),
+			fmt.Sprintf("| Payload / Pattern | %s | N/A (Internal Vulnerability Audit, tidak ditemukan payload eksploitasi aktif pada sistem) |", noIndicatorText),
 			fmt.Sprintf("| Hash | %s | %s |", escapeTableCellMD(hashVal), hashNote),
 		}, "\n")
 	}
@@ -2858,7 +3210,7 @@ func BuildCVEAppendix(batch BatchParseResult) string {
 			}
 			desc := CompactCVEDescription(nonEmptyStr(v.Rationale, v.Title))
 			if v.PackageName != "" {
-				desc = fmt.Sprintf("`%s` %s — %s", v.PackageName, v.PackageVer, desc)
+				desc = fmt.Sprintf("`%s` %s: %s", v.PackageName, v.PackageVer, desc)
 			}
 			b.WriteString(fmt.Sprintf("| %d | `%s` | %s | %s | %s | %s |\n",
 				i+1, v.CVEID, cvssStr, nonEmptyStr(v.Severity, "N/A"), nonEmptyStr(v.Vector, "N/A"), escapeTableCellMD(desc)))

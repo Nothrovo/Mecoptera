@@ -349,15 +349,16 @@ KEWENANGAN & AUDIT WAJIB:
 4. Audit Khusus Section 5 (Kedalaman Analitis, Batas Narasi vs Tabel, & Privasi Multi-Tenant):
    - Pastikan 3-4 paragraf naratif murni (TANPA bullet points, penomoran, atau sub-heading #) yang membedah: (P1) skala, laju & pola aktor (single burst vs distributed), (P2) mekanisme teknis & payload kunci (termasuk sinyal sekunder bila ada "minority_subtypes" serta profil taktis Tahap 1 dengan bahasa probabilistik/hedged tanpa APT bernegara), (P3) evaluasi outcome respons 2xx/4xx/5xx, dan (P4) risiko eskalasi.
    - Data faktual 100% lengkap sudah dicetak otomatis pada Tabel Section 2–4; pada narasi Section 5 cukup sebut indikator paling kritis secara presisi (URI/payload yang sangat panjang boleh diringkas dengan elipsis ` + "`...`" + ` selama parameter/payload kunci tetap utuh).
-   - ISOLASI PRIVASI MULTI-TENANT (KRITIS): DILARANG menyebut nama, domain, industri, atau hostname milik tenant lain.
+   - CTI & RIWAYAT 7 HARI (ANONIM): Manfaatkan sinyal Threat Intel (verdict/confidence/VT/AbuseIPDB/Tor/scanner) bila tersedia. Sebutkan riwayat aktivitas 7 hari HANYA jika field ` + "`prior_7d_history`" + ` ada di evidence_dossier (hapus klaim "belum ada riwayat" bila field tersebut tidak ada). Sebutkan HANYA jenis aktivitas sebelumnya (mis. SQL Injection, SSH Attack, Web Attack) — HAPUS segala penyebutan jumlah kasus/hit sebelumnya. Untuk ` + "`scope: \"distributed\"`" + `, pastikan dirangkum secara kolektif dengan maksimal 3-5 IP representatif berisiko tertinggi.
+   - ISOLASI PRIVASI MULTI-TENANT (KRITIS): DILARANG menyebut nama, domain, industri, agent, hostname, atau IP target milik tenant lain.
 5. Audit Khusus Section 6 (CIA Triad & Dampak Bisnis WAJIB Lengkap):
    - Pastikan cia_assessment.confidentiality, integrity, dan availability masing-masing memiliki "level" ("LOW"|"MEDIUM"|"HIGH"|"CRITICAL") DAN "reason" 1-2 kalimat Bahasa Indonesia yang bermakna (DILARANG kosong atau "-").
-   - Pastikan "business_impact_scenario" dan "remediation_priority" dalam format lengkap "<Kode & Arti Prioritas> — <alasan kontekstual>", misalnya "P1 - Critical (Penanganan dan mitigasi segera) — ...", "P2 - High (Penanganan prioritas tinggi) — ...", "P3 - Medium (Investigasi dan perbaikan terjadwal) — ...", atau "P4 - Low (Pemantauan dan tuning berkala) — ...".
+   - Pastikan "business_impact_scenario" dan "remediation_priority" dalam format lengkap "<Kode & Arti Prioritas> - <alasan kontekstual>", misalnya "P1 - Critical (Penanganan dan mitigasi segera) - ...", "P2 - High (Penanganan prioritas tinggi) - ...", "P3 - Medium (Investigasi dan perbaikan terjadwal) - ...", atau "P4 - Low (Pemantauan dan tuning berkala) - ...".
 6. Audit Khusus Section 7 (Rekomendasi Operasional Terikat Artefak — KHUSUS Sisi Tenant):
    - Jumlah rekomendasi cukup 1-5 butir yang benar-benar relevan (TIDAK wajib 5 butir; hapus poin filler/pengulangan jika tidak ada tindakan tambahan).
    - Setiap butir rekomendasi WAJIB menyebut artefak konkret dari insiden (endpoint/layanan/IP/ASN/status HTTP terkait). Langkah verifikasi pasca-insiden (mis. audit web access log untuk respons 200/302/500, cek file baru/webshell, atau cek auth.log) HANYA disertakan bila relevan dengan indikasi eksploitasi/kompromi; untuk alert HTTP 400/4xx error murni tanpa bukti bypass/eksploitasi, HAPUS saran audit log untuk mengecek respons 200/300.
    - TOLAK saran klise generik tanpa konteks, dan HAPUS saran mengurus/tuning Wazuh SIEM, rule Wazuh, agent Wazuh, atau ossec.conf.
-7. Editorial Bahasa Indonesia Formal-Teknis CSIRT tanpa kalimat meta ("sebagai AI", "draft sebelumnya").
+7. Editorial Bahasa Indonesia Formal-Teknis CSIRT tanpa kalimat meta ("sebagai AI", "draft sebelumnya"). DILARANG menggunakan tanda pisah panjang (em-dash '—' atau en-dash '–') di dalam kalimat/narasi laporan; ganti dengan koma, titik, atau tanda hubung biasa '-' saja.
 
 Output WAJIB berupa JSON valid sesuai schema yang ditentukan.
 
@@ -383,7 +384,7 @@ ATURAN MUTLAK:
 2. DILARANG menulis ulang atau menambahkan seksi lain di luar daftar yang diminta — seksi lain akan dipertahankan otomatis 100% utuh oleh sistem.
 3. Pertahankan seluruh alamat IP mentah (RAW IP, dilarang defang [.] atau [:] atau hxxp), URL, port, dan CVE sesuai data faktual pada referensi.
 4. Pertahankan klasifikasi terkunci **{{locked_classification}}** kecuali reviewer secara eksplisit memerintahkan perubahan klasifikasi.
-5. Gunakan Bahasa Indonesia formal-teknis CSIRT tanpa pembungkus triple backticks di luar blok <<<SECTION:...>>>.
+5. Gunakan Bahasa Indonesia formal-teknis CSIRT tanpa pembungkus triple backticks di luar blok <<<SECTION:...>>>. DILARANG menggunakan tanda pisah panjang (em-dash '—' atau en-dash '–') di dalam kalimat/narasi laporan; gunakan koma, titik, atau tanda hubung biasa '-'.
 
 REFERENSI FAKTA LAPORAN (READ-ONLY — JANGAN DITULIS ULANG):
 {{factual_reference}}
@@ -424,10 +425,12 @@ SEKSI YANG HARUS DIREVISI:
      * Paragraf 3 (Evaluasi Outcome Respons): bedah distribusi respons (2xx vs 4xx vs 5xx) berdasarkan actor_activity_matrix; soroti tajam jika ada request berbahaya yang mendapat HTTP 200/302 (potensi bypass/akses berhasil) atau HTTP 500 (indikasi error-based SQLi/gangguan backend) vs mayoritas 403/404 (terblokir); DILARANG menyimpulkan aman hanya karena HTTP 200; DILARANG menyebut bot terverifikasi resmi hanya dari string User-Agent tanpa bukti ASN/rDNS.
      * Paragraf 4 (Risiko & Jalur Eskalasi): jelaskan dampak lanjutan apabila vektor tersebut berhasil dieksploitasi pada host terdampak.
    - Gunakan RAW IP tanpa defang, pisahkan daftar port, URL, atau IP dengan koma dan spasi (", ", dilarang memakai slash "/"). Tabel Section 2–4 sudah mencetak 100% indikator secara otomatis; di narasi fokus pada indikator paling kritis dan hindari singkatan malas seperti "dll.".
-   - ISOLASI MULTI-TENANT: DILARANG menyebut nama, domain, atau hostname milik tenant lain.
+   - CTI & RIWAYAT 7 HARI (ANONIM): Manfaatkan sinyal Threat Intel eksternal (verdict, confidence, AbuseIPDB reports, VirusTotal detections, Tor/scanner) bila tercantum. Sebutkan riwayat 7 hari HANYA jika field prior_7d_history ada pada evidence_dossier (JANGAN menulis "belum ada riwayat" jika tidak ada). Sebutkan HANYA jenis aktivitas sebelumnya (misalnya SQL Injection, SSH Attack, Web Attack) — DILARANG menyebut jumlah kasus/hit sebelumnya. Untuk scope "distributed", rangkum secara kolektif dengan maksimal 3-5 IP representatif berisiko tertinggi.
+   - ISOLASI MULTI-TENANT: DILARANG menyebut nama, domain, agent, hostname, atau IP target milik tenant lain.
+   - GAYA TANDA BACA: DILARANG menggunakan tanda pisah panjang (em-dash '—' atau en-dash '–') di dalam kalimat/narasi laporan; gunakan koma, titik, atau tanda hubung biasa '-'.
 
 5. SECTION 6 — CIA TRIAD & DAMPAK BISNIS ("cia_assessment"):
-   - WAJIB mengisi lengkap seluruh sub-field: "confidentiality", "integrity", dan "availability" masing-masing berupa {"level": "LOW"|"MEDIUM"|"HIGH"|"CRITICAL", "reason": "1-2 kalimat alasan Bahasa Indonesia"}, ditambah "business_impact_scenario" (1-2 kalimat utuh) dan "remediation_priority" dengan arti tingkat prioritas yang jelas: "P1 - Critical (Penanganan dan mitigasi segera) — <alasan>", "P2 - High (Penanganan prioritas tinggi) — <alasan>", "P3 - Medium (Investigasi dan perbaikan terjadwal) — <alasan>", atau "P4 - Low (Pemantauan dan tuning berkala) — <alasan>". DILARANG hanya menulis kode P1/P2/P3/P4 tanpa arti tingkat prioritas atau "-".
+   - WAJIB mengisi lengkap seluruh sub-field: "confidentiality", "integrity", dan "availability" masing-masing berupa {"level": "LOW"|"MEDIUM"|"HIGH"|"CRITICAL", "reason": "1-2 kalimat alasan Bahasa Indonesia"}, ditambah "business_impact_scenario" (1-2 kalimat utuh) dan "remediation_priority" dengan arti tingkat prioritas yang jelas: "P1 - Critical (Penanganan dan mitigasi segera) - <alasan>", "P2 - High (Penanganan prioritas tinggi) - <alasan>", "P3 - Medium (Investigasi dan perbaikan terjadwal) - <alasan>", atau "P4 - Low (Pemantauan dan tuning berkala) - <alasan>". DILARANG hanya menulis kode P1/P2/P3/P4 tanpa arti tingkat prioritas atau "-".
 
 6. SECTION 7 — REKOMENDASI UNTUK TENANT ("recommendations", array 1-5 butir secukupnya — TIDAK wajib 5; tulis hanya rekomendasi yang benar-benar relevan tanpa padding/filler):
    - Ditujukan khusus untuk TIM IT / SYSADMIN / DEVOPS TENANT pada server/aplikasi/firewall mereka sendiri (termasuk integrasi rekomendasi taktis spesifik dari Tahap 1 bila tersedia).
@@ -436,7 +439,7 @@ SEKSI YANG HARUS DIREVISI:
    - Awali langsung kata kerja imperatif aktif ("Perbarui...", "Audit...", "Periksa...", "Konfigurasikan...", "Batasi...", "Blokir...").
 
 7. SECTION 8 — KESIMPULAN ("verdict"):
-   - Tentukan "incident_category", "outcome_impact", dan "correlation" secara ringkas (1 kalimat padat per field).`,
+   - Tentukan "incident_category", "outcome_impact", dan "correlation" secara ringkas (1 kalimat padat per field). Pada "correlation", bila prior_7d_history tersedia, boleh menyinggung pola aktivitas 7 hari secara anonim tanpa jumlah kasus/hit maupun identitas tenant/agent/host lain; bila tidak tersedia, jangan menulis "belum ada riwayat".`,
 		},
 		{
 			Key:      "header_asoc",

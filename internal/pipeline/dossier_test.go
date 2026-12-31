@@ -579,3 +579,174 @@ func TestChronologyAdaptsToAuditFIMSystemErrorAndMailSASL(t *testing.T) {
 		t.Fatalf("mail chronology still contains fabricated ports/PAM/noise text:\n%s", mailChrono)
 	}
 }
+
+func TestBuildCompactEvidenceDossierWithHistory_PlecopteraAndPrivacy(t *testing.T) {
+	t.Run("omits prior_7d_history completely when no external IP has history", func(t *testing.T) {
+		batch := BatchParseResult{
+			TotalInput:     5,
+			UniqueCount:    1,
+			SourceIPs:      []string{"198.51.100.10"},
+			SourceIPCounts: map[string]int{"198.51.100.10": 5},
+			TargetIPs:      []string{"10.10.10.10"},
+		}
+		clsCtx := ClassifyBatch("tenant-alpha", batch, 0)
+		origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
+		dossier, _ := BuildCompactEvidenceDossierWithHistory("Tenant Alpha", clsCtx, batch, origin, nil, nil, nil, "", nil)
+		ipSummary := dossier["ip_intelligence_summary"].(map[string]any)
+		if _, exists := ipSummary["prior_7d_history"]; exists {
+			t.Fatalf("expected prior_7d_history to be omitted when empty")
+		}
+		digest := BuildStage1BatchDigestWithHistory("Tenant Alpha", clsCtx, batch, origin, nil, nil)
+		if strings.Contains(digest, "RIWAYAT 7 HARI") {
+			t.Fatalf("expected Stage 1 digest to omit 7d history section when empty:\n%s", digest)
+		}
+	})
+
+	t.Run("forwards Plecoptera CTI feeds and anonymized single/few 7d history with zero leakage", func(t *testing.T) {
+		batch := BatchParseResult{
+			TotalInput:     10,
+			UniqueCount:    2,
+			SourceIPs:      []string{"198.51.100.11", "203.0.113.22", "192.168.1.50"},
+			SourceIPCounts: map[string]int{"198.51.100.11": 7, "203.0.113.22": 2, "192.168.1.50": 1},
+			TargetIPs:      []string{"10.10.10.10"},
+		}
+		ipIntel := map[string]enrich.IPIntel{
+			"198.51.100.11": {
+				IP:               "198.51.100.11",
+				Score:            100,
+				Country:          "NL",
+				ASN:              "AS48090 Example Host",
+				ISP:              "Example Host",
+				ReputationSource: "plecoptera",
+				Verdict:          "malicious",
+				Confidence:       0.98,
+				IsTor:            true,
+				IsScanner:        true,
+				Tags:             []string{"pqc", "scanner", "tor", "proxy", "extra-ignored"},
+				ProviderFeeds: map[string]enrich.ProviderFeedSummary{
+					"virustotal": {Status: "matched", Summary: "malicious=12 suspicious=3 of 92"},
+					"abuseipdb":  {Status: "matched", Summary: "abuse_score=100 reports=2332"},
+				},
+			},
+		}
+		history := map[string][]string{
+			"198.51.100.11": {"Web Attack", "SQL Injection"},
+			"192.168.1.50":  {"SSH Attack / Brute Force"}, // private IP MUST be ignored
+		}
+		clsCtx := ClassifyBatch("tenant-alpha", batch, 100)
+		origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
+
+		dossier, serialized := BuildCompactEvidenceDossierWithHistory("Tenant Alpha", clsCtx, batch, origin, ipIntel, nil, nil, "", history)
+		ipSummary := dossier["ip_intelligence_summary"].(map[string]any)
+		malList := ipSummary["malicious_ips"].([]map[string]any)
+		if len(malList) != 1 {
+			t.Fatalf("expected 1 malicious IP, got %d", len(malList))
+		}
+		m := malList[0]
+		if m["verdict"] != "malicious" || m["confidence_pct"] != 98 || m["is_tor"] != true || m["is_scanner"] != true {
+			t.Fatalf("missing Plecoptera CTI fields: %+v", m)
+		}
+		if m["vt_detections"] != "12/92" || m["abuse_reports"] != 2332 {
+			t.Fatalf("expected VT 12/92 and abuse_reports 2332, got %+v", m)
+		}
+		if tags, ok := m["tags"].([]string); !ok || len(tags) != 4 {
+			t.Fatalf("expected tags capped at 4, got %+v", m["tags"])
+		}
+
+		prior, ok := ipSummary["prior_7d_history"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected prior_7d_history to be present")
+		}
+		if prior["scope"] != "single" {
+			t.Fatalf("expected scope=single, got %v", prior["scope"])
+		}
+		if _, hasMore := prior["more_ips_with_history"]; hasMore {
+			t.Fatalf("did not expect more_ips_with_history for single IP")
+		}
+		if strings.Contains(serialized, "192.168.1.50") && strings.Contains(fmt.Sprint(prior["representative_ips"]), "192.168.1.50") {
+			t.Fatalf("private IP must never appear in prior_7d_history representative_ips")
+		}
+		if strings.Contains(serialized, "case_count") || strings.Contains(serialized, "hit_count") {
+			t.Fatalf("dossier must not contain prior case/hit counts: %s", serialized)
+		}
+
+		digest := BuildStage1BatchDigestWithHistory("Tenant Alpha", clsCtx, batch, origin, ipIntel, history)
+		if !strings.Contains(digest, "THREAT INTEL & RIWAYAT 7 HARI (ANONIM)") {
+			t.Fatalf("expected Stage 1 digest to include intel/history section:\n%s", digest)
+		}
+		if !strings.Contains(digest, "198.51.100.11: riwayat 7 hari melakukan Web Attack, SQL Injection") {
+			t.Fatalf("expected Stage 1 digest to list canonical history:\n%s", digest)
+		}
+		if strings.Contains(digest, "192.168.1.50: riwayat 7 hari") {
+			t.Fatalf("private IP must not appear in Stage 1 history lines:\n%s", digest)
+		}
+	})
+
+	t.Run("summarizes 100 distinct IPs collectively within 15KB dossier and 9KB digest budgets", func(t *testing.T) {
+		sourceIPs := make([]string, 0, 100)
+		sourceCounts := map[string]int{}
+		ipIntel := map[string]enrich.IPIntel{}
+		history := map[string][]string{}
+		for i := 0; i < 100; i++ {
+			ip := fmt.Sprintf("198.51.%d.%d", 10+i/100, i+1)
+			sourceIPs = append(sourceIPs, ip)
+			sourceCounts[ip] = 100 - i
+			ipIntel[ip] = enrich.IPIntel{
+				IP:               ip,
+				Score:            50 + (i % 51),
+				Country:          "NL",
+				ASN:              fmt.Sprintf("AS%d Host", 48000+i),
+				ISP:              "Example Cloud Provider",
+				ReputationSource: "plecoptera",
+				Verdict:          "malicious",
+				Confidence:       0.95,
+				IsScanner:        i%3 == 0,
+				Tags:             []string{"scanner", "pqc"},
+				ProviderFeeds: map[string]enrich.ProviderFeedSummary{
+					"virustotal": {Status: "matched", Summary: "malicious=8 suspicious=2 of 92"},
+					"abuseipdb":  {Status: "matched", Summary: "abuse_score=95 reports=500"},
+				},
+			}
+			history[ip] = []string{"SQL Injection", "Web Attack", "SSH Attack / Brute Force"}
+		}
+
+		batch := BatchParseResult{
+			TotalInput:     5050,
+			UniqueCount:    100,
+			SourceIPs:      sourceIPs,
+			SourceIPCounts: sourceCounts,
+			TargetIPs:      []string{"10.10.10.10"},
+		}
+		clsCtx := ClassifyBatch("tenant-alpha", batch, 100)
+		origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
+
+		dossier, serialized := BuildCompactEvidenceDossierWithHistory("Tenant Alpha", clsCtx, batch, origin, ipIntel, nil, nil, "", history)
+		if len(serialized) > 15000 {
+			t.Fatalf("expected serialized dossier <= 15000 bytes, got %d", len(serialized))
+		}
+		ipSummary := dossier["ip_intelligence_summary"].(map[string]any)
+		prior := ipSummary["prior_7d_history"].(map[string]any)
+		if prior["scope"] != "distributed" {
+			t.Fatalf("expected scope=distributed, got %v", prior["scope"])
+		}
+		if prior["more_ips_with_history"] != true {
+			t.Fatalf("expected more_ips_with_history=true for 100 IPs")
+		}
+		repIPs := prior["representative_ips"].([]map[string]any)
+		if len(repIPs) < 1 || len(repIPs) > 5 {
+			t.Fatalf("expected 1..5 representative_ips, got %d", len(repIPs))
+		}
+		overview := prior["activities_overview"].([]string)
+		if len(overview) < 1 || len(overview) > 6 {
+			t.Fatalf("expected 1..6 activities_overview, got %d", len(overview))
+		}
+
+		digest := BuildStage1BatchDigestWithHistory("Tenant Alpha", clsCtx, batch, origin, ipIntel, history)
+		if len(digest) > 9000 {
+			t.Fatalf("expected Stage 1 digest <= 9000 bytes, got %d", len(digest))
+		}
+		if !strings.Contains(digest, "Pola terdistribusi:") {
+			t.Fatalf("expected collective distributed summary in Stage 1 digest:\n%s", digest)
+		}
+	})
+}

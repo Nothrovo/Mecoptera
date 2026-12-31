@@ -111,6 +111,16 @@ func (w *Worker) wsPools() []db.WorkspacePool {
 	return nil
 }
 
+func (w *Worker) actorHistoryRouter() *db.Router {
+	if w != nil && w.db != nil {
+		return w.db
+	}
+	if w != nil && w.pool != nil {
+		return db.NewSinglePoolRouter(w.pool)
+	}
+	return nil
+}
+
 func (w *Worker) runPool(ctx context.Context, runID, hintWS string) *pgxpool.Pool {
 	if w == nil {
 		return nil
@@ -598,6 +608,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	if len(rankedIPs) > 0 {
 		batch.SourceIPs = rankedIPs
 	}
+	originInfo := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
 
 	// Step 3: Classify & Build CaseContext
 	startCls := time.Now()
@@ -703,6 +714,17 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		}, "", skipReason, "")
 	}
 
+	// Step 4.9: Lookup anonymized 7-day cross-workspace attacker history before indexing current run.
+	var priorHistory7d map[string][]string
+	if len(originInfo.External) > 0 {
+		h7d, hErr := actor.LookupAnonymizedHistory7d(ctx, w.actorHistoryRouter(), originInfo.External, run.ID)
+		if hErr != nil {
+			log.Printf("[WARN] lookup anonymized 7d actor history for %s: %v", run.ID, hErr)
+		} else {
+			priorHistory7d = h7d
+		}
+	}
+
 	// Step 5: Index Source IPs into case_indicators (for Actor Search)
 	if _, idxErr := actor.IndexCaseIndicators(ctx, w.wsPool(run.Workspace), actor.IndexParams{
 		RunID:           run.ID,
@@ -732,7 +754,6 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 	primaryGPU, fallbackGPU := w.loadGPUHosts(ctx, run.GPUHostID)
 	prompts := w.loadPromptTemplates(ctx)
 	orgName, headerKey := w.resolveWorkspaceMeta(ctx, run.Workspace, run.Tenant)
-	originInfo := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
 
 	lockedSevUpper := strings.ToUpper(nonEmptyStr(caseCtx.Severity, "MEDIUM"))
 	reportRules := RenderTemplate(prompts["report_structure_rules"], map[string]string{
@@ -746,7 +767,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		"agent_name":       caseCtx.Host,
 		"rule_description": nonEmptyStr(batch.Primary.RuleDescription, caseCtx.DominantVector),
 		"haproxy_endpoint": nonEmptyStr(caseCtx.Endpoint, "-"),
-		"raw_samples":      nonEmptyStr(BuildStage1BatchDigest(orgName, caseCtx, batch, originInfo), truncateStr(nonEmptyStr(batch.Primary.FullLog, run.RawAlert), 4000)),
+		"raw_samples":      nonEmptyStr(BuildStage1BatchDigestWithHistory(orgName, caseCtx, batch, originInfo, ipIntelMap, priorHistory7d), truncateStr(nonEmptyStr(batch.Primary.FullLog, run.RawAlert), 4000)),
 	})
 
 	// Build fallback deterministic JSON matching ReportJSONSchema for dry-run / AI-unavailable fallback
@@ -770,9 +791,9 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		_, _ = w.wsPool(run.Workspace).Exec(ctx, `UPDATE pipeline_runs SET stage_models_snapshot = $1::jsonb WHERE id = $2`, string(snapB), run.ID)
 	}
 
-	stage1System := "Kamu adalah Analis Triage CTI L1/L2 SOC untuk ACAD CSIRT. Evaluasi seluruh ringkasan batch alert dan pola serangan berikut secara objektif untuk memetakan profil aktor, motif operasional, metodologi & payload, aset/endpoint target, serta rekomendasi mitigasi spesifik tenant dalam Bahasa Indonesia formal CSIRT."
-	stage2System := "Kamu adalah Analis SOC Senior ACAD CSIRT. Analisis Evidence Dossier secara mendalam dan bebas menggunakan penalaranmu sendiri untuk menentukan verdict (objek {classification, severity, incident_category, outcome_impact, correlation, rationale}), severity WAJIB mengikuti locked_wazuh_severity dari alert Wazuh (dilarang diubah), penilaian CIA Triad (level, alasan, skenario dampak, prioritas remediasi), judul case, ringkasan 5W+1H, analisis teknis mendalam 4 paragraf, 1-5 rekomendasi operasional spesifik tenant secukupnya (tidak wajib 5 poin bila tidak ada tindakan tambahan relevan; untuk alert HTTP 400/4xx error murni tanpa bukti bypass/eksploitasi, dilarang menyuruh audit log mengecek respons 200/300), serta kesimpulan dalam Bahasa Indonesia formal CSIRT. Output WAJIB hanya JSON valid sesuai schema."
-	stage3System := "Kamu adalah Auditor & Editor Senior CSIRT independen untuk ACAD CSIRT. Audit dan sempurnakan draft laporan Fase 2 terhadap Evidence Dossier objektif (Bahasa Indonesia formal CSIRT). WAJIB menjaga: (1) seluruh RAW IP, URL, hash, dan port tetap utuh tanpa defang, (2) severity tetap terkunci sesuai locked_wazuh_severity alert Wazuh, (3) verdict berbentuk objek {classification, severity, incident_category, outcome_impact, correlation, rationale}, (4) technical_analysis 4 paragraf berbasis bukti konkret, (5) 1-5 poin recommendations operasional relevan khusus sisi tenant secukupnya tanpa padding (hapus saran yang memaksa audit cek HTTP 200/300 pada alert HTTP 400/4xx murni tanpa bukti bypass/eksploitasi), dan (6) keluarkan HANYA JSON valid sesuai schema."
+	stage1System := "Kamu adalah Analis Triage CTI L1/L2 SOC untuk ACAD CSIRT. Evaluasi seluruh ringkasan batch alert dan pola serangan berikut secara objektif untuk memetakan profil aktor, motif operasional, metodologi & payload, aset/endpoint target, serta rekomendasi mitigasi spesifik tenant dalam Bahasa Indonesia formal CSIRT. Manfaatkan sinyal Threat Intel (CTI) dan riwayat aktivitas 7 hari anonim bila tercantum; jangan menyebut 'belum ada riwayat' bila tidak ada, jangan menyebut jumlah kasus/hit, dan dilarang menyebut nama tenant, agent, hostname, atau IP target lain."
+	stage2System := "Kamu adalah Analis SOC Senior ACAD CSIRT. Analisis Evidence Dossier secara mendalam dan bebas menggunakan penalaranmu sendiri untuk menentukan verdict (objek {classification, severity, incident_category, outcome_impact, correlation, rationale}), severity WAJIB mengikuti locked_wazuh_severity dari alert Wazuh (dilarang diubah), penilaian CIA Triad (level, alasan, skenario dampak, prioritas remediasi), judul case, ringkasan 5W+1H, analisis teknis mendalam 4 paragraf, 1-5 rekomendasi operasional spesifik tenant secukupnya (tidak wajib 5 poin bila tidak ada tindakan tambahan relevan; untuk alert HTTP 400/4xx error murni tanpa bukti bypass/eksploitasi, dilarang menyuruh audit log mengecek respons 200/300), serta kesimpulan dalam Bahasa Indonesia formal CSIRT. Jika tersedia sinyal Threat Intel (verdict/confidence/VT/AbuseIPDB/Tor/scanner) gunakan sebagai konteks; sebutkan riwayat 7 hari HANYA jika field prior_7d_history ada (jangan pernah menulis 'belum ada riwayat'), sebutkan HANYA jenis aktivitas sebelumnya tanpa jumlah kasus/hit serta dilarang keras menyebut nama tenant, agent, hostname, atau IP target dari insiden lain; bila scope 'distributed', rangkum kolektif maksimal 3-5 IP representatif. DILARANG menggunakan tanda pisah panjang (em-dash '—' atau en-dash '–') di dalam kalimat/narasi laporan; gunakan koma, titik, atau tanda hubung biasa '-' saja. Output WAJIB hanya JSON valid sesuai schema."
+	stage3System := "Kamu adalah Auditor & Editor Senior CSIRT independen untuk ACAD CSIRT. Audit dan sempurnakan draft laporan Fase 2 terhadap Evidence Dossier objektif (Bahasa Indonesia formal CSIRT). WAJIB menjaga: (1) seluruh RAW IP, URL, hash, dan port tetap utuh tanpa defang, (2) severity tetap terkunci sesuai locked_wazuh_severity alert Wazuh, (3) verdict berbentuk objek {classification, severity, incident_category, outcome_impact, correlation, rationale}, (4) technical_analysis 4 paragraf berbasis bukti konkret (manfaatkan sinyal CTI bila ada; sebutkan riwayat 7 hari HANYA jika prior_7d_history tersedia dan HANYA jenis aktivitasnya tanpa jumlah kasus/hit, nama tenant, agent, hostname, atau IP target lain; untuk scope 'distributed', rangkum kolektif maksimal 3-5 IP representatif; hapus kalimat 'belum ada riwayat'), (5) 1-5 poin recommendations operasional relevan khusus sisi tenant secukupnya tanpa padding (hapus saran yang memaksa audit cek HTTP 200/300 pada alert HTTP 400/4xx murni tanpa bukti bypass/eksploitasi), (6) DILARANG menggunakan tanda pisah panjang (em-dash '—' atau en-dash '–') di dalam kalimat/narasi laporan; gunakan koma, titik, atau tanda hubung biasa '-' saja, dan (7) keluarkan HANYA JSON valid sesuai schema."
 
 	var cachedStage1, cachedStage2, cachedStage3 string
 	switch resumeFromStep {
@@ -828,7 +849,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 			if strings.Contains(stage2Tpl, "{{stage1_intent}}") || strings.Contains(stage2Tpl, "{{red_sage_intent}}") {
 				dossierIntent = ""
 			}
-			_, dossierStr = BuildCompactEvidenceDossier(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, dossierIntent)
+			_, dossierStr = BuildCompactEvidenceDossierWithHistory(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, dossierIntent, priorHistory7d)
 			intentStr := nonEmptyStr(formattedIntent, "Tidak ada profil intent tambahan.")
 			return RenderTemplate(stage2Tpl, map[string]string{
 				"report_structure_rules": reportRules,
@@ -844,7 +865,7 @@ func (w *Worker) executeRun(parentCtx context.Context, run claimedRun) {
 		Stage3Format: reportSchema,
 		Stage3Builder: func(draftMD string) string {
 			if dossierStr == "" {
-				_, dossierStr = BuildCompactEvidenceDossier(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, "")
+				_, dossierStr = BuildCompactEvidenceDossierWithHistory(orgName, caseCtx, batch, originInfo, ipIntelMap, hashIntelMap, cveMap, "", priorHistory7d)
 			}
 			stage3Tpl := nonEmptyStr(prompts["stage3_revision"], prompts["stage3_qwen_revision"])
 			return RenderTemplate(stage3Tpl, map[string]string{

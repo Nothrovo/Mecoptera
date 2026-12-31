@@ -87,3 +87,32 @@ Klasifikasi Final: **True Positive**`
 		t.Fatalf("expected hash row in IoC table:\n%s", hashTable)
 	}
 }
+
+func TestCleanAndValidateMarkdown_StripsProseEmDashesPreservesFooter(t *testing.T) {
+	raw := `# Laporan Insiden ASOC — TENANT-001
+| Klasifikasi | **True Positive** |
+
+## 5. Analisis Teknis
+Beberapa IP berisiko tertinggi — antara lain 198.51.10.1, 198.51.10.2 — tercatat melakukan SQL Injection.
+Pola lanjutan – khususnya probing – terpantau pada log.
+
+## 8. Kesimpulan
+Klasifikasi Final: **True Positive**
+
+— end of document —`
+
+	cleaned, _ := CleanAndValidateMarkdown(raw, CaseContext{Classification: "True Positive", Severity: "Medium"}, "")
+	bodyNoFooter := strings.ReplaceAll(cleaned, EndOfDocumentMarker, "")
+	if strings.ContainsRune(bodyNoFooter, '—') || strings.Contains(bodyNoFooter, " – ") {
+		t.Fatalf("expected em/en-dash stripped from body, got:\n%s", bodyNoFooter)
+	}
+	if !strings.Contains(cleaned, "# Laporan Insiden ASOC - TENANT-001") {
+		t.Fatalf("expected heading dash normalized to ASCII hyphen, got:\n%s", cleaned)
+	}
+	if !strings.Contains(cleaned, "tertinggi, antara lain 198.51.10.1, 198.51.10.2, tercatat") {
+		t.Fatalf("expected natural comma replacement in body, got:\n%s", cleaned)
+	}
+	if !strings.Contains(cleaned, EndOfDocumentMarker) {
+		t.Fatalf("expected footer marker preserved")
+	}
+}

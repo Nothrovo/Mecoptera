@@ -633,7 +633,7 @@ func LookupAttackSubtypeProfile(subtype string, bf BruteForceServiceProfile, dyn
 			Category:              "Remote Code Execution Attempt - Generic RCE",
 			MitreID:               "T1059",
 			MitreLabel:            "T1059 - Command and Scripting Interpreter / T1203 - Exploitation for Client Execution (Tactic: Execution)",
-			PayloadDescription:    "Pola eksekusi perintah remote tanpa signature Shellshock — mencakup bash -c, /bin/sh -c, cmd.exe /c, atau pemanggilan fungsi system/exec",
+			PayloadDescription:    "Pola eksekusi perintah remote tanpa signature Shellshock, mencakup bash -c, /bin/sh -c, cmd.exe /c, atau pemanggilan fungsi system/exec",
 			Consequence:           "eksekusi perintah arbitrer pada host, pemasangan backdoor, eskalasi hak akses, dan pengambilalihan penuh host target",
 			Hardening:             "Validasi dan sanitasi input secara ketat pada sisi server, hindari pemanggilan shell interpreter dari input pengguna, terapkan allowlist parameter, aktifkan rule WAF command/RCE, dan isolasi proses layanan dengan least privilege.",
 			Verification:          "Periksa process tree via auditd/ps, spawning shell turunan (sh/bash/cmd.exe), koneksi jaringan keluar (C2/reverse shell), file baru atau modifikasi konfigurasi, serta log interpreter aplikasi.",

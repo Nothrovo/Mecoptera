@@ -84,7 +84,55 @@ var (
 	priorityCodeLeadRe     = regexp.MustCompile(`(?i)^\s*(P[1-4])\b\s*[-—–:]?\s*(.*)$`)
 	priorityTierLeadRe     = regexp.MustCompile(`(?i)^(Critical|High|Medium|Low)\b(?:\s*\([^)]*\))?\s*[-—–:]?\s*(.*)$`)
 	priorityBreakFixRe     = regexp.MustCompile(`(?m)^(\s*2\.\s*Prioritas Remediasi)[ \t]*\n([^\n])`)
+	proseDashRe            = regexp.MustCompile(`[ \t]*(?:—|[ \t]–[ \t])[ \t]*`)
+	titleDashRe            = regexp.MustCompile(`[ \t]*[—–][ \t]*`)
+	multiCommaRe           = regexp.MustCompile(`,[ \t]*,`)
+	commaBeforePunctRe     = regexp.MustCompile(`,[ \t]*([.;:)\]])`)
+	openBracketCommaRe     = regexp.MustCompile(`([(\[])[ \t]*,[ \t]*`)
+	multiInlineSpaceRe     = regexp.MustCompile(`[ \t]{2,}`)
+	trimEdgeCommaRe        = regexp.MustCompile(`^(?:,[ \t]*)+|(?:[ \t]*,)+$`)
 )
+
+// SanitizeReportProseDashes replaces em-dashes (—) and spaced en-dashes ( – ) with natural commas
+// and cleans up any punctuation artifacts while preserving newlines and leading indentation.
+func SanitizeReportProseDashes(s string) string {
+	if !strings.ContainsRune(s, '—') && !strings.ContainsRune(s, '–') {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if !strings.ContainsRune(line, '—') && !strings.ContainsRune(line, '–') {
+			continue
+		}
+		trimmedLeft := strings.TrimLeft(line, " \t")
+		indent := line[:len(line)-len(trimmedLeft)]
+		cleaned := proseDashRe.ReplaceAllString(trimmedLeft, ", ")
+		for {
+			next := multiCommaRe.ReplaceAllString(cleaned, ",")
+			if next == cleaned {
+				break
+			}
+			cleaned = next
+		}
+		cleaned = commaBeforePunctRe.ReplaceAllString(cleaned, "$1")
+		cleaned = openBracketCommaRe.ReplaceAllString(cleaned, "$1")
+		cleaned = multiInlineSpaceRe.ReplaceAllString(cleaned, " ")
+		cleaned = strings.TrimSpace(cleaned)
+		cleaned = trimEdgeCommaRe.ReplaceAllString(cleaned, "")
+		lines[i] = indent + strings.TrimSpace(cleaned)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// sanitizeTitleDashes replaces em-dashes and en-dashes in headings/titles with a plain ASCII hyphen.
+func sanitizeTitleDashes(s string) string {
+	if !strings.ContainsRune(s, '—') && !strings.ContainsRune(s, '–') {
+		return s
+	}
+	out := titleDashRe.ReplaceAllString(s, " - ")
+	out = multiInlineSpaceRe.ReplaceAllString(out, " ")
+	return strings.TrimSpace(out)
+}
 
 // ParseReportNarrative extracts and validates AIReportNarrative from raw Ollama Stage 2/3 output.
 func ParseReportNarrative(raw string) (*AIReportNarrative, bool) {
@@ -671,6 +719,7 @@ func ComposeACADReport(vars ComposeVars, stage3Raw, stage2Raw string) ComposeRes
 		t = stripLeadingBracketsRe.ReplaceAllString(t, "")
 		t = stripLeadingTPFPRe.ReplaceAllString(t, "")
 		t = strings.TrimSpace(t)
+		t = sanitizeTitleDashes(t)
 		if t != "" {
 			caseName = fmt.Sprintf("[%s] %s", lockedSevUpper, t)
 		}
@@ -783,7 +832,7 @@ func ComposeACADReport(vars ComposeVars, stage3Raw, stage2Raw string) ComposeRes
 		"business_impact_scenario": escapeTableCellMD(impactScenario),
 		"remediation_priority":     remPriority,
 		"recommendation_rows":      strings.Join(recRows, "\n"),
-		"incident_category":        escapeTableCellMD(cleanSingleLine(pickMeaningful(active.Verdict.IncidentCategory, fb.Verdict.IncidentCategory, vars.CaseContext.DominantVector))),
+		"incident_category":        escapeTableCellMD(cleanSingleLine(sanitizeTitleDashes(pickMeaningful(active.Verdict.IncidentCategory, fb.Verdict.IncidentCategory, vars.CaseContext.DominantVector)))),
 		"outcome_impact":           escapeTableCellMD(cleanSingleLine(pickMeaningful(active.Verdict.OutcomeImpact, fb.Verdict.OutcomeImpact, "Tercatat pada telemetri log Wazuh"))),
 		"correlation":              escapeTableCellMD(cleanSingleLine(pickMeaningful(active.Verdict.Correlation, fb.Verdict.Correlation, vars.CaseContext.CorrelationSummary))),
 	})
@@ -903,19 +952,19 @@ func normalizeCIALevel(val, fallback string) string {
 }
 
 func cleanSingleLine(s string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(s, "|", "/")), " ")
+	return strings.Join(strings.Fields(SanitizeReportProseDashes(strings.ReplaceAll(s, "|", "/"))), " ")
 }
 
 func cleanNarrativePara(s string) string {
 	cleaned := headingPrefixRe.ReplaceAllString(s, "")
-	return strings.Join(strings.Fields(cleaned), " ")
+	return strings.Join(strings.Fields(SanitizeReportProseDashes(cleaned)), " ")
 }
 
 func cleanRecLine(s string) string {
 	cleaned := strings.TrimSpace(s)
 	cleaned = stripNumPrefixRe.ReplaceAllString(cleaned, "")
 	cleaned = stripBulletPrefixRe.ReplaceAllString(cleaned, "")
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	cleaned = strings.Join(strings.Fields(SanitizeReportProseDashes(cleaned)), " ")
 	if len(cleaned) > 0 {
 		cleaned = strings.ToUpper(cleaned[:1]) + cleaned[1:]
 	}
@@ -956,22 +1005,32 @@ func normalizeRemediationPriority(raw, lockedSevUpper string, isFP bool) string 
 
 	canon := nonEmptyStr(canonMap[code], canonMap["P3"])
 	if strings.HasPrefix(strings.ToLower(trimmed), strings.ToLower(canon)) {
-		return trimmed
+		restAfter := strings.TrimSpace(trimmed[len(canon):])
+		if restAfter == "" {
+			return canon
+		}
+		restAfter = strings.TrimLeft(restAfter, ", -—–:")
+		restAfter = SanitizeReportProseDashes(restAfter)
+		if restAfter == "" || isPlaceholderText(restAfter) {
+			return canon
+		}
+		return canon + " - " + restAfter
 	}
 
 	if tm := priorityTierLeadRe.FindStringSubmatch(rest); len(tm) == 3 {
 		rest = strings.TrimSpace(tm[2])
 	}
-	rest = strings.TrimLeft(rest, "-—–: ")
+	rest = strings.TrimLeft(rest, ", -—–:")
+	rest = SanitizeReportProseDashes(rest)
 	if rest == "" || isPlaceholderText(rest) {
 		return canon
 	}
-	return canon + " — " + rest
+	return canon + " - " + rest
 }
 
 func cleanCIAReason(s string) string {
 	cleaned := stripCIALevelPrefixRe.ReplaceAllString(strings.TrimSpace(s), "")
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	cleaned = strings.Join(strings.Fields(SanitizeReportProseDashes(cleaned)), " ")
 	if len(cleaned) > 0 {
 		cleaned = strings.ToUpper(cleaned[:1]) + cleaned[1:]
 		if !strings.HasSuffix(cleaned, ".") && !strings.HasSuffix(cleaned, "!") && !strings.HasSuffix(cleaned, "?") {

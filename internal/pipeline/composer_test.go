@@ -299,7 +299,7 @@ func TestComposeACADReport_PriorityNormalizationBreakAndMandatoryHash(t *testing
 		BodyTemplate:   customBody,
 	}, stage3ShortPriority, "")
 
-	wantPriority := "2. Prioritas Remediasi\n\nP3 - Medium (Investigasi dan perbaikan terjadwal) — Perbaikan preventif terhadap konfigurasi WAF dan sanitasi input URI."
+	wantPriority := "2. Prioritas Remediasi\n\nP3 - Medium (Investigasi dan perbaikan terjadwal) - Perbaikan preventif terhadap konfigurasi WAF dan sanitasi input URI."
 	if !strings.Contains(res.Markdown, wantPriority) {
 		t.Fatalf("expected expanded remediation priority with blank line break:\nwant: %q\ngot:\n%s", wantPriority, res.Markdown)
 	}
@@ -311,6 +311,85 @@ func TestComposeACADReport_PriorityNormalizationBreakAndMandatoryHash(t *testing
 	}
 	if !strings.Contains(res.Markdown, "Catatan: Reputasi dan geolokasi ditampilkan dari hasil intelligence check; nilai yang tidak tersedia tetap ditandai N/A.") {
 		t.Fatalf("expected n8n threat_intel_note footnote, got:\n%s", res.Markdown)
+	}
+}
+
+func TestComposeACADReport_StripsProseEmDashes(t *testing.T) {
+	batch := BatchParseResult{
+		TotalInput:     10,
+		UniqueCount:    2,
+		SourceIPs:      []string{"198.51.10.1", "198.51.10.2"},
+		SourceIPCounts: map[string]int{"198.51.10.1": 6, "198.51.10.2": 4},
+		TargetIPs:      []string{"10.10.10.10"},
+		AffectedAgents: []string{"web-01"},
+		AffectedAgentIPs: map[string]string{
+			"web-01": "10.10.10.10",
+		},
+		RuleIDs:          []string{"31104"},
+		RuleDescriptions: []string{"Web attack attempt"},
+		MaxRuleLevel:     10,
+	}
+	clsCtx := ClassifyBatch("tenant-alpha", batch, 90)
+	origin := ClassifySourceAddresses(batch.SourceIPs, batch.TargetIPs)
+
+	stage3JSON := `{
+		"verdict": {
+			"classification": "True Positive",
+			"severity": "MEDIUM",
+			"incident_category": "Web Attack — SQL Injection",
+			"outcome_impact": "Potensi akses data — perlu verifikasi",
+			"correlation": "Beberapa IP — antara lain 198.51.10.1, 198.51.10.2 — tercatat aktif.",
+			"rationale": "Pola serangan—termasuk injeksi—terdeteksi berulang."
+		},
+		"case_title": "[MEDIUM] Web Attack — SQLi on web-01",
+		"incident_summary": "IP berisiko tertinggi — antara lain 198.51.10.1, 198.51.10.2 — tercatat melakukan aktivitas berbahaya.",
+		"technical_analysis": [
+			"Aktivitas terdistribusi — khususnya dari 198.51.10.1 — teramati pada aplikasi web.",
+			"Pola serangan—termasuk SQL Injection – dan probing—terdeteksi konsisten."
+		],
+		"cia_assessment": {
+			"confidentiality": {"level": "MEDIUM", "reason": "Potensi paparan data — terutama endpoint publik — perlu dipantau."},
+			"integrity": {"level": "MEDIUM", "reason": "Risiko modifikasi — jika sanitasi lemah — tetap ada."},
+			"availability": {"level": "LOW", "reason": "Tidak ada gangguan layanan — namun trafik meningkat."},
+			"business_impact_scenario": "Dampak terbatas — kecuali celah berhasil dieksploitasi.",
+			"remediation_priority": "P3 - Medium (Investigasi dan perbaikan terjadwal) — Perketat filter input — segera jadwalkan."
+		},
+		"recommendations": [
+			"Periksa log akses — fokus pada 198.51.10.1, 198.51.10.2 — untuk memastikan tidak ada akses sensitif."
+		]
+	}`
+
+	res := ComposeACADReport(ComposeVars{
+		Workspace:        "asoc",
+		TicketNumber:     "ASOC-1001",
+		IRISCaseID:       "1001",
+		OrganizationName: "Example Organization",
+		LockedSeverity:   "Medium",
+		CaseContext:      clsCtx,
+		Batch:            batch,
+		Origin:           origin,
+		HeaderTemplate:   "# Laporan Insiden ASOC - {{ticket_number}}",
+		BodyTemplate:     "{{workspace_header}}\n\n**1. RINGKASAN INSIDEN**\n\n{{incident_summary}}\n\n**5. ANALISIS TEKNIS**\n\n{{technical_analysis}}\n\n**6. DAMPAK BISNIS**\n- *Confidentiality:* [ {{cia_c_level}} ] - {{cia_c_reason}}\n- *Integrity:* [ {{cia_i_level}} ] - {{cia_i_reason}}\n- *Availability:* [ {{cia_a_level}} ] - {{cia_a_reason}}\n\n| Dampak : |\n| :---- |\n| {{business_impact_scenario}} |\n\n2. Prioritas Remediasi\n{{remediation_priority}}\n\n**7. REKOMENDASI**\n\n{{recommendation_rows}}\n\n**8. KESIMPULAN**\n\n| Kategori Insiden | {{incident_category}} |\n| Outcome Dampak | {{outcome_impact}} |\n| Korelasi | {{correlation}} |\n\n" + EndOfDocumentMarker,
+	}, stage3JSON, "")
+
+	bodyNoFooter := strings.ReplaceAll(res.Markdown, EndOfDocumentMarker, "")
+	if strings.ContainsRune(bodyNoFooter, '—') {
+		t.Fatalf("expected ZERO em-dash (—) in report body, got:\n%s", bodyNoFooter)
+	}
+	if strings.Contains(bodyNoFooter, " – ") {
+		t.Fatalf("expected ZERO spaced en-dash ( – ) in report body, got:\n%s", bodyNoFooter)
+	}
+	if strings.ContainsRune(res.CaseName, '—') || strings.ContainsRune(res.CaseName, '–') {
+		t.Fatalf("expected clean case name without em/en-dash, got %q", res.CaseName)
+	}
+	if !strings.Contains(res.Markdown, "tertinggi, antara lain 198.51.10.1, 198.51.10.2, tercatat") {
+		t.Fatalf("expected natural comma replacement in summary, got:\n%s", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "P3 - Medium (Investigasi dan perbaikan terjadwal) - Perketat filter input, segera jadwalkan.") {
+		t.Fatalf("expected clean remediation priority without em-dash, got:\n%s", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, EndOfDocumentMarker) {
+		t.Fatalf("expected EndOfDocumentMarker preserved")
 	}
 }
 
