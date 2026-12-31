@@ -389,3 +389,46 @@ func TestProbePlecoptera(t *testing.T) {
 		t.Fatalf("expected missing key error, got %+v", noKeyRes)
 	}
 }
+
+func TestIsCDNIdentityExcludesLinodeAndConnectedCloud(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"Akamai Connected Cloud", false},
+		{"Linode AS63949", false},
+		{"Cloudflare, Inc.", true},
+		{"Akamai Technologies", true},
+		{"Fastly Inc.", true},
+	}
+	for _, tc := range cases {
+		if got := isCDNIdentity(tc.in); got != tc.want {
+			t.Errorf("isCDNIdentity(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "completed",
+			"results": []map[string]any{{
+				"input_value":      "96.126.101.250",
+				"normalized_value": "96.126.101.250",
+				"overall_verdict":  "malicious",
+				"details":          map[string]any{"country_code": "US", "isp": "Akamai Connected Cloud", "asn": 63949},
+				"enrichment_feeds": map[string]any{
+					"abuseipdb": map[string]any{"status": "matched", "fields": map[string]any{"abuse_confidence_score": 100}},
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	e := NewEnricher("", false)
+	e.SetPlecopteraConfigResolver(func(context.Context) PlecopteraConfig {
+		return PlecopteraConfig{APIURL: srv.URL, APIKey: "plec_analyst_test"}
+	})
+	res, maxScore := e.EnrichIPs(context.Background(), []string{"96.126.101.250"})
+	if maxScore != 100 || res["96.126.101.250"].ReputationSource != "plecoptera" {
+		t.Fatalf("expected Linode/Akamai Connected Cloud score=100 plecoptera (not cdn_edge), got max=%d item=%+v", maxScore, res["96.126.101.250"])
+	}
+}

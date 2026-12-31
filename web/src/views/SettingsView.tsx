@@ -427,13 +427,13 @@ export function SettingsView({
         void qc.invalidateQueries({ queryKey: ['health-matrix'] });
         onToast(
           'success',
-          `Plecoptera terhubung (${res.analystEmail || 'OK'} · role: ${res.analystRole || '-'} · ${res.latencyMs} ms)`,
+          `Enrichment Platform terhubung (${res.analystEmail || 'OK'} · role: ${res.analystRole || '-'} · ${res.latencyMs} ms)`,
         );
       } else {
-        onToast('error', res.error || 'Gagal terhubung ke Plecoptera CTI');
+        onToast('error', res.error || 'Gagal terhubung ke Enrichment Platform');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal menguji koneksi Plecoptera';
+      const msg = err instanceof Error ? err.message : 'Gagal menguji koneksi Enrichment Platform';
       onToast('error', msg);
     } finally {
       setTestingPlec(false);
@@ -860,15 +860,15 @@ export function SettingsView({
         break;
       case 'abuseipdb_api_key':
         setSecVal('');
-        setSecDesc('AbuseIPDB API Key (opsional untuk live lookup sidecar)');
+        setSecDesc('AbuseIPDB API Key (opsional — direct fallback)');
         break;
       case 'virustotal_api_key':
         setSecVal('');
-        setSecDesc('VirusTotal API v3 Key (fallback reputasi IP & lookup file hash bersama AbuseIPDB)');
+        setSecDesc('VirusTotal API v3 Key (opsional — direct fallback)');
         break;
       case 'plecoptera_api_key':
         setSecVal('');
-        setSecDesc('Plecoptera CTI API Key (Personal plec_... atau Global cti_live_...; dienkripsi AES-256-GCM)');
+        setSecDesc('API Key Enrichment Platform Primary (dienkripsi AES-256-GCM)');
         break;
     }
   };
@@ -1152,16 +1152,14 @@ export function SettingsView({
                         );
                       })()}
 
-                      {/* Row 2b: Plecoptera CTI Enrichment (Primary) */}
-                      <div className="rounded-lg border border-[var(--ws-accent-line)] bg-[var(--surface-2)] p-3.5 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                      {/* Row 2b: Enrichment Platform (Primary + Fallback, modular & vendor-neutral) */}
+                      <div className="rounded-lg border border-[var(--ws-accent-line)] bg-[var(--surface)] overflow-hidden">
+                        <div className="p-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)]">
                           <div>
-                            <div className="text-xs font-bold text-[var(--text)]">
-                              Plecoptera CTI Enrichment (Primary)
-                            </div>
+                            <div className="text-xs font-bold text-[var(--text)]">Enrichment Platform</div>
                             <div className="text-[11px] text-[var(--muted)]">
-                              Menggantikan Neuroptera Sidecar untuk IP, File Hash, dan CVE. Simpan API Key di{' '}
-                              <span className="font-mono-tabular font-semibold">Integrasi &amp; Vault → plecoptera_api_key</span>.
+                              Sumber threat intelligence untuk IP, File Hash, dan CVE. API key dikelola di tab{' '}
+                              <span className="font-mono-tabular font-semibold">Integrasi &amp; Vault</span>.
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
@@ -1176,7 +1174,7 @@ export function SettingsView({
                                   plecopteraCveSources: 'nvd_cve,cisa_kev,first_epss,mitre_cwe',
                                 }))
                               }
-                              className="h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold text-[var(--text-2)]"
+                              className="h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold text-[var(--text-2)]"
                             >
                               <RotateCcw className="w-3 h-3" />
                               Reset Default
@@ -1188,124 +1186,139 @@ export function SettingsView({
                               className="h-[32px] inline-flex items-center gap-1.5 px-3 rounded-lg bg-[var(--primary-bg)] hover:bg-[var(--primary-hover)] text-[var(--primary-ink)] text-[11px] font-semibold disabled:opacity-60"
                             >
                               <PlugZap className="w-3.5 h-3.5" />
-                              {testingPlec ? 'Menguji...' : 'Test Koneksi Plecoptera'}
+                              {testingPlec ? 'Menguji...' : 'Test Koneksi'}
                             </button>
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                          <label className="space-y-1">
-                            <span className="font-semibold text-[var(--text-2)]">Plecoptera API URL</span>
-                            <input
-                              type="text"
-                              placeholder="http://10.20.100.49:8000"
-                              value={rtForm.plecopteraApiUrl}
-                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraApiUrl: e.target.value }))}
-                              className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-semibold text-[var(--text-2)]">
-                              Analyst Email <span className="font-normal text-[var(--muted)]">(khusus Global Key)</span>
+                        {/* Primary platform */}
+                        <div className="p-3.5 space-y-3">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[var(--ws-accent-soft)] text-[var(--ws-accent-text)] border border-[var(--ws-accent-line)]">
+                              Primary
                             </span>
-                            <input
-                              type="text"
-                              placeholder="kosongkan utk Personal Key (plec_...)"
-                              value={rtForm.plecopteraAnalystEmail}
-                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraAnalystEmail: e.target.value }))}
-                              className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-semibold text-[var(--text-2)]">Lookup Mode</span>
-                            <select
-                              value={rtForm.plecopteraLookupMode}
-                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraLookupMode: e.target.value }))}
-                              className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
-                            >
-                              <option value="auto">auto (cache 30h → live)</option>
-                              <option value="cache_only">cache_only (0 kuota)</option>
-                              <option value="force_refresh">force_refresh (selalu live)</option>
-                            </select>
-                          </label>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                          <label className="space-y-1">
-                            <span className="font-semibold text-[var(--text-2)]">IP Sources (cross_source)</span>
-                            <input
-                              type="text"
-                              value={rtForm.plecopteraIpSources}
-                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraIpSources: e.target.value }))}
-                              className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px]"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-semibold text-[var(--text-2)]">Hash Sources (cross_source)</span>
-                            <input
-                              type="text"
-                              value={rtForm.plecopteraHashSources}
-                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraHashSources: e.target.value }))}
-                              className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px]"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="font-semibold text-[var(--text-2)]">CVE Sources (KB lokal)</span>
-                            <input
-                              type="text"
-                              value={rtForm.plecopteraCveSources}
-                              onChange={(e) => setRtForm((p) => ({ ...p, plecopteraCveSources: e.target.value }))}
-                              className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px]"
-                            />
-                          </label>
-                        </div>
-
-                        {plecTestResult && (
-                          <div
-                            className={`rounded-lg border px-3 py-2 text-xs font-mono-tabular ${
-                              plecTestResult.ok
-                                ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
-                                : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
-                            }`}
-                          >
-                            {plecTestResult.ok
-                              ? `Terhubung · ${plecTestResult.analystEmail || '-'} (role: ${plecTestResult.analystRole || '-'}) · Provider aktif: ${plecTestResult.activeProviders ?? 0}/${plecTestResult.totalProviders ?? 0} · ${plecTestResult.latencyMs} ms`
-                              : plecTestResult.error || 'Koneksi Plecoptera gagal'}
-                            {plecTestResult.ok && plecTestResult.analystRole === 'viewer' && (
-                              <span className="block text-[var(--amber)] mt-0.5">
-                                Peringatan: role viewer tidak bisa POST batch query; Mecoptera otomatis memakai shortcut GET.
-                              </span>
-                            )}
+                            <span className="text-[11px] text-[var(--muted)]">
+                              Platform CTI utama (IP, Hash &amp; CVE batch query)
+                            </span>
                           </div>
-                        )}
+
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            <label className="space-y-1">
+                              <span className="font-semibold text-[var(--text-2)]">API Base URL</span>
+                              <input
+                                type="text"
+                                placeholder="http://host:8000"
+                                value={rtForm.plecopteraApiUrl}
+                                onChange={(e) => setRtForm((p) => ({ ...p, plecopteraApiUrl: e.target.value }))}
+                                className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-[var(--text-2)]">Lookup Mode</span>
+                              <select
+                                value={rtForm.plecopteraLookupMode}
+                                onChange={(e) => setRtForm((p) => ({ ...p, plecopteraLookupMode: e.target.value }))}
+                                className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                              >
+                                <option value="auto">auto (cache → live)</option>
+                                <option value="cache_only">cache_only (0 kuota)</option>
+                                <option value="force_refresh">force_refresh (selalu live)</option>
+                              </select>
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-[var(--text-2)]">
+                                Analyst Email <span className="font-normal text-[var(--muted)]">· Global Key saja</span>
+                              </span>
+                              <input
+                                type="text"
+                                placeholder="kosongkan untuk Personal Key"
+                                value={rtForm.plecopteraAnalystEmail}
+                                onChange={(e) => setRtForm((p) => ({ ...p, plecopteraAnalystEmail: e.target.value }))}
+                                className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            <label className="space-y-1">
+                              <span className="font-semibold text-[var(--text-2)]">IP Sources</span>
+                              <input
+                                type="text"
+                                value={rtForm.plecopteraIpSources}
+                                onChange={(e) => setRtForm((p) => ({ ...p, plecopteraIpSources: e.target.value }))}
+                                className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[11px]"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-[var(--text-2)]">Hash Sources</span>
+                              <input
+                                type="text"
+                                value={rtForm.plecopteraHashSources}
+                                onChange={(e) => setRtForm((p) => ({ ...p, plecopteraHashSources: e.target.value }))}
+                                className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[11px]"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="font-semibold text-[var(--text-2)]">CVE Sources</span>
+                              <input
+                                type="text"
+                                value={rtForm.plecopteraCveSources}
+                                onChange={(e) => setRtForm((p) => ({ ...p, plecopteraCveSources: e.target.value }))}
+                                className="w-full h-[34px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[11px]"
+                              />
+                            </label>
+                          </div>
+
+                          {plecTestResult && (
+                            <div
+                              className={`rounded-lg border px-3 py-2 text-xs font-mono-tabular ${
+                                plecTestResult.ok
+                                  ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
+                                  : 'border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)]'
+                              }`}
+                            >
+                              {plecTestResult.ok
+                                ? `Terhubung · ${plecTestResult.analystEmail || '-'} (role: ${plecTestResult.analystRole || '-'}) · Provider aktif: ${plecTestResult.activeProviders ?? 0}/${plecTestResult.totalProviders ?? 0} · ${plecTestResult.latencyMs} ms`
+                                : plecTestResult.error || 'Koneksi Enrichment Platform gagal'}
+                              {plecTestResult.ok && plecTestResult.analystRole === 'viewer' && (
+                                <span className="block text-[var(--amber)] mt-0.5">
+                                  Peringatan: role viewer tidak bisa POST batch query; Mecoptera otomatis memakai shortcut GET.
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Fallback platform (1 API URL only, zero redundant Web URL) */}
+                        <div className="p-3.5 border-t border-[var(--line)] bg-[var(--surface-2)]/50 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[var(--surface)] text-[var(--muted)] border border-[var(--line-strong)]">
+                              Fallback
+                            </span>
+                            <span className="text-[11px] text-[var(--muted)]">
+                              Otomatis aktif hanya jika Primary kosong atau tidak dapat dijangkau
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
+                            <label className="space-y-1 md:col-span-2">
+                              <span className="font-semibold text-[var(--text-2)]">Fallback API URL</span>
+                              <input
+                                type="text"
+                                placeholder="http://host:8899 (kosongkan jika tidak dipakai)"
+                                value={rtForm.ipIntelUrl}
+                                onChange={(e) => setRtForm((p) => ({ ...p, ipIntelUrl: e.target.value }))}
+                                className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular"
+                              />
+                            </label>
+                            <div className="text-[11px] text-[var(--muted)] pt-3 md:pt-4">
+                              Seluruh intelijen ditampilkan inline di Mecoptera tanpa redirect ke Web UI eksternal.
+                            </div>
+                          </div>
+                        </div>
                       </div>
 
-                      {/* Row 3: Supporting Sidecar / Service URLs */}
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <label className="space-y-1">
-                          <span className="font-semibold text-[var(--text-2)]">
-                            IP-Intel Sidecar URL <span className="font-normal text-[var(--muted)]">(Legacy Fallback)</span>
-                          </span>
-                          <input
-                            type="text"
-                            placeholder="kosongkan jika Neuroptera pensiun"
-                            value={rtForm.ipIntelUrl}
-                            onChange={(e) => setRtForm((p) => ({ ...p, ipIntelUrl: e.target.value }))}
-                            className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="font-semibold text-[var(--text-2)]">
-                            Neuroptera Web URL <span className="font-normal text-[var(--muted)]">(Legacy)</span>
-                          </span>
-                          <input
-                            type="text"
-                            placeholder="opsional"
-                            value={rtForm.neuropteraBaseUrl}
-                            onChange={(e) => setRtForm((p) => ({ ...p, neuropteraBaseUrl: e.target.value }))}
-                            className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
-                          />
-                        </label>
+                      {/* Row 3: Gotenberg PDF */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
                         <label className="space-y-1">
                           <span className="font-semibold text-[var(--text-2)]">Gotenberg PDF URL</span>
                           <input
@@ -1315,18 +1328,17 @@ export function SettingsView({
                             className="w-full h-[36px] px-3 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular"
                           />
                         </label>
-                      </div>
-
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          disabled={runtimeMut.isPending}
-                          onClick={() => runtimeMut.mutate(rtForm)}
-                          className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          Simpan Runtime
-                        </button>
+                        <div className="flex md:justify-end">
+                          <button
+                            type="button"
+                            disabled={runtimeMut.isPending}
+                            onClick={() => runtimeMut.mutate(rtForm)}
+                            className="h-[36px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-ink)] font-semibold"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            Simpan Runtime
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </SectionCard>
@@ -2470,39 +2482,77 @@ export function SettingsView({
                 subtitle="Nilai secret tidak pernah dikirim kembali ke browser"
               >
                 <div className="space-y-3 text-xs">
-                  <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-2">
-                    <div className="font-semibold text-[var(--text-2)]">Checklist Kesiapan Run Aktual (klik untuk isi template):</div>
-                    <div className="flex flex-wrap gap-2">
-                      {(
-                        [
-                          ['iris_api_key', 'IRIS ASOC Key'],
-                          ['soc_iris_api_key', 'IRIS SOC Key'],
-                          ['poc_iris_api_key', 'IRIS POC Key'],
-                          ['smtp_config', 'SMTP Email ASOC'],
-                          ['soc_smtp_config', 'SMTP Email SOC'],
-                          ['telegram_config', 'Telegram JSON'],
-                          ['plecoptera_api_key', 'Plecoptera CTI Key'],
-                          ['abuseipdb_api_key', 'AbuseIPDB (Legacy)'],
-                          ['virustotal_api_key', 'VirusTotal (Legacy)'],
-                        ] as const
-                      ).map(([k, lbl]) => {
-                        const ok = configuredKeys.has(k);
-                        return (
-                          <button
-                            key={k}
-                            type="button"
-                            onClick={() => fillSecretTemplate(k)}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
-                              ok
-                                ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
-                                : 'border-[var(--line-strong)] bg-[var(--surface)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
-                            }`}
-                          >
-                            <span className={`w-2 h-2 rounded-full ${ok ? 'bg-[var(--green)]' : 'bg-[var(--amber)]'}`} />
-                            {lbl}: {ok ? 'Siap' : 'Belum Diisi'}
-                          </button>
-                        );
-                      })}
+                  <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-3">
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-2)]">
+                        Utama
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            ['iris_api_key', 'IRIS ASOC Key'],
+                            ['soc_iris_api_key', 'IRIS SOC Key'],
+                            ['poc_iris_api_key', 'IRIS POC Key'],
+                            ['smtp_config', 'SMTP ASOC'],
+                            ['soc_smtp_config', 'SMTP SOC'],
+                            ['telegram_config', 'Telegram'],
+                            ['plecoptera_api_key', 'Enrichment Platform Key'],
+                          ] as const
+                        ).map(([k, lbl]) => {
+                          const ok = configuredKeys.has(k);
+                          return (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => fillSecretTemplate(k)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+                                ok
+                                  ? 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]'
+                                  : 'border-[var(--line-strong)] bg-[var(--surface)] text-[var(--text-2)] hover:bg-[var(--surface-hover)]'
+                              }`}
+                            >
+                              <span className={`w-2 h-2 rounded-full ${ok ? 'bg-[var(--green)]' : 'bg-[var(--amber)]'}`} />
+                              {lbl} · {ok ? 'Siap' : 'Kosong'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-[var(--line)] space-y-2">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
+                          Opsional · Direct Fallback
+                        </span>
+                        <span className="text-[11px] text-[var(--muted)]">
+                          Hanya dipakai jika Primary &amp; Fallback Platform tidak tersedia
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            ['abuseipdb_api_key', 'AbuseIPDB Key'],
+                            ['virustotal_api_key', 'VirusTotal Key'],
+                          ] as const
+                        ).map(([k, lbl]) => {
+                          const ok = configuredKeys.has(k);
+                          return (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => fillSecretTemplate(k)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+                                ok
+                                  ? 'border-[var(--line-strong)] bg-[var(--surface)] text-[var(--text)]'
+                                  : 'border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:bg-[var(--surface-hover)]'
+                              }`}
+                            >
+                              <span className={`w-2 h-2 rounded-full ${ok ? 'bg-[var(--green)]' : 'bg-[var(--amber)]'}`} />
+                              {lbl} · {ok ? 'Tersimpan' : 'Kosong'}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 

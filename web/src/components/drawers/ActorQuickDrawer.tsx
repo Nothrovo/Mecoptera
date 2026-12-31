@@ -23,7 +23,7 @@ export function ActorQuickDrawer({
       open={Boolean(ipQuery)}
       onClose={onClose}
       title={`Actor Intelligence: ${ipQuery ?? ''}`}
-      subtitle="Riwayat kasus Mecoptera + Plecoptera CTI"
+      subtitle="Riwayat kasus Mecoptera + Threat Intel"
       resizable
       minWidth={520}
       maxWidth={1280}
@@ -88,7 +88,7 @@ export function ActorQuickDrawer({
               (data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0)) && (
               <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 space-y-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-bold text-[var(--text-2)] mr-1">Plecoptera CTI</span>
+                  <span className="text-xs font-bold text-[var(--text-2)] mr-1">Sinyal Provider</span>
                   {data.intel.isTor && (
                     <span className="px-1.5 py-0.5 rounded border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-[10px] font-semibold">
                       Tor

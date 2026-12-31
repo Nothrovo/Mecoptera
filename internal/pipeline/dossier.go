@@ -2660,7 +2660,7 @@ func BuildIOCRows(ips []string, ipCounts map[string]int, intelMap map[string]enr
 
 		if c.intel.ReputationSource == "allowlisted" {
 			geo := formatGeoASN(c.intel)
-			rows = append(rows, fmt.Sprintf("| %s | %s | %s | 0%% [Allowlisted] | Di-allowlist pada Plecoptera CTI |", c.ipType, c.ipStr, escapeTableCellMD(geo)))
+			rows = append(rows, fmt.Sprintf("| %s | %s | %s | 0%% [Allowlisted] | Di-allowlist pada Enrichment Platform |", c.ipType, c.ipStr, escapeTableCellMD(geo)))
 			continue
 		}
 
@@ -2671,13 +2671,13 @@ func BuildIOCRows(ips []string, ipCounts map[string]int, intelMap map[string]enr
 			case "virustotal":
 				srcLabel = "VirusTotal"
 			case "plecoptera":
-				srcLabel = "Plecoptera CTI"
+				srcLabel = "Threat Intel"
 			}
 			threatLabel := classifyThreatScore(c.intel.Score, true)
 			abuseCell := fmt.Sprintf("%d%% [%s]", c.intel.Score, threatLabel)
 			if srcLabel == "VirusTotal" {
 				abuseCell = fmt.Sprintf("VirusTotal: %d%% [%s]", c.intel.Score, threatLabel)
-			} else if srcLabel == "Plecoptera CTI" && c.intel.Verdict != "" {
+			} else if srcLabel == "Threat Intel" && c.intel.Verdict != "" {
 				abuseCell = fmt.Sprintf("%d%% [%s / %s]", c.intel.Score, threatLabel, c.intel.Verdict)
 			}
 			note := fmt.Sprintf("Threat Intel %s: %s", srcLabel, threatLabel)

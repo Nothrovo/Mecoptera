@@ -1,32 +1,33 @@
 # Parallel Deployment Template for Mecoptera (:8788)
-# Note: preserves legacy container/volume naming for side-by-side upgrades.
-name: diptera-v3
+# Pins existing diptera-v3_diptera_v3_pgdata volume and keeps legacy DNS aliases for Diptera (:8787).
+name: mecoptera
 
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: diptera-v3-postgres
+    container_name: mecoptera-postgres
     environment:
-      POSTGRES_DB: "${POSTGRES_DB:-diptera_v3}"
+      POSTGRES_DB: "${POSTGRES_DB:-mecoptera_core}"
       POSTGRES_USER: "${POSTGRES_USER:-diptera}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
     volumes:
-      - diptera_v3_pgdata:/var/lib/postgresql/data
+      - mecoptera_pgdata:/var/lib/postgresql/data
     networks:
       default: {}
       diptera-shared-net:
         aliases:
           - diptera-shared-postgres
+          - mecoptera-postgres
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-diptera} -d ${POSTGRES_DB:-diptera_v3}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-diptera} -d ${POSTGRES_DB:-mecoptera_core}"]
       interval: 5s
       timeout: 5s
       retries: 10
     restart: unless-stopped
 
-  diptera-v3-gotenberg:
+  gotenberg:
     image: gotenberg/gotenberg:8
-    container_name: diptera-v3-gotenberg
+    container_name: mecoptera-gotenberg
     shm_size: "512m"
     command:
       - "gotenberg"
@@ -34,18 +35,22 @@ services:
       - "--chromium-start-timeout=45s"
       - "--chromium-disable-javascript=true"
       - "--chromium-auto-start=true"
+    networks:
+      default:
+        aliases:
+          - diptera-v3-gotenberg
     restart: unless-stopped
 
-  diptera-v3:
+  mecoptera:
     build:
       context: .
       dockerfile: Dockerfile.v3
     image: mecoptera:latest
-    container_name: diptera-v3-standalone
+    container_name: mecoptera-app
     depends_on:
       postgres:
         condition: service_healthy
-      diptera-v3-gotenberg:
+      gotenberg:
         condition: service_started
     ports:
       - "${APP_PORT:-8788}:8788"
@@ -56,6 +61,8 @@ services:
       diptera-shared-net:
         aliases:
           - mecoptera
+          - diptera-v3
+          - diptera-v3-standalone
     environment:
       HOST: "0.0.0.0"
       PORT: "8788"
@@ -65,11 +72,11 @@ services:
       DIPTERA_MASTER_KEY: "${DIPTERA_MASTER_KEY:-}"
       PGHOST: "postgres"
       PGPORT: "5432"
-      PGDATABASE: "${POSTGRES_DB:-diptera_v3}"
-      PGDATABASE_CORE: "${PGDATABASE_CORE:-diptera_core}"
-      PGDATABASE_ASOC: "${PGDATABASE_ASOC:-diptera_asoc}"
-      PGDATABASE_SOC: "${PGDATABASE_SOC:-diptera_soc}"
-      PGDATABASE_POC: "${PGDATABASE_POC:-diptera_poc}"
+      PGDATABASE: "${POSTGRES_DB:-mecoptera_core}"
+      PGDATABASE_CORE: "${PGDATABASE_CORE:-mecoptera_core}"
+      PGDATABASE_ASOC: "${PGDATABASE_ASOC:-mecoptera_asoc}"
+      PGDATABASE_SOC: "${PGDATABASE_SOC:-mecoptera_soc}"
+      PGDATABASE_POC: "${PGDATABASE_POC:-mecoptera_poc}"
       PGUSER: "${POSTGRES_USER:-diptera}"
       PGPASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
       DIPTERA_PEER_URL: "${DIPTERA_PEER_URL:-http://diptera:8787}"
@@ -87,7 +94,7 @@ services:
       GTX_OLLAMA_URL: "${GTX_OLLAMA_URL:-}"
       IP_INTEL_URL: "${IP_INTEL_URL:-}"
       NEUROPTERA_BASE_URL: "${NEUROPTERA_BASE_URL:-${NEUROPETRA_BASE_URL:-}}"
-      GOTENBERG_URL: "${GOTENBERG_URL:-http://diptera-v3-gotenberg:3000}"
+      GOTENBERG_URL: "${GOTENBERG_URL:-http://gotenberg:3000}"
       ASOC_IRIS_BASE_URL: "${ASOC_IRIS_BASE_URL:-}"
       SOC_IRIS_BASE_URL: "${SOC_IRIS_BASE_URL:-}"
       POC_IRIS_BASE_URL: "${POC_IRIS_BASE_URL:-}"
@@ -110,7 +117,9 @@ services:
     restart: unless-stopped
 
 volumes:
-  diptera_v3_pgdata:
+  mecoptera_pgdata:
+    external: true
+    name: "${PGDATA_VOLUME:-diptera-v3_diptera_v3_pgdata}"
 
 networks:
   diptera-shared-net:

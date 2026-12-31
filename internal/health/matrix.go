@@ -294,8 +294,8 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 		add(c.probeHTTP(ctx, "gotenberg", "Gotenberg PDF Engine", "integration", gotenbergURL, "/health", false))
 	}()
 
-	// 4. Plecoptera CTI (primary threat intelligence)
-	plecopteraReady := false
+	// 4. Enrichment Platform (Primary)
+	primaryReady := false
 	if strings.TrimSpace(plecopteraURL) != "" {
 		hasKey := strings.TrimSpace(c.cfg.PlecopteraAPIKey) != ""
 		if !hasKey && c.pool != nil {
@@ -304,7 +304,7 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 				hasKey = true
 			}
 		}
-		plecopteraReady = hasKey
+		primaryReady = hasKey
 		wg.Add(1)
 		go func(rawURL string, keyReady bool) {
 			defer wg.Done()
@@ -313,33 +313,33 @@ func (c *Checker) CheckAll(ctx context.Context) MatrixReport {
 			if !strings.HasSuffix(strings.ToLower(apiBase), "/api/v1") {
 				apiBase += "/api/v1"
 			}
-			h := c.probeHTTP(ctx, "plecoptera", "Plecoptera CTI (:8000)", "security", apiBase, "/health", false)
+			h := c.probeHTTP(ctx, "plecoptera", "Enrichment Platform (Primary)", "security", apiBase, "/health", false)
 			if h.Status == "ok" && !keyReady {
 				h.Status = "degraded"
-				h.Details = "Service aktif; plecoptera_api_key belum diisi di Pengaturan -> Encrypted Secrets"
+				h.Details = "Service aktif; API Key belum diisi di Pengaturan -> Encrypted Secrets"
 			}
 			h.Target = base
 			add(h)
 		}(plecopteraURL, hasKey)
 	} else {
-		add(ServiceHealth{Service: "plecoptera", Label: "Plecoptera CTI (:8000)", Category: "security", Status: "unconfigured", Details: "Plecoptera API URL belum diatur"})
+		add(ServiceHealth{Service: "plecoptera", Label: "Enrichment Platform (Primary)", Category: "security", Status: "unconfigured", Details: "Primary Enrichment Platform URL belum diatur"})
 	}
 
-	// 4b. Legacy IP-Intel Sidecar (only probed if URL is set or Plecoptera is not active)
-	if strings.TrimSpace(ipIntelURL) != "" || !plecopteraReady {
+	// 4b. Enrichment Platform (Fallback — only probed if URL is set or Primary is not active)
+	if strings.TrimSpace(ipIntelURL) != "" || !primaryReady {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			add(c.probeHTTP(ctx, "ip_intel", "IP-Intel Sidecar (:8899)", "security", ipIntelURL, "/health", true))
+			add(c.probeHTTP(ctx, "ip_intel", "Enrichment Platform (Fallback)", "security", ipIntelURL, "/health", true))
 		}()
 	}
 
-	// 5. Legacy Neuroptera UI / API (only probed if URL is set or Plecoptera is not active)
-	if strings.TrimSpace(neuropteraURL) != "" || !plecopteraReady {
+	// 5. Legacy Threat Intel Web (only probed if URL is set or Primary is not active)
+	if strings.TrimSpace(neuropteraURL) != "" || !primaryReady {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			add(c.probeHTTP(ctx, "neuroptera", "Neuroptera Threat Intel", "security", neuropteraURL, "/", false))
+			add(c.probeHTTP(ctx, "neuroptera", "Legacy Threat Intel Web", "security", neuropteraURL, "/", false))
 		}()
 	}
 

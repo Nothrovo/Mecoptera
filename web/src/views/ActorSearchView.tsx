@@ -190,7 +190,7 @@ export function ActorSearchView({
       searchActor({ q: target, workspace: wsFilter, refresh: true }),
     onSuccess: (fresh, target) => {
       qc.setQueryData(['actor-search', target, wsFilter], fresh);
-      onToast('success', `Intelijen ${target} diperbarui dari Plecoptera`);
+      onToast('success', `Intelijen ${target} diperbarui`);
     },
     onError: (err) => onToast('error', err instanceof Error ? err.message : 'Gagal me-refresh intelijen'),
   });

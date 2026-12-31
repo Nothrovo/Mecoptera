@@ -887,6 +887,9 @@ func (e *Enricher) EnrichCVEs(ctx context.Context, cves []string) map[string]CVE
 
 func isCDNIdentity(identity string) bool {
 	lower := strings.ToLower(identity)
+	if strings.Contains(lower, "linode") || strings.Contains(lower, "connected cloud") {
+		return false
+	}
 	return strings.Contains(lower, "cloudflare") || strings.Contains(lower, "akamai") || strings.Contains(lower, "fastly")
 }
 

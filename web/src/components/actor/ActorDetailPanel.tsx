@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { copyToClipboard } from '../../lib/clipboard';
 import { getHistory, type ActorSearchResponse, type HistoryEntry } from '../../lib/api';
 import { EmptyState, SafeMarkdown, SectionCard, SeverityBadge, SlideDrawer, StatusPill } from '../ui/Primitives';
-import { MecopteraIcon } from '../ui/BrandIcons';
 
 function verdictBadgeClass(verdict?: string) {
   switch ((verdict || '').toLowerCase()) {
@@ -12,9 +11,51 @@ function verdictBadgeClass(verdict?: string) {
     case 'suspicious':
       return 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]';
     case 'benign':
+    case 'allowlisted':
+    case 'clean':
+    case 'matched':
       return 'border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)]';
+    case 'rate_limited':
+      return 'border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)]';
     default:
       return 'border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--muted)]';
+  }
+}
+
+function providerDotClass(status?: string, verdictHint?: string) {
+  const key = (verdictHint || status || '').toLowerCase();
+  if (key === 'malicious') return 'bg-[var(--rose)]';
+  if (key === 'suspicious' || key === 'rate_limited') return 'bg-[var(--amber)]';
+  if (key === 'matched' || key === 'benign' || key === 'clean') return 'bg-[var(--green)]';
+  return 'bg-[var(--muted)]';
+}
+
+function providerTextClass(status?: string, verdictHint?: string) {
+  const key = (verdictHint || status || '').toLowerCase();
+  if (key === 'malicious') return 'text-[var(--rose)]';
+  if (key === 'suspicious' || key === 'rate_limited') return 'text-[var(--amber)]';
+  if (key === 'matched' || key === 'benign' || key === 'clean') return 'text-[var(--green)]';
+  return 'text-[var(--muted)]';
+}
+
+function formatSourceLabel(src?: string) {
+  switch ((src || '').toLowerCase()) {
+    case 'plecoptera':
+      return 'Threat Intel';
+    case 'allowlisted':
+      return 'Allowlisted';
+    case 'cdn_edge':
+      return 'CDN Edge';
+    case 'private':
+      return 'Internal / RFC-1918';
+    case 'abuseipdb':
+      return 'AbuseIPDB';
+    case 'virustotal':
+      return 'VirusTotal';
+    case 'fallback':
+      return 'Fallback';
+    default:
+      return src || '-';
   }
 }
 
@@ -70,161 +111,207 @@ export function ActorDetailPanel({
         </div>
       )}
 
-      {/* Top 4 Reputation & Context Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)]">
-          <div className="text-xs text-[var(--muted)]">Abuse Score</div>
-          <div className="text-2xl font-bold font-mono-tabular text-[var(--text)] mt-1">
-            {data?.intel ? `${data.intel.score}%` : '-'}
-          </div>
-          <div className="text-xs font-mono-tabular text-[var(--muted)] mt-0.5">
-            Sumber: {data?.intel?.reputationSource ?? (data ? 'CIDR / N/A' : '-')}
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)]">
-          <div className="text-xs text-[var(--muted)]">Negara &amp; ASN / ISP</div>
-          <div className="text-lg font-bold text-[var(--text)] mt-1 truncate">{data?.intel?.country ?? '-'}</div>
-          <div className="text-xs font-mono-tabular text-[var(--muted)] truncate mt-0.5">
-            {data?.intel?.isp || data?.intel?.asn || data?.normalized || '-'}
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)]">
-          <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
-            <MecopteraIcon className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" />
-            <span>Kemunculan di Mecoptera</span>
-          </div>
-          <div className="text-2xl font-bold font-mono-tabular text-[var(--text)] mt-1">
-            {data?.summary.uniqueCases ?? 0} Case
-          </div>
-          <div className="text-xs text-[var(--muted)] mt-0.5">
-            {data?.summary.totalMatches ?? 0} hit · {data?.summary.tenantsSeen.length ?? 0} tenant
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-[var(--surface)] border border-[var(--line)] p-4 shadow-[var(--shadow)] flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs text-[var(--muted)] flex items-center gap-1.5">
-              <Shield className="w-3.5 h-3.5 text-[var(--ws-accent-text)] shrink-0" />
-              <span>Verdict Plecoptera</span>
-            </div>
-            {data?.intel?.cacheHit && (
-              <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--line)] text-[var(--muted)]">
-                cache
-              </span>
-            )}
-          </div>
-          {data?.intel ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+      {/* Unified Threat Intelligence Hero Card (1 card, zero nested boxes) */}
+      <section className="rounded-xl bg-[var(--surface)] border border-[var(--line)] shadow-[var(--shadow)] overflow-hidden">
+        <div className="p-4 flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0 flex-1">
+            {/* Score + bar */}
+            <div className="flex flex-col items-start shrink-0 min-w-[82px]">
+              <div className="flex items-baseline gap-0.5">
                 <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-full border text-xs font-bold uppercase ${verdictBadgeClass(
-                    data.intel.isAllowlisted ? 'benign' : data.intel.verdict,
-                  )}`}
+                  className={`text-2xl font-bold font-mono-tabular tracking-tight ${
+                    !data?.intel
+                      ? 'text-[var(--muted)]'
+                      : data.intel.isAllowlisted
+                        ? 'text-[var(--green)]'
+                        : data.intel.score >= 70
+                          ? 'text-[var(--rose)]'
+                          : data.intel.score >= 30
+                            ? 'text-[var(--amber)]'
+                            : 'text-[var(--text)]'
+                  }`}
                 >
-                  {data.intel.isAllowlisted ? 'allowlisted' : data.intel.verdict || 'unknown'}
+                  {data?.intel ? data.intel.score : '-'}
                 </span>
-                {typeof data.intel.confidence === 'number' && data.intel.confidence > 0 && (
-                  <span className="text-xs font-mono-tabular text-[var(--muted)]">
-                    {Math.round(data.intel.confidence * 100)}% conf
-                  </span>
+                {data?.intel && <span className="text-xs font-mono-tabular text-[var(--muted)]">%</span>}
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-[var(--line)] overflow-hidden mt-1">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    !data?.intel
+                      ? 'bg-[var(--muted)]'
+                      : data.intel.isAllowlisted
+                        ? 'bg-[var(--green)]'
+                        : data.intel.score >= 70
+                          ? 'bg-[var(--rose)]'
+                          : data.intel.score >= 30
+                            ? 'bg-[var(--amber)]'
+                            : 'bg-[var(--green)]'
+                  }`}
+                  style={{ width: `${data?.intel ? Math.min(100, Math.max(0, data.intel.score)) : 0}%` }}
+                />
+              </div>
+              <span className="text-[11px] text-[var(--muted)] mt-1 truncate max-w-[110px]">
+                {data?.intel ? formatSourceLabel(data.intel.reputationSource) : data ? 'CIDR / N/A' : 'Abuse Score'}
+              </span>
+            </div>
+
+            <div className="h-12 w-px bg-[var(--line)] hidden sm:block shrink-0" />
+
+            {/* 3 crisp columns: Verdict, Geo/Network, Mecoptera history */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-3 flex-1 min-w-0">
+              <div className="min-w-0">
+                <div className="text-xs text-[var(--muted)]">Verdict</div>
+                {data?.intel ? (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full border text-xs font-semibold uppercase tracking-wide ${verdictBadgeClass(
+                        data.intel.isAllowlisted ? 'allowlisted' : data.intel.verdict,
+                      )}`}
+                    >
+                      {data.intel.isAllowlisted ? 'allowlisted' : data.intel.verdict || 'unknown'}
+                    </span>
+                    {typeof data.intel.confidence === 'number' && data.intel.confidence > 0 && (
+                      <span className="text-xs font-mono-tabular text-[var(--muted)]">
+                        {Math.round(data.intel.confidence * 100)}% conf
+                      </span>
+                    )}
+                    {data.intel.cacheHit && (
+                      <span className="text-[11px] font-mono-tabular px-1.5 py-0.2 rounded bg-[var(--surface-2)] border border-[var(--line)] text-[var(--muted)]">
+                        cache
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[var(--muted)] mt-1">
+                    {data ? 'Khusus IP spesifik' : '-'}
+                  </div>
                 )}
               </div>
-              {onRefreshIntel && data.queryType !== 'cidr' && !data.intel.isPrivate && (
-                <button
-                  type="button"
-                  disabled={isRefreshing}
-                  onClick={onRefreshIntel}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-[11px] font-semibold text-[var(--text-2)] disabled:opacity-60"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
-                  {isRefreshing ? 'Refreshing...' : 'Refresh Intel'}
-                </button>
-              )}
+
+              <div className="min-w-0">
+                <div className="text-xs text-[var(--muted)]">Negara &amp; Jaringan</div>
+                <div className="text-sm font-semibold text-[var(--text)] truncate mt-1">
+                  {data?.intel
+                    ? [data.intel.country, data.intel.isp || data.intel.asn].filter((x) => x && x !== 'N/A').join(' · ') || '-'
+                    : '-'}
+                </div>
+                <div className="text-xs font-mono-tabular text-[var(--muted)] truncate">
+                  {data?.intel?.asn && data.intel.asn !== 'N/A' && data.intel.asn !== data.intel.isp
+                    ? data.intel.asn
+                    : data?.normalized || '-'}
+                </div>
+              </div>
+
+              <div className="min-w-0">
+                <div className="text-xs text-[var(--muted)]">Riwayat Mecoptera</div>
+                <div className="text-sm font-semibold font-mono-tabular text-[var(--text)] mt-1">
+                  {data?.summary.uniqueCases ?? 0} Case
+                </div>
+                <div className="text-xs text-[var(--muted)] truncate">
+                  {data?.summary.totalMatches ?? 0} hit · {data?.summary.tenantsSeen.length ?? 0} tenant
+                </div>
+              </div>
             </div>
-          ) : (
-            <span className="text-xs text-[var(--muted)]">
-              {data ? 'Tersedia untuk query IP spesifik' : 'Tersedia setelah pencarian IP'}
-            </span>
+          </div>
+
+          {onRefreshIntel && data?.intel && data.queryType !== 'cidr' && !data.intel.isPrivate && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={onRefreshIntel}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--line-strong)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)] text-xs font-semibold text-[var(--text-2)] disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
           )}
         </div>
-      </div>
 
-      {/* Inline Multi-Provider Intelligence Panel (Plecoptera CTI) */}
-      {data?.intel &&
-        (data.intel.isTor ||
-          data.intel.isScanner ||
-          data.intel.isAllowlisted ||
-          (data.intel.openPorts && data.intel.openPorts.length > 0) ||
-          (data.intel.tags && data.intel.tags.length > 0) ||
-          (data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0)) && (
-          <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-2)]">
-                Intelijen Multi-Provider (Plecoptera CTI)
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {data.intel.isAllowlisted && (
-                  <span className="px-2 py-0.5 rounded-full border border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)] text-[11px] font-semibold">
-                    Allowlisted
-                  </span>
-                )}
-                {data.intel.isTor && (
-                  <span className="px-2 py-0.5 rounded-full border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-[11px] font-semibold">
-                    Tor Exit
-                  </span>
-                )}
-                {data.intel.isScanner && (
-                  <span className="px-2 py-0.5 rounded-full border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-[11px] font-semibold">
-                    Scanner
-                  </span>
-                )}
-                {data.intel.openPorts && data.intel.openPorts.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface-2)] font-mono-tabular text-[11px] text-[var(--text-2)]">
-                    Ports: {data.intel.openPorts.slice(0, 12).join(', ')}
-                    {data.intel.openPorts.length > 12 ? ` +${data.intel.openPorts.length - 12}` : ''}
-                  </span>
-                )}
-                {(data.intel.tags ?? []).slice(0, 6).map((t) => (
-                  <span
-                    key={t}
-                    className="px-2 py-0.5 rounded-full border border-[var(--line)] bg-[var(--control)] font-mono-tabular text-[11px] text-[var(--muted)]"
-                  >
-                    {t}
-                  </span>
-                ))}
+        {/* Inline Provider Signals & Metadata Strip (same card, hairline divider, zero nested boxes) */}
+        {data?.intel &&
+          (data.intel.isTor ||
+            data.intel.isScanner ||
+            data.intel.isAllowlisted ||
+            (data.intel.openPorts && data.intel.openPorts.length > 0) ||
+            (data.intel.tags && data.intel.tags.length > 0) ||
+            (data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0)) && (
+            <div className="px-4 py-3 border-t border-[var(--line)] bg-[var(--surface-2)]/50 space-y-2.5">
+              {data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-2 text-xs">
+                  {Object.entries(data.intel.providerFeeds).map(([provider, feed]) => {
+                    const label = feed.verdictHint || feed.status || 'n/a';
+                    return (
+                      <div key={provider} className="flex items-start gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${providerDotClass(
+                            feed.status,
+                            feed.verdictHint,
+                          )}`}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono-tabular font-semibold text-[var(--text)] truncate">
+                              {provider}
+                            </span>
+                            <span
+                              className={`text-[11px] font-mono-tabular uppercase ${providerTextClass(
+                                feed.status,
+                                feed.verdictHint,
+                              )}`}
+                            >
+                              {label}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--muted)] truncate" title={feed.summary || feed.status || '-'}>
+                            {feed.summary || feed.status || '-'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--line)]/70">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {data.intel.isAllowlisted && (
+                    <span className="px-2 py-0.5 rounded-full border border-[var(--green-line)] bg-[var(--green-bg)] text-[var(--green)] text-[11px] font-semibold">
+                      Allowlisted
+                    </span>
+                  )}
+                  {data.intel.isTor && (
+                    <span className="px-2 py-0.5 rounded-full border border-[var(--rose-line)] bg-[var(--rose-bg)] text-[var(--rose)] text-[11px] font-semibold">
+                      Tor Exit
+                    </span>
+                  )}
+                  {data.intel.isScanner && (
+                    <span className="px-2 py-0.5 rounded-full border border-[var(--amber-line)] bg-[var(--amber-bg)] text-[var(--amber)] text-[11px] font-semibold">
+                      Scanner
+                    </span>
+                  )}
+                  {data.intel.openPorts && data.intel.openPorts.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full border border-[var(--line-strong)] bg-[var(--surface)] font-mono-tabular text-[11px] text-[var(--text-2)]">
+                      ports: {data.intel.openPorts.slice(0, 10).join(', ')}
+                      {data.intel.openPorts.length > 10 ? ` +${data.intel.openPorts.length - 10}` : ''}
+                    </span>
+                  )}
+                  {(data.intel.tags ?? []).slice(0, 6).map((t) => (
+                    <span
+                      key={t}
+                      className="px-2 py-0.5 rounded-full border border-[var(--line)] bg-[var(--control)] font-mono-tabular text-[11px] text-[var(--muted)]"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+                <span className="text-[11px] text-[var(--muted)]">
+                  Sumber: Enrichment Platform
+                </span>
               </div>
             </div>
-
-            {data.intel.providerFeeds && Object.keys(data.intel.providerFeeds).length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
-                {Object.entries(data.intel.providerFeeds).map(([provider, feed]) => (
-                  <div
-                    key={provider}
-                    className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono-tabular text-xs font-bold text-[var(--text)] truncate">
-                        {provider}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono-tabular px-1.5 py-0.5 rounded border uppercase ${verdictBadgeClass(
-                          feed.verdictHint || (feed.status === 'matched' ? '' : 'unknown'),
-                        )}`}
-                      >
-                        {feed.verdictHint || feed.status || 'n/a'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[var(--muted)] leading-snug break-words">
-                      {feed.summary || feed.status || '-'}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+          )}
+      </section>
 
       {/* Intent & Target Summary + Behavioral Chips */}
       <div className="rounded-xl border border-[var(--ws-accent-line)] bg-[var(--surface)] p-4 shadow-[var(--shadow)] space-y-2.5">

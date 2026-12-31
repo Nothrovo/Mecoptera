@@ -725,7 +725,7 @@ func (e *Enricher) ProbePlecoptera(ctx context.Context, overrideURL, overrideKey
 
 	base := cfg.apiBase()
 	if base == "" {
-		return PlecopteraProbeResult{OK: false, Error: "Plecoptera API URL belum diisi"}
+		return PlecopteraProbeResult{OK: false, Error: "Enrichment Platform URL belum diisi"}
 	}
 
 	client := &http.Client{Timeout: 6 * time.Second}
@@ -739,7 +739,7 @@ func (e *Enricher) ProbePlecoptera(ctx context.Context, overrideURL, overrideKey
 	}
 	hResp, err := client.Do(hReq)
 	if err != nil {
-		return PlecopteraProbeResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Error: "Tidak dapat menghubungi Plecoptera: " + err.Error()}
+		return PlecopteraProbeResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Error: "Tidak dapat menghubungi Enrichment Platform: " + err.Error()}
 	}
 	hRaw, _ := io.ReadAll(io.LimitReader(hResp.Body, 256*1024))
 	hResp.Body.Close()
@@ -756,7 +756,7 @@ func (e *Enricher) ProbePlecoptera(ctx context.Context, overrideURL, overrideKey
 			OK:            false,
 			LatencyMs:     time.Since(start).Milliseconds(),
 			ServiceStatus: hBody.Status,
-			Error:         "Service aktif, namun API Key Plecoptera (plecoptera_api_key) belum diisi di Encrypted Secrets",
+			Error:         "Service aktif, namun API Key (plecoptera_api_key) belum diisi di Encrypted Secrets",
 		}
 	}
 

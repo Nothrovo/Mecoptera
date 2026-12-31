@@ -65,14 +65,14 @@ func BuildIOCTableWithHashes(ips []string, intelMap map[string]enrich.IPIntel, h
 			case "cdn_edge":
 				note = "CDN Edge (Non-Origin)"
 			case "allowlisted":
-				note = "Allowlisted (Plecoptera)"
+				note = "Allowlisted (Threat Intel)"
 			case "plecoptera":
 				if intel.Score > 0 {
-					note = fmt.Sprintf("Plecoptera CTI (%s, Score %d%%)", nonEmptyStr(intel.Verdict, "evaluated"), intel.Score)
+					note = fmt.Sprintf("Threat Intel (%s, Score %d%%)", nonEmptyStr(intel.Verdict, "evaluated"), intel.Score)
 				} else if intel.Verdict == "benign" {
-					note = "Benign (Plecoptera CTI)"
+					note = "Benign (Threat Intel)"
 				} else {
-					note = "Evaluated via Plecoptera CTI"
+					note = "Evaluated via Threat Intel"
 				}
 			default:
 				if intel.Score > 0 {
@@ -105,7 +105,7 @@ func BuildIOCTableWithHashes(ips []string, intelMap map[string]enrich.IPIntel, h
 				rep = "VT: -"
 			}
 			if hi.IsKnownGoodNSRL {
-				note = "Known-Good NSRL (Benign — Plecoptera)"
+				note = "Known-Good NSRL (Benign)"
 			} else if hi.MeaningfulName != "" && hi.Malicious > 0 {
 				note = fmt.Sprintf("%s: %d malicious (%s)", hi.Source, hi.Malicious, hi.MeaningfulName)
 			} else if hi.Malicious > 0 {
@@ -115,7 +115,7 @@ func BuildIOCTableWithHashes(ips []string, intelMap map[string]enrich.IPIntel, h
 			} else if hi.Source == "virustotal" {
 				note = "Clean / Undetected (VirusTotal)"
 			} else if hi.Source == "plecoptera" {
-				note = fmt.Sprintf("Plecoptera CTI (%s)", nonEmptyStr(hi.Verdict, "unknown"))
+				note = fmt.Sprintf("Threat Intel (%s)", nonEmptyStr(hi.Verdict, "unknown"))
 			}
 		}
 		b.WriteString(fmt.Sprintf("| Hash (%s) | %s | - | %s | %s |\n", hType, h, rep, note))

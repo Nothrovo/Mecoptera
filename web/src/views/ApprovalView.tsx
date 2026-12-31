@@ -160,6 +160,14 @@ export function ApprovalView({
   const [page, setPage] = useState(() => Math.max(1, initialPage));
   const [pageSize, setPageSize] = useState(10);
   const [selectedId, setSelectedId] = useState<string | null>(initialApprovalId ?? null);
+  const selfSelectedIdRef = useRef<string | null>(null);
+  const prevInitialStatusRef = useRef<string | undefined>(initialStatus);
+
+  const selectApprovalItem = (id: string | null) => {
+    selfSelectedIdRef.current = id;
+    setSelectedId(id);
+    onSelectApprovalId?.(id);
+  };
   const prevFiltersRef = useRef({
     workspace,
     statusFilter,
@@ -229,14 +237,15 @@ export function ApprovalView({
   }, [initialPage]);
 
   useEffect(() => {
-    if (initialStatus !== undefined) {
+    if (initialStatus !== undefined && prevInitialStatusRef.current !== initialStatus) {
+      prevInitialStatusRef.current = initialStatus;
       const next = normalizeApprovalStatusTab(initialStatus);
       setStatusFilter(next);
       const nextTouched = Boolean(initialApprovalId);
       creatorTouchedRef.current = nextTouched;
       setCreatorFilter(nextTouched ? 'all' : defaultCreatorForStatus(next, currentUserId));
     }
-  }, [initialStatus, initialApprovalId, currentUserId]);
+  }, [initialStatus, currentUserId]);
 
   useEffect(() => {
     if (!creatorTouchedRef.current) {
@@ -245,11 +254,14 @@ export function ApprovalView({
   }, [currentUserId, statusFilter]);
 
   useEffect(() => {
-    if (initialApprovalId) {
-      creatorTouchedRef.current = true;
-      setCreatorFilter('all');
-      setSelectedId(initialApprovalId);
+    if (!initialApprovalId) return;
+    if (selfSelectedIdRef.current === initialApprovalId) {
+      selfSelectedIdRef.current = null;
+      return;
     }
+    creatorTouchedRef.current = true;
+    setCreatorFilter('all');
+    setSelectedId(initialApprovalId);
   }, [initialApprovalId]);
 
   useEffect(() => {
@@ -812,8 +824,7 @@ export function ApprovalView({
         setStatusFilter('pending');
       }
       if (r.approval?.id) {
-        setSelectedId(r.approval.id);
-        onSelectApprovalId?.(r.approval.id);
+        selectApprovalItem(r.approval.id);
       }
       if (r.irisWarning) {
         onToast(
@@ -1851,10 +1862,7 @@ export function ApprovalView({
                             staleTime: a.status === 'pending' || a.status === 'revising' ? 15_000 : 5 * 60_000,
                           })
                         }
-                        onClick={() => {
-                          setSelectedId(a.id);
-                          onSelectApprovalId?.(a.id);
-                        }}
+                        onClick={() => selectApprovalItem(a.id)}
                         className={`w-full text-left p-3.5 space-y-1.5 transition-colors ${
                           active ? 'bg-[var(--ws-accent-soft)]' : 'bg-[var(--surface)] hover:bg-[var(--surface-hover)]'
                         }`}
